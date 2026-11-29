@@ -35,24 +35,26 @@ curl -fsSL https://github.com/iBgeek/FoilGateway-Network/releases/latest/downloa
 
 The installer:
 
-- Detects the architecture and downloads the matching binary, web package, and checksums
-- Verifies `SHA256SUMS`
+- Detects the architecture and downloads the matching binary, web package, checksums and their signature
+- Checks the publisher's signature on `SHA256SUMS` (Ed25519, `SHA256SUMS.sig`), then checks every file against it, and installs nothing if either check fails. Needs OpenSSL 3 (standard on current Debian, Ubuntu and Armbian) or an already-installed FoilGateway to check the signature.
 - Installs the service (or upgrades in place if FoilGateway is already there)
 - Leaves existing settings untouched on a re-run
 
 Then open `https://<box>:8443` and finish setup in the browser.
 
-Release assets (also attached to each [GitHub Release](https://github.com/iBgeek/FoilGateway-Network/releases)): `foilgw-riscv64`, `foilgw-x86_64`, `foilgw-web.tar.gz`, `install.sh`, `SHA256SUMS`, `FoilGateway-Manual.html`.
+Release assets (also attached to each [GitHub Release](https://github.com/iBgeek/FoilGateway-Network/releases)): `foilgw-riscv64`, `foilgw-x86_64`, `foilgw-web.tar.gz`, `install.sh`, `SHA256SUMS`, `SHA256SUMS.sig`, `FoilGateway-Manual.html`.
+
+To check a download by hand: `openssl pkeyutl -verify -pubin -inkey release-signing.pub -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig`, then `sha256sum -c SHA256SUMS --ignore-missing`. The public key is [`keys/release-signing.pub`](keys/release-signing.pub) in this repository.
 
 ## Update
 
 **Settings → Updates**
 
-- **Check Now** - asks GitHub for the latest release. A daily check also runs in the background.
-- **Install Update** - downloads the matching binary and web package, checks `SHA256SUMS`, installs, and restarts. Shown only when a newer release is available. Updates never install by themselves.
+- **Check Now** - asks GitHub for the latest release. FoilGateway also checks by itself shortly after it starts and every hour after that.
+- **Install Update** - downloads the matching binary and web package, checks the publisher's signature and `SHA256SUMS`, installs, and restarts. A release without a valid signature is refused. Shown only when a newer release is available. Updates never install by themselves.
 - **Roll Back To Previous Version** - restores the version kept from the last update.
 
-If the settings page does not come back after Install Update, FoilGateway restores the previous version within the undo timer.
+After Install Update, sign in again within 10 minutes. If nobody signs in by then (for example because the new version can't start), FoilGateway puts the previous version back by itself.
 
 **If the built in update does not complete, running the install command again also upgrades in place and keeps your settings.**
 
@@ -63,6 +65,16 @@ If the settings page does not come back after Install Update, FoilGateway restor
 [FoilGateway-Manual.html](https://github.com/iBgeek/FoilGateway-Network/releases/latest/download/FoilGateway-Manual.html) (also on each release)
 
 Help inside the product matches the manual. Use Download Manual on Help or About for a local copy.
+
+## Build From Source
+
+Needs Rust (stable) and a C compiler. From a fresh clone:
+
+```sh
+cargo build --release
+```
+
+The binary is `target/release/foilgw`. No other step is needed: the service file is taken from `scripts/install.sh` at build time, and the release signing public key from `keys/release-signing.pub` when it is present. `cargo test` runs the unit tests.
 
 ## Screenshots
 

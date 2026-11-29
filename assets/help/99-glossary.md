@@ -8,6 +8,11 @@ Copyright (C) 2026 iBGeek
 - **MAC** - a device's hardware address on the network. Phones may randomize it.
 - **CIDR** - a way to write a range of addresses, like 10.0.0.0/8.
 - **HTTPS** - the encrypted web address for this settings page.
+- **DHCP** - how devices get their network address automatically, usually from your router.
+- **DNS** - how devices turn names like example.com into addresses.
+- **IPv4 / IPv6** - the older and newer kinds of internet address. Most homes use both.
+- **Port** - a numbered door on a device for one kind of connection (for example 443 for secure websites).
+- **Forwarded traffic** - traffic passing through the gateway between your devices and the internet, rather than to the gateway itself.
 - **Bridge** - FoilGateway passes traffic through; your router still hands out addresses.
 - **Audit** - lets traffic through and logs what would have been blocked. Safety rules still apply.
 - **Normal** - Protection Mode that applies the Normal protection level; also the name of that level (Threat Lists On, Block All Telemetry Off, Block Encrypted DNS Off); also a device policy that follows network Hardening, lists, geo, and Ports.

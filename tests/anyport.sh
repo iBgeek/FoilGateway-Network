@@ -69,7 +69,7 @@ FOILGW_CONF=$ST/gateway.conf FOILGW_STATE=$ST FOILGW_ALLOW_NO_SYSTEMD=1 FOILGW_V
 R
 chmod +x $ST/move.sh $ST/restart.sh
 echo "Browser"
-lap env NODE_PATH=/tmp/pt/node_modules ST=$ST node anyport.js https://10.77.0.1:8443 "$SHOTS" 2>&1 | sed 's/^/  /'
+lap env NODE_PATH=${NODE_PATH:-/tmp/pt/node_modules} ST=$ST node anyport.js https://10.77.0.1:8443 "$SHOTS" 2>&1 | sed 's/^/  /'
 R=${PIPESTATUS[0]}
 if [ "$R" != 0 ] && [ -n "${HOLD:-}" ]; then echo holding; sleep $HOLD; fi
 check "browser walk" "$R" 0

@@ -9,7 +9,7 @@ fs.mkdirSync(out, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let n = 0;
 (async () => {
-  const b = await puppeteer.launch({ executablePath: "/usr/bin/google-chrome", headless: true, acceptInsecureCerts: true, args: ["--no-sandbox", "--ignore-certificate-errors", "--window-size=1440,1000"] });
+  const b = await puppeteer.launch({ executablePath: process.env.CHROME || "/usr/bin/google-chrome", headless: true, acceptInsecureCerts: true, args: ["--no-sandbox", "--ignore-certificate-errors", "--window-size=1440,1000"] });
   const p = await b.newPage();
   await p.setViewport({ width: 1440, height: 1000 });
   const errors = [];
@@ -330,7 +330,7 @@ let n = 0;
   await p.waitForFunction(() => document.querySelector(".devports.open .prow"), { timeout: 10000 });
   const opened = await p.evaluate(() => { const r = document.querySelector(".devports.open .prow"); return { port: r.dataset.port, text: r.innerText, choices: [...r.querySelectorAll(".seg button")].map((b) => b.textContent) }; });
   console.log("opened device, first port:", JSON.stringify(opened));
-  if (opened.choices.join("|") !== "Same as Global|Allow|Block from WAN|Block from LAN|Block Both") throw new Error("per device choices wrong");
+  if (opened.choices.join("|") !== "Same as Global|Allow|Block Incoming|Block Outgoing|Block Both") throw new Error("per device choices wrong");
   await p.evaluate(() => [...document.querySelector(".devports.open .prow").querySelectorAll("button")].find((b) => b.textContent === "Block Both").click());
   await p.waitForFunction(() => document.querySelector(".overlay").hidden && document.querySelector(".devports.open .prow.own button.on.block_both"), { timeout: 30000 });
   const own = await p.evaluate(() => document.querySelector(".devports.open .devhead").innerText);

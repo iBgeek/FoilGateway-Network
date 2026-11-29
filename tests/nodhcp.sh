@@ -44,7 +44,7 @@ check "still serving on pa only" "$(servers)$(gw ip -4 -o addr show dev pa | gre
 check "the router's DHCP server answered pc" "$(grep -c offer $ST/dhcpd.log | awk '{print ($1>0)}')" "1"
 
 echo "Browser"
-pcl env NODE_PATH=/tmp/pt/node_modules node nodhcp.js https://192.168.30.1:8443 "$SHOTS" 2>&1 | sed 's/^/  /'
+pcl env NODE_PATH=${NODE_PATH:-/tmp/pt/node_modules} node nodhcp.js https://192.168.30.1:8443 "$SHOTS" 2>&1 | sed 's/^/  /'
 check "browser walk" "${PIPESTATUS[0]}" 0
 
 echo "After setup"

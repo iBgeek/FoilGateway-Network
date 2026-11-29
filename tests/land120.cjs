@@ -40,7 +40,7 @@ const NEXT_OK = {
 const HELPERS = "window.vis = (e) => !!e && e.offsetParent !== null && !e.hidden; window.btn = (t) => [...document.querySelectorAll('main button')].find((b) => b.textContent.trim() === t);";
 const rows = [];
 (async () => {
-  const b = await puppeteer.launch({ executablePath: "/usr/bin/google-chrome", headless: true, acceptInsecureCerts: true, args: ["--no-sandbox", "--ignore-certificate-errors"] });
+  const b = await puppeteer.launch({ executablePath: process.env.CHROME || "/usr/bin/google-chrome", headless: true, acceptInsecureCerts: true, args: ["--no-sandbox", "--ignore-certificate-errors"] });
   const login = async (ctx, user, pw, errs, bad) => {
     const p = await ctx.newPage();
     await p.setViewport({ width: 1920, height: 1200 });

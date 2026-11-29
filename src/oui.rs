@@ -18,9 +18,16 @@ pub fn vendor(mac: &str) -> String {
     if hex.len() < 6 {
         return String::new();
     }
-    // Phones and laptops make up a random address per network for privacy.
+    // Locally assigned addresses: phones and laptops make up one per
+    // network for privacy, but containers, virtual machines and some
+    // bridges use fixed ones, so it doesn't say "random" (C-16). Labels
+    // keep the "Private" start other code checks for.
     if is_private(mac) {
-        return "Private address (random)".into();
+        return match hex.as_str() {
+            h if h.starts_with("0242") => "Private address (Docker container)".into(),
+            "525400" => "Private address (virtual machine)".into(),
+            _ => "Private address (locally assigned, often a phone's privacy address)".into(),
+        };
     }
     let map = MAP.get_or_init(|| {
         let mut text = String::new();
@@ -59,7 +66,10 @@ mod tests {
         assert!(super::vendor("b8:27:eb:00:00:01").contains("Raspberry"));
         assert!(super::is_private("da:00:00:00:00:01"));
         assert!(!super::is_private("b8:27:eb:00:00:01"));
-        assert_eq!(super::vendor("da:00:00:00:00:01"), "Private address (random)");
+        assert_eq!(super::vendor("da:00:00:00:00:01"), "Private address (locally assigned, often a phone's privacy address)");
+        assert_eq!(super::vendor("02:42:ac:11:00:02"), "Private address (Docker container)");
+        assert_eq!(super::vendor("52:54:00:12:34:56"), "Private address (virtual machine)");
+        assert!(!super::vendor("02:42:ac:11:00:02").contains("random"));
         assert_eq!(super::vendor("zz"), "");
         assert_eq!(super::tidy("Universal Global Scientific Industrial.,"), "Universal Global Scientific Industrial");
         assert_eq!(super::tidy("ASUSTek COMPUTER INC."), "ASUSTek COMPUTER INC.");

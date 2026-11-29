@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Extract the compile-time service asset. Never run an installer/service command."""
+"""Write dist/foilgw.service from the unit in scripts/install.sh, for packaging.
+The build no longer needs it (build.rs reads install.sh directly).
+Never runs an installer/service command."""
 from pathlib import Path
 import hashlib
 root=Path(__file__).resolve().parents[1]

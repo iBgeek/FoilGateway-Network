@@ -63,6 +63,8 @@ main > .body { flex: 1 1 auto; min-height: 0; display: grid; gap: 14px; overflow
 .head .tools { margin-left: auto; display: flex; gap: 8px; align-items: center; }
 .notice { margin: 0; padding: 8px 10px; background: #2a2214; color: var(--warn); border: 1px solid #5a4214; border-radius: 8px; line-height: 1.45; }
 .notice.ok { background: #0f2a1d; color: var(--ok); border-color: #1e6a47; }
+.notice.bad { background: #2a1214; color: var(--bad); border-color: #8a2a28; }
+.notice.bad b { color: var(--red); }
 .notice b { color: var(--warn-strong); }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px; }
 .card, .panel { border: 1px solid var(--line); border-radius: 10px; background: var(--card); padding: 12px; min-width: 0; }
@@ -115,6 +117,9 @@ button:disabled { opacity: .45; cursor: default; }
 .seg button.on.block { background: #6b1f1c; } .seg button.on.lan_only { background: #6a4a12; } .seg button.on.trusted { background: #135c3d; }
 input, select, textarea { font: var(--fs-body) var(--font); background: #0b1724; color: var(--strong); border: 1px solid #2a4560; border-radius: 6px; padding: 7px 9px; max-width: 100%; }
 input:focus, select:focus, textarea:focus { outline: none; border-color: #38bdf8; }
+/* Keyboard users need to see where they are. */
+:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }
+input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid #38bdf8; outline-offset: 1px; }
 textarea { width: 100%; min-height: 70px; resize: vertical; }
 label { display: block; color: var(--head); font-size: var(--fs-small); margin: 10px 0 4px; }
 label.check { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: var(--fs-small); margin: 6px 0; }
@@ -594,3 +599,30 @@ td.nowrap { white-space: nowrap; }
 /* Copy the Key Now / signing secret: the whole value, wrapped. */
 .box textarea.copyval { min-height: 0; margin-top: 8px; resize: none; overflow: hidden; word-break: break-all; }
 @media (max-width: 620px) { .grid2 { grid-template-columns: 1fr; } }
+/* Hardening switches: the button shows the state. */
+button.switch { min-width: 64px; }
+button.sw-on { background: #135c3d; border-color: #1e6a47; color: #eafff4; }
+button.sw-on:hover { border-color: var(--ok); }
+ul.steps-list { margin: 4px 0 0; padding-left: 18px; line-height: 1.5; }
+ul.steps-list li { margin-bottom: 6px; color: var(--text-2); }
+ul.own-list { margin: 4px 0 0; padding-left: 16px; } ul.own-list li { margin-bottom: 4px; }
+ul.entries li:has(> div.over) { flex-wrap: wrap; } ul.entries li > div.over { flex-basis: 100%; } ul.entries li > div.over .note { margin-top: 4px; }
+/* Cells that must not break: whole words only, or none at all. */
+td.nowrap, .nowrap { white-space: nowrap; overflow-wrap: normal; }
+td.prose { overflow-wrap: normal; word-break: normal; }
+/* Recent Sends: two lines per send. Line 1 time, what happened, result; line 2 destination, details. */
+.sends { display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content; font-size: var(--fs-small); }
+.send { display: contents; }
+.send > span { padding-top: 2px; padding-right: 12px; overflow-wrap: normal; word-break: normal; }
+.send .s-when, .send .s-sum, .send .s-res { padding-top: 7px; border-top: 1px solid #12263a; }
+.send .s-when, .send .s-to, .send .s-res { white-space: nowrap; }
+.send .s-to { color: var(--dim); padding-bottom: 7px; }
+.send .s-det { grid-column: 2 / 4; color: var(--text-2); padding-bottom: 7px; }
+.send .s-res { text-align: right; padding-right: 0; }
+.send .s-det.short { grid-column: 2; }
+.send .s-err { padding-right: 0; color: var(--dim); white-space: nowrap; text-align: right; padding-bottom: 7px; }
+/* Lists Downloaded: per-list Update now / Turn off (Hardening). */
+td.acts { white-space: nowrap; text-align: right; }
+tbody tr:has(> td.acts) > td:nth-child(3) { white-space: nowrap; }
+td.acts button + button { margin-left: 6px; }
+tr.off td.num, tr.off td:nth-child(3) { color: var(--dim); }

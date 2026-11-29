@@ -22,10 +22,10 @@ pub fn lib_dir() -> PathBuf {
 pub fn bin_path() -> PathBuf {
     std::env::var("FOILGW_BIN").unwrap_or_else(|_| "/usr/local/bin/foilgw".into()).into()
 }
-fn web_dir() -> PathBuf {
+pub fn web_dir() -> PathBuf {
     std::env::var("FOILGW_WEB").unwrap_or_else(|_| "/usr/share/foilgateway/web".into()).into()
 }
-fn conf_path() -> PathBuf {
+pub fn conf_path() -> PathBuf {
     std::env::var("FOILGW_CONF").unwrap_or_else(|_| crate::config::PATH.into()).into()
 }
 fn prev_dir() -> PathBuf {
@@ -65,6 +65,7 @@ pub fn info() -> serde_json::Value {
             "Device policies and names added since the update",
             "Whitelist and Blacklist entries added since the update",
             "Port overrides and Geo-Blocking picks made since the update",
+            "Users, passwords and API keys changed since the update (deleted users, old passwords and revoked keys come back)",
         ]
     } else {
         vec![]
@@ -277,8 +278,10 @@ pub fn rollback() -> Result<String, String> {
     let pweb = pdir.join("web");
     install_web(pweb.is_dir().then_some(pweb.as_path()))?;
     let restore = prev.schema != cur.schema || prev.schema.is_none();
+    let mut accounts = String::new();
     if restore {
         let state = PathBuf::from(crate::state_dir());
+        accounts = accounts_back(&state.join("users.json"), &pdir.join("settings/users.json"));
         for f in SETTINGS {
             let src = pdir.join("settings").join(f);
             if src.is_file() {
@@ -292,11 +295,36 @@ pub fn rollback() -> Result<String, String> {
     }
     promote(&slot)?;
     Ok(format!(
-        "Now on {} again ({} is kept; run rollback-version again to switch back).{}",
+        "Now on {} again ({} is kept; run rollback-version again to switch back).{}{}",
         prev.version,
         cur.version,
-        if restore { " Settings were put back to how they were at the update." } else { "" }
+        if restore { " Settings were put back to how they were at the update." } else { "" },
+        accounts
     ))
+}
+
+/// What going back to the users file taken at the update brings back, in
+/// words for the log (A-16): accounts deleted since, and accounts whose
+/// password or API key changed since.
+fn accounts_back(now: &Path, then: &Path) -> String {
+    let read = |p: &Path| -> Vec<(String, String, String)> {
+        let v: serde_json::Value = fs::read_to_string(p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        v.as_array().map(|a| a.iter().map(|u| (u["name"].as_str().unwrap_or("").to_string(), format!("{}{}", u["hash"].as_str().unwrap_or(""), u["pw"].as_str().unwrap_or("")), u["key_hash"].as_str().unwrap_or("").to_string())).collect()).unwrap_or_default()
+    };
+    let (now, then) = (read(now), read(then));
+    if then.is_empty() {
+        return String::new();
+    }
+    let back: Vec<&str> = then.iter().filter(|t| !now.iter().any(|n| n.0 == t.0)).map(|t| t.0.as_str()).collect();
+    let changed: Vec<&str> = then.iter().filter(|t| now.iter().any(|n| n.0 == t.0 && (n.1 != t.1 || n.2 != t.2))).map(|t| t.0.as_str()).collect();
+    let mut out = String::new();
+    if !back.is_empty() {
+        out += &format!(" Accounts deleted since the update are back: {}.", back.join(", "));
+    }
+    if !changed.is_empty() {
+        out += &format!(" These accounts have their password or API key from before the update again: {}.", changed.join(", "));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -333,5 +361,23 @@ mod tests {
         exchange(&d.join("a"), &d.join("c")).unwrap();
         assert!(d.join("c/x").exists() && !d.join("a").exists());
         rm(&d);
+    }
+}
+
+#[cfg(test)]
+mod accounts_back_tests {
+    #[test]
+    fn rollback_says_which_accounts_come_back() {
+        let d = std::env::temp_dir().join(format!("fg-rel-{}", crate::auth::token()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (now, then) = (d.join("now.json"), d.join("then.json"));
+        std::fs::write(&now, r#"[{"name":"tony","hash":"h2","key_hash":""}]"#).unwrap();
+        std::fs::write(&then, r#"[{"name":"tony","hash":"h1","key_hash":""},{"name":"old","hash":"x","key_hash":"k"}]"#).unwrap();
+        let m = super::accounts_back(&now, &then);
+        assert!(m.contains("deleted since the update are back: old."), "{m}");
+        assert!(m.contains("from before the update again: tony."), "{m}");
+        std::fs::write(&then, r#"[{"name":"tony","hash":"h2","key_hash":""}]"#).unwrap();
+        assert_eq!(super::accounts_back(&now, &then), "");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

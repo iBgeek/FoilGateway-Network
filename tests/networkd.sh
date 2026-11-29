@@ -105,7 +105,7 @@ res "LAN PC's link never dropped through apply, undo and apply" "$FLAPS0" "$(lpc
 res "RDP from the router-side PC to the LAN PC" ok "$(pc curl -s -o /dev/null -m 3 http://$CIP:3389/ && echo ok || echo blocked)"
 res "portal from the LAN PC" yes "$(up "$(lpc curl -sk -o /dev/null -m 4 -w '%{http_code}' $U/)")"
 res "portal from the router side" yes "$(up "$(pc curl -sk -m 4 -o /dev/null -w '%{http_code}' $U/)")"
-dash() { "$@" env NODE_PATH=/tmp/pt/node_modules node "$HERE/dash.js" $U admin "correct horse 42" 2>&1 | sed 's/^/    /'; return ${PIPESTATUS[0]}; }
+dash() { "$@" env NODE_PATH=${NODE_PATH:-/tmp/pt/node_modules} node "$HERE/dash.js" $U admin "correct horse 42" 2>&1 | sed 's/^/    /'; return ${PIPESTATUS[0]}; }
 res "dashboard loads on the LAN PC" 0 "$(dash lpc >&2; echo $?)"
 res "dashboard loads on the router side" 0 "$(dash pc >&2; echo $?)"
 # Many dashboards at once while the gateway keeps updating its device list.

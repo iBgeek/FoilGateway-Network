@@ -21,6 +21,10 @@ pub static NEXT_TRY: AtomicI64 = AtomicI64::new(0);
 pub static FAILS: AtomicU32 = AtomicU32::new(0);
 /// Only one download at a time.
 pub static BUSY: AtomicBool = AtomicBool::new(false);
+/// Set by Update Now: the next refresh downloads again even when this
+/// month's copy is already on disk. The old files stay until the new ones
+/// are built (each is written to a temp file and renamed).
+pub static FORCE: AtomicBool = AtomicBool::new(false);
 
 /// Wait after the nth failure in a row: 1, 5, 15, then 60 minutes.
 pub fn backoff(fails: u32) -> i64 {
@@ -212,10 +216,44 @@ pub fn build(csv: impl Read, dir: &Path) -> Result<usize, String> {
             out.extend_from_slice(&s.lon.to_le_bytes());
         }
         let tmp = dir.join(format!("{name}.new"));
-        std::fs::File::create(&tmp).and_then(|mut f| f.write_all(&out)).map_err(|e| e.to_string())?;
+        // On disk for real before the rename, so a power cut leaves the old
+        // file or the whole new one, never a short one (C-10).
+        std::fs::File::create(&tmp).and_then(|mut f| f.write_all(&out).and_then(|_| f.sync_all())).map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, dir.join(name)).map_err(|e| e.to_string())?;
     }
+    sync_dir(dir);
     Ok(v4.len() + v6.len())
+}
+
+fn sync_dir(dir: &Path) {
+    if let Ok(d) = std::fs::File::open(dir) {
+        let _ = d.sync_all();
+    }
+}
+
+/// Writes geo.json in full or not at all.
+fn save_meta(dir: &Path, m: &Meta) {
+    let tmp = dir.join("geo.json.new");
+    let text = serde_json::to_string(m).unwrap_or_default();
+    if std::fs::File::create(&tmp).and_then(|mut f| f.write_all(text.as_bytes()).and_then(|_| f.sync_all())).is_ok() && std::fs::rename(&tmp, dir.join("geo.json")).is_ok() {
+        sync_dir(dir);
+    }
+}
+
+fn file_len(dir: &Path, name: &str) -> Option<u64> {
+    std::fs::metadata(dir.join(name)).ok().map(|m| m.len())
+}
+
+/// The lookup files on disk are whole: each a run of complete 38-byte
+/// records, the IPv4 one not empty, and the sizes the ones written down
+/// after the last download (C-10). A file cut short by a power cut, or
+/// emptied, fails this, so the database is downloaded again.
+pub fn files_ok(dir: &Path, m: &Meta) -> bool {
+    let (Some(a), Some(b)) = (file_len(dir, "geo4.bin"), file_len(dir, "geo6.bin")) else { return false };
+    if a == 0 || a % 38 != 0 || b % 38 != 0 {
+        return false;
+    }
+    m.sizes.len() != 2 || m.sizes == [a, b]
 }
 
 fn split_csv(line: &str) -> Vec<String> {
@@ -238,6 +276,9 @@ pub struct Meta {
     pub url: String,
     pub bytes: u64,
     pub error: String,
+    /// Byte lengths of geo4.bin and geo6.bin as written (empty from older builds).
+    #[serde(default)]
+    pub sizes: Vec<u64>,
 }
 
 pub fn meta(dir: &Path) -> Meta {
@@ -246,14 +287,23 @@ pub fn meta(dir: &Path) -> Meta {
 
 /// Downloads this month's file (or last month's, DB-IP posts a little late)
 /// unless the copy on disk is already this month's. Returns the log line.
-pub fn refresh(dir: &Path, month: &str, prev: &str, first: bool) -> Option<Result<String, String>> {
+pub fn refresh(dir: &Path, month: &str, prev: &str, first: bool, force: bool) -> Option<Result<String, String>> {
     let base = std::env::var("FOILGW_GEO_URL").unwrap_or_else(|_| format!("https://{SOURCE}"));
-    refresh_from(dir, month, prev, first, &base)
+    refresh_from(dir, month, prev, first, force, &base)
 }
 
-pub fn refresh_from(dir: &Path, month: &str, prev: &str, first: bool, base: &str) -> Option<Result<String, String>> {
-    let old = meta(dir);
-    if old.month == month && dir.join("geo4.bin").exists() {
+/// `force` (Update Now) downloads again even when this month's copy is on disk.
+pub fn refresh_from(dir: &Path, month: &str, prev: &str, first: bool, force: bool, base: &str) -> Option<Result<String, String>> {
+    let mut old = meta(dir);
+    if !old.month.is_empty() && !files_ok(dir, &old) {
+        // Damaged or missing lookup files: get the database again (C-10).
+        eprintln!("foilgw: location database files on disk are damaged or missing; downloading again");
+        old.month.clear();
+    }
+    if force {
+        old.month.clear();
+    }
+    if old.month == month {
         return None;
     }
     // The folder isn't there on a fresh install; without it the download had
@@ -266,7 +316,7 @@ pub fn refresh_from(dir: &Path, month: &str, prev: &str, first: bool, base: &str
     }
     let mut err = String::new();
     for m in [month, prev] {
-        if m == old.month && dir.join("geo4.bin").exists() {
+        if m == old.month && !force {
             return None;
         }
         let url = format!("{base}/free/dbip-city-lite-{m}.csv.gz");
@@ -299,8 +349,9 @@ pub fn refresh_from(dir: &Path, month: &str, prev: &str, first: bool, base: &str
         let _ = std::fs::remove_file(&gz);
         match res {
             Ok(bytes) => {
-                let m = Meta { month: m.into(), fetched_at: crate::caplog::now(), url: url.clone(), bytes, error: String::new() };
-                let _ = std::fs::write(dir.join("geo.json"), serde_json::to_string(&m).unwrap());
+                let sizes = vec![file_len(dir, "geo4.bin").unwrap_or(0), file_len(dir, "geo6.bin").unwrap_or(0)];
+                let m = Meta { month: m.into(), fetched_at: crate::caplog::now(), url: url.clone(), bytes, error: String::new(), sizes };
+                save_meta(dir, &m);
                 PHASE.store(0, Ordering::Relaxed);
                 eprintln!("foilgw: location database ready ({})", m.month);
                 return Some(Ok(format!("Location database downloaded from {url}, {:.1} MB.", bytes as f64 / 1e6)));
@@ -312,7 +363,7 @@ pub fn refresh_from(dir: &Path, month: &str, prev: &str, first: bool, base: &str
         }
     }
     PHASE.store(if first { 3 } else { 0 }, Ordering::Relaxed);
-    let _ = std::fs::write(dir.join("geo.json"), serde_json::to_string(&Meta { error: err.clone(), ..old }).unwrap());
+    save_meta(dir, &Meta { error: err.clone(), ..meta(dir) });
     Some(Err(err))
 }
 
@@ -354,6 +405,57 @@ mod tests {
     }
 
     #[test]
+    fn damaged_lookup_files_are_downloaded_again() {
+        let dir = std::env::temp_dir().join(format!("fgw-geo-dmg-{}", crate::auth::token()));
+        let mut csv = String::new();
+        for i in 0..1200u32 {
+            let a = std::net::Ipv4Addr::from(0x0100_0000 + i * 512);
+            let b = std::net::Ipv4Addr::from(0x0100_0000 + i * 512 + 255);
+            csv += &format!("{a},{b},OC,AU,r,c,{}.0,151.2\n", i % 80);
+        }
+        build(csv.as_bytes(), &dir).unwrap();
+        let sizes = vec![file_len(&dir, "geo4.bin").unwrap(), file_len(&dir, "geo6.bin").unwrap()];
+        save_meta(&dir, &Meta { month: "2026-11".into(), sizes, ..Default::default() });
+        // Whole files: this month's copy stands, nothing is fetched.
+        assert!(files_ok(&dir, &meta(&dir)));
+        assert!(refresh_from(&dir, "2026-11", "2026-10", false, false, "http://127.0.0.1:9").is_none());
+        // Cut short (whole records, so only the written size tells), as after a power cut.
+        let f = std::fs::OpenOptions::new().write(true).open(dir.join("geo4.bin")).unwrap();
+        f.set_len(38 * 10).unwrap();
+        assert!(!files_ok(&dir, &meta(&dir)));
+        let r = refresh_from(&dir, "2026-11", "2026-10", false, false, "http://127.0.0.1:9");
+        assert!(r.unwrap().is_err(), "a download is tried again");
+        // An old geo.json without sizes still catches empty or ragged files.
+        save_meta(&dir, &Meta { month: "2026-11".into(), ..Default::default() });
+        assert!(files_ok(&dir, &meta(&dir)));
+        std::fs::write(dir.join("geo4.bin"), [0u8; 50]).unwrap();
+        assert!(!files_ok(&dir, &meta(&dir)));
+        std::fs::write(dir.join("geo4.bin"), []).unwrap();
+        assert!(!files_ok(&dir, &meta(&dir)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn update_now_downloads_again_and_keeps_the_old_copy_if_it_fails() {
+        let dir = std::env::temp_dir().join(format!("fgw-geo-force-{}", crate::auth::token()));
+        let mut csv = String::new();
+        for i in 0..1200u32 {
+            let a = std::net::Ipv4Addr::from(0x0100_0000 + i * 512);
+            let b = std::net::Ipv4Addr::from(0x0100_0000 + i * 512 + 255);
+            csv += &format!("{a},{b},OC,AU,r,c,1.0,151.2\n");
+        }
+        build(csv.as_bytes(), &dir).unwrap();
+        let sizes = vec![file_len(&dir, "geo4.bin").unwrap(), file_len(&dir, "geo6.bin").unwrap()];
+        save_meta(&dir, &Meta { month: "2026-11".into(), sizes, ..Default::default() });
+        assert!(refresh_from(&dir, "2026-11", "2026-10", false, false, "http://127.0.0.1:9").is_none(), "current copy, no forced update: nothing fetched");
+        let r = refresh_from(&dir, "2026-11", "2026-10", false, true, "http://127.0.0.1:9");
+        assert!(r.unwrap().is_err(), "Update Now tries a download even though this month's copy is on disk");
+        assert!(files_ok(&dir, &meta(&dir)), "a failed update leaves the old database working");
+        assert_eq!(meta(&dir).month, "2026-11");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn backoff_grows_then_stays() {
         assert_eq!([1, 2, 3, 4, 9].map(backoff), [60, 300, 900, 3600, 3600]);
     }
@@ -372,7 +474,7 @@ mod tests {
             eprintln!("phase {p} {d} of {t}");
             if p == 0 || p == 3 { break; }
         });
-        let r = refresh(&dir, &m, &prev, true).unwrap();
+        let r = refresh(&dir, &m, &prev, true, false).unwrap();
         eprintln!("{r:?} in {:?}", t.elapsed());
         let _ = watch.join();
         let db = Db::open(&dir);
@@ -385,7 +487,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("fg-geo-{}", std::process::id())).join("geo");
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
         // Nothing listens on port 9, so the download fails, but after the folder exists.
-        let r = refresh_from(&dir, "2026-11", "2026-10", true, "http://127.0.0.1:9");
+        let r = refresh_from(&dir, "2026-11", "2026-10", true, false, "http://127.0.0.1:9");
         assert!(dir.is_dir());
         let e = r.unwrap().unwrap_err();
         assert!(e.contains("127.0.0.1:9"), "{e}");

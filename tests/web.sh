@@ -55,7 +55,7 @@ mkdir -p "$SHOTS"; find "$SHOTS" -maxdepth 1 -name '[0-9]*.png' -delete
     cli curl -s -o /dev/null -m 1 http://9.9.9.9/; cli curl -s -o /dev/null -m 1 http://1.1.1.1/
     lap curl -s -o /dev/null -m 1 http://$CIP:3389/; lap curl -s -o /dev/null -m 1 http://$CIP:445/
   done ) >/dev/null 2>&1 &
-if [ -n "${NOBROWSER:-}" ]; then R=0; else lap env NODE_PATH=/tmp/pt/node_modules WAIT=12000 node browser.js $U "$SHOTS"; R=$?; fi
+if [ -n "${NOBROWSER:-}" ]; then R=0; else lap env NODE_PATH=${NODE_PATH:-/tmp/pt/node_modules} WAIT=12000 node browser.js $U "$SHOTS"; R=$?; fi
 rm -f "$SHOTS/.ready"
 # SOAK=600 keeps the gateway busy that many seconds after the browser run
 # and samples its memory, open files, threads and the log's WAL.

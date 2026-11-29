@@ -3,7 +3,7 @@ const puppeteer = require("puppeteer-core");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 (async () => {
   const U = process.argv[2], OUT = process.argv[3];
-  const b = await puppeteer.launch({ executablePath: "/usr/bin/google-chrome", args: ["--no-sandbox", "--ignore-certificate-errors"] });
+  const b = await puppeteer.launch({ executablePath: process.env.CHROME || "/usr/bin/google-chrome", args: ["--no-sandbox", "--ignore-certificate-errors"] });
   const p = await b.newPage(); const errs = []; p.on("pageerror", (e) => errs.push(e.message));
   await p.goto(U + "/", { waitUntil: "networkidle2" });
   await p.evaluate(async (u) => { await fetch(u + "/api/login", { method: "POST", headers: { "X-FG": "1", "Content-Type": "application/json" }, body: JSON.stringify({ user: "admin", password: "correct horse battery" }) }); }, U);

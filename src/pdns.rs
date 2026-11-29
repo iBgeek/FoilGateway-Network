@@ -191,14 +191,25 @@ pub fn parse_dns(m: &[u8]) -> Option<Answer> {
     let (name, mut i) = read_name(m, 12)?;
     i += 4;
     let mut ips = Vec::new();
+    // Only addresses for the name asked, or for a name it is an alias of
+    // (CNAME chain), count: extra records for other names in the same
+    // message are how a forged answer would label someone else's address
+    // (C-8).
+    let mut chain = vec![name.clone()];
     for _ in 0..an.min(64) {
-        let (_, j) = read_name(m, i)?;
+        let (owner, j) = read_name(m, i)?;
         let h = m.get(j..j + 10)?;
         let (ty, ttl, len) = (u16::from_be_bytes([h[0], h[1]]), u32::from_be_bytes([h[4], h[5], h[6], h[7]]), u16::from_be_bytes([h[8], h[9]]) as usize);
         let data = m.get(j + 10..j + 10 + len)?;
+        let ours = chain.contains(&owner);
         match (ty, len) {
-            (1, 4) => ips.push((IpAddr::V4(Ipv4Addr::new(data[0], data[1], data[2], data[3])), ttl)),
-            (28, 16) => ips.push((IpAddr::V6(Ipv6Addr::from(<[u8; 16]>::try_from(data).ok()?)), ttl)),
+            (1, 4) if ours => ips.push((IpAddr::V4(Ipv4Addr::new(data[0], data[1], data[2], data[3])), ttl)),
+            (28, 16) if ours => ips.push((IpAddr::V6(Ipv6Addr::from(<[u8; 16]>::try_from(data).ok()?)), ttl)),
+            (5, _) if ours && chain.len() < 16 => {
+                if let Some((target, _)) = read_name(m, j + 10) {
+                    chain.push(target);
+                }
+            }
             _ => {}
         }
         i = j + 10 + len;
@@ -263,6 +274,13 @@ fn filter() -> Vec<libc::sock_filter> {
 /// each one.
 #[cfg(target_os = "linux")]
 pub fn watch(ifname: &str, on: &mut dyn FnMut(Mac, Answer)) -> Result<(), String> {
+    watch_until(ifname, &std::sync::atomic::AtomicBool::new(false), on)
+}
+
+/// Like `watch`, but returns Ok within about 2 s once `stop` is set, so a
+/// port taken out of the LAN list stops being watched (C-15).
+#[cfg(target_os = "linux")]
+pub fn watch_until(ifname: &str, stop: &std::sync::atomic::AtomicBool, on: &mut dyn FnMut(Mac, Answer)) -> Result<(), String> {
     let mut prog = filter();
     unsafe {
         let fd = libc::socket(libc::AF_PACKET, libc::SOCK_RAW | libc::SOCK_CLOEXEC, (libc::ETH_P_ALL as u16).to_be() as i32);
@@ -292,14 +310,30 @@ pub fn watch(ifname: &str, on: &mut dyn FnMut(Mac, Answer)) -> Result<(), String
         // Anything queued before the filter went on.
         let mut buf = vec![0u8; 4096];
         while libc::recv(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len(), libc::MSG_DONTWAIT) > 0 {}
+        // Wake every 2 s to see whether to stop.
+        let tv = libc::timeval { tv_sec: 2, tv_usec: 0 };
+        libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_RCVTIMEO, &tv as *const _ as *const libc::c_void, std::mem::size_of::<libc::timeval>() as u32);
         loop {
-            let n = libc::recv(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len(), 0);
+            if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                libc::close(fd);
+                return Ok(());
+            }
+            let mut from: libc::sockaddr_ll = std::mem::zeroed();
+            let mut flen = std::mem::size_of::<libc::sockaddr_ll>() as libc::socklen_t;
+            let n = libc::recvfrom(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len(), 0, &mut from as *mut _ as *mut libc::sockaddr, &mut flen);
             if n < 0 {
                 let e = std::io::Error::last_os_error();
-                if e.kind() == std::io::ErrorKind::Interrupted {
+                if matches!(e.kind(), std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) {
                     continue;
                 }
                 return close(format!("watching {ifname} stopped: {e}"));
+            }
+            // Only answers the bridge sends out of this port toward a
+            // device: real ones come through the gateway from the router
+            // side. A frame a device on this port sends in is that device
+            // talking, and could be a forged "answer" for another (C-8).
+            if from.sll_pkttype != libc::PACKET_OUTGOING as u8 {
+                continue;
             }
             if let Some((mac, a)) = parse_frame(&buf[..n as usize]) {
                 on(mac, a);
@@ -385,8 +419,9 @@ pub fn ptr_name(ip: IpAddr) -> String {
     }
 }
 
-/// One PTR query to the system's first name server.
-pub fn reverse(ip: IpAddr) -> Result<Option<(String, u32)>, String> {
+/// One query (name, type) to the system's first name server: the answer
+/// message, or None when the name doesn't exist.
+fn ask_ns(qname: &str, qtype: u16) -> Result<Option<Vec<u8>>, String> {
     let ns = std::fs::read_to_string("/etc/resolv.conf")
         .unwrap_or_default()
         .lines()
@@ -397,12 +432,18 @@ pub fn reverse(ip: IpAddr) -> Result<Option<(String, u32)>, String> {
     let mut id = [0u8; 2];
     let _ = getrandom::getrandom(&mut id);
     let mut q = vec![id[0], id[1], 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
-    for l in ptr_name(ip).split('.') {
+    for l in qname.trim_end_matches('.').split('.') {
+        if l.is_empty() || l.len() > 63 {
+            return Err("bad name".into());
+        }
         q.push(l.len() as u8);
         q.extend(l.as_bytes());
     }
-    q.extend([0, 0, 12, 0, 1]);
-    sock.send_to(&q, (ns, 53)).map_err(|e| e.to_string())?;
+    q.push(0);
+    q.extend(qtype.to_be_bytes());
+    q.extend([0, 1]);
+    sock.connect((ns, 53)).map_err(|e| e.to_string())?;
+    sock.send(&q).map_err(|e| e.to_string())?;
     let mut buf = [0u8; 1500];
     let n = sock.recv(&mut buf).map_err(|e| e.to_string())?;
     let m = &buf[..n];
@@ -416,6 +457,21 @@ pub fn reverse(ip: IpAddr) -> Result<Option<(String, u32)>, String> {
     if rcode != 0 {
         return Err(format!("name server said {rcode}"));
     }
+    Ok(Some(m.to_vec()))
+}
+
+/// Whether `name` resolves back to `ip` (forward-confirmed reverse name).
+/// The reverse name is whatever the address's owner chose to write, so it
+/// is only shown as who runs the address when this holds (C-8).
+pub fn forward_has(name: &str, ip: IpAddr) -> Result<bool, String> {
+    let Some(m) = ask_ns(name, if ip.is_ipv4() { 1 } else { 28 })? else { return Ok(false) };
+    Ok(parse_dns(&m).is_some_and(|a| a.ips.iter().any(|(x, _)| *x == ip)))
+}
+
+/// One PTR query to the system's first name server.
+pub fn reverse(ip: IpAddr) -> Result<Option<(String, u32)>, String> {
+    let Some(m) = ask_ns(&ptr_name(ip), 12)? else { return Ok(None) };
+    let m = &m[..];
     let an = u16::from_be_bytes([m[6], m[7]]);
     let (_, mut i) = read_name(m, 12).ok_or("bad answer")?;
     i += 4;
@@ -433,7 +489,7 @@ pub fn reverse(ip: IpAddr) -> Result<Option<(String, u32)>, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn answer(name: &str, ips: &[(&str, u32)]) -> Answer {
@@ -513,6 +569,54 @@ mod tests {
         m
     }
 
+    // Needs root (packet socket): a stopped watcher returns within ~2 s.
+    #[test]
+    #[ignore]
+    fn a_stopped_watcher_returns() {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let s2 = stop.clone();
+        let h = std::thread::spawn(move || watch_until("lo", &s2, &mut |_, _| {}));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!h.is_finished(), "still watching");
+        let t = std::time::Instant::now();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(h.join().unwrap(), Ok(()));
+        assert!(t.elapsed() < std::time::Duration::from_secs(3));
+    }
+
+    #[test]
+    fn addresses_for_other_names_in_an_answer_are_ignored() {
+        // The CNAME chain www.example.com -> edge.cdn.test is followed...
+        assert_eq!(parse_dns(&sample()).unwrap().ips.len(), 2);
+        // ...but an extra A record for a name nobody asked about is not.
+        let mut m = sample();
+        m[7] = 4;
+        let at = m.len();
+        m.extend([5]);
+        m.extend(b"other");
+        m.extend([4]);
+        m.extend(b"test");
+        m.push(0);
+        m.extend([0, 1, 0, 1, 0, 0, 1, 44, 0, 4, 203, 0, 113, 9]);
+        let a = parse_dns(&m).unwrap();
+        assert!(!a.ips.iter().any(|(ip, _)| *ip == "203.0.113.9".parse::<IpAddr>().unwrap()), "{at}");
+        assert_eq!(a.ips.len(), 2);
+        // An answer whose only address record belongs to another name gives nothing.
+        let mut q = vec![0x12, 0x34, 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0];
+        for l in ["microsoft", "com"] {
+            q.push(l.len() as u8);
+            q.extend(l.as_bytes());
+        }
+        q.extend([0, 0, 1, 0, 1]);
+        q.extend([4]);
+        q.extend(b"evil");
+        q.extend([4]);
+        q.extend(b"test");
+        q.push(0);
+        q.extend([0, 1, 0, 1, 0, 0, 1, 44, 0, 4, 203, 0, 113, 9]);
+        assert!(parse_dns(&q).is_none());
+    }
+
     #[test]
     fn parses_answers_and_frames() {
         let a = parse_dns(&sample()).unwrap();
@@ -537,7 +641,7 @@ mod tests {
     }
 
     // Runs the kernel filter over frames, the way the kernel would.
-    fn bpf(prog: &[libc::sock_filter], p: &[u8]) -> u32 {
+    pub(crate) fn bpf(prog: &[libc::sock_filter], p: &[u8]) -> u32 {
         let (mut a, mut x, mut pc) = (0u32, 0u32, 0usize);
         let h = |i: usize| p.get(i..i + 2).map(|b| u16::from_be_bytes([b[0], b[1]]) as u32);
         loop {

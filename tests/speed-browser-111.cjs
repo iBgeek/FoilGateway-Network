@@ -56,7 +56,7 @@ async function finalTransfer(p,read,pid){
 (async()=>{
  await new Promise(r=>measurement.listen(18773,'127.0.0.1',r));
  start('cargo',['test','--locked','browser_api_server','--','--ignored','--nocapture'],{FOILGW_TEST_MEASUREMENT:'http://127.0.0.1:18773'});await waitLog(0,'LOCAL_API_READY',300000);
- browser=await puppeteer.launch({executablePath:'/usr/bin/google-chrome',headless:true,args:['--no-sandbox','--ignore-certificate-errors','--disable-background-networking']});
+ browser=await puppeteer.launch({executablePath:process.env.CHROME||'/usr/bin/google-chrome',headless:true,args:['--no-sandbox','--ignore-certificate-errors','--disable-background-networking']});
  const p=await browser.newPage();const errors=[];p.on('pageerror',e=>errors.push(e.message));await p.setViewport({width:1440,height:1000,deviceScaleFactor:1});
  await p.goto('https://127.0.0.1:18843/login',{waitUntil:'networkidle0'});
  assert.equal(await p.evaluate(()=>fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json','X-FG':'1'},body:JSON.stringify({user:'tester',password:'local-fixture-password'})}).then(r=>r.status)),200);

@@ -4,7 +4,7 @@ const path = require("path"), fs = require("fs");
 const [base, out] = process.argv.slice(2);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 (async () => {
-  const b = await puppeteer.launch({ executablePath: "/usr/bin/google-chrome", headless: true, acceptInsecureCerts: true, args: ["--no-sandbox", "--ignore-certificate-errors"] });
+  const b = await puppeteer.launch({ executablePath: process.env.CHROME || "/usr/bin/google-chrome", headless: true, acceptInsecureCerts: true, args: ["--no-sandbox", "--ignore-certificate-errors"] });
   const p = await b.newPage(); await p.setViewport({ width: 1920, height: 1200 });
   const errs = [], bad = [];
   p.on("pageerror", (e) => errs.push(e.message));

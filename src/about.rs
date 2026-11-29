@@ -127,6 +127,7 @@ impl App {
             "lanport" => plain("the Ports page (blocked from the LAN side)".into(), "this port, for devices on your network"),
             "mode" => plain("Protection mode: Block everything".into(), "all traffic"),
             "lanonly" => plain("Protection mode: LAN only".into(), "all traffic to and from the internet"),
+            "ipv6" => plain("Block IPv6 (Hardening)".into(), "all IPv6 traffic through the gateway"),
             _ => plain("the firewall".into(), ""),
         }
     }
@@ -149,11 +150,17 @@ impl App {
     pub fn start_name_jobs(self: &Arc<Self>) {
         let a = self.clone();
         std::thread::spawn(move || {
-            let mut running: HashMap<String, std::sync::mpsc::Receiver<String>> = HashMap::new();
+            let mut running: HashMap<String, (std::sync::mpsc::Receiver<String>, Arc<std::sync::atomic::AtomicBool>)> = HashMap::new();
             let mut said = std::collections::HashSet::new();
             loop {
                 let lan = a.cfg.read().unwrap().as_ref().map(|c| c.lan.clone()).unwrap_or_default();
-                running.retain(|port, rx| match rx.try_recv() {
+                running.retain(|port, (rx, stop)| {
+                    // A port taken out of the LAN list stops being watched (C-15).
+                    if !lan.contains(port) {
+                        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                        return false;
+                    }
+                    match rx.try_recv() {
                     Ok(e) => {
                         if said.insert(port.clone()) {
                             a.log.note("alert", &format!("Can't see name lookups on {port}, so blocks show addresses only: {e}"));
@@ -162,6 +169,7 @@ impl App {
                     }
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
                     Err(_) => true,
+                    }
                 });
                 for port in lan {
                     if running.contains_key(&port) {
@@ -170,11 +178,15 @@ impl App {
                     let (tx, rx) = std::sync::mpsc::channel();
                     let b = a.clone();
                     let p = port.clone();
+                    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    let s2 = stop.clone();
                     std::thread::spawn(move || {
-                        let r = pdns::watch(&p, &mut |mac, ans| b.pdns.lock().unwrap().record(mac, &ans, crate::caplog::now()));
-                        let _ = tx.send(r.err().unwrap_or_default());
+                        let r = pdns::watch_until(&p, &s2, &mut |mac, ans| b.pdns.lock().unwrap().record(mac, &ans, crate::caplog::now()));
+                        if !s2.load(std::sync::atomic::Ordering::Relaxed) {
+                            let _ = tx.send(r.err().unwrap_or_default());
+                        }
                     });
-                    running.insert(port, rx);
+                    running.insert(port, (rx, stop));
                 }
                 a.pdns.lock().unwrap().prune(crate::caplog::now());
                 std::thread::sleep(Duration::from_secs(30));
@@ -187,15 +199,33 @@ impl App {
                 continue;
             };
             let t = crate::caplog::now();
-            match pdns::reverse(ip) {
-                Ok(Some((name, ttl))) => a.owners.put(ip, pdns::registered(&name), t + (ttl as i64).clamp(3600, 86400)),
+            let r = pdns::reverse(ip);
+            let pause = lookup_pause(r.is_err());
+            match r {
+                // Shown as who runs the address only when the name points
+                // back to it (C-8); otherwise the owner wrote it freely.
+                Ok(Some((name, ttl))) => match pdns::forward_has(&name, ip) {
+                    Ok(true) => a.owners.put(ip, pdns::registered(&name), t + (ttl as i64).clamp(3600, 86400)),
+                    Ok(false) => a.owners.put(ip, String::new(), t + (ttl as i64).clamp(3600, 86400)),
+                    Err(_) => a.owners.put(ip, String::new(), t + 600),
+                },
                 Ok(None) => a.owners.put(ip, String::new(), t + 6 * 3600),
                 // The name server didn't answer: try again in ten minutes.
                 Err(_) => a.owners.put(ip, String::new(), t + 600),
             }
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(pause);
         });
     }
+}
+
+/// The wait before the next owner lookup. Each lookup is up to two queries
+/// to the gateway's name server. Home DNS filters such as Pi-hole refuse
+/// every query from a device that sends more than 1000 a minute, which
+/// broke the gateway's own lookups (update checks among them), so this
+/// stays near 480 a minute at most. After a failure (the server refused
+/// or didn't answer) it waits out a full minute.
+pub fn lookup_pause(failed: bool) -> Duration {
+    if failed { Duration::from_secs(60) } else { Duration::from_millis(250) }
 }
 
 /// One plain line about a connection or a block.
@@ -242,6 +272,15 @@ pub fn describe(l: &Line) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn owner_lookups_stay_under_pihole_rate_limit() {
+        // Two queries per lookup at most; Pi-hole's default limit is 1000 a minute.
+        let per_min = 2 * 60_000 / super::lookup_pause(false).as_millis();
+        assert!(per_min <= 500, "{per_min}");
+        assert!(super::lookup_pause(true).as_secs() >= 60);
+    }
+
     use super::*;
 
     #[test]

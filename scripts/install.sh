@@ -9,6 +9,10 @@
 #
 # Re-runs upgrade in place via `foilgw update` and never write or replace
 # /etc/foilgateway or /var/lib/foilgateway.
+#
+# Nothing is installed unless SHA256SUMS carries a valid Ed25519 signature
+# (SHA256SUMS.sig) from the publisher's key below. The check uses OpenSSL 3
+# when present, else an already-installed foilgw (`foilgw verify-release`).
 
 set -eu
 
@@ -22,6 +26,12 @@ LIB_DST="/usr/local/lib/foilgateway"
 UNIT_DST="/etc/systemd/system/foilgw.service"
 CONF_DIR="/etc/foilgateway"
 STATE_DIR="/var/lib/foilgateway"
+
+# The publisher's release signing public key. scripts/make-github-release.sh
+# fills this in from keys/release-signing.pub in the release copy of this file.
+# BEGIN RELEASE PUBLIC KEY
+RELEASE_PUBKEY=''
+# END RELEASE PUBLIC KEY
 
 err() { printf '%s\n' "$*" >&2; exit 1; }
 info() { printf '%s\n' "$*"; }
@@ -71,6 +81,35 @@ verify_sums() {
       || err "SHA256SUMS has no entries for this architecture."
     sha256sum -c SUMS.check || err "Checksum mismatch. Aborting."
   )
+}
+
+# Check SHA256SUMS.sig against the built-in public key before any checksum
+# is trusted. Refuses on a missing, bad or uncheckable signature.
+verify_signature() {
+  dir=$1
+  [ -n "$RELEASE_PUBKEY" ] || err "This installer has no publisher key, so it cannot prove the download is genuine. Use install.sh from the GitHub release page."
+  [ -s "$dir/SHA256SUMS.sig" ] || err "The release has no signature (SHA256SUMS.sig). Nothing was installed."
+  printf '%s\n' "$RELEASE_PUBKEY" > "$dir/release.pub"
+  if command -v openssl >/dev/null 2>&1; then
+    out=$(openssl pkeyutl -verify -pubin -inkey "$dir/release.pub" -rawin \
+      -in "$dir/SHA256SUMS" -sigfile "$dir/SHA256SUMS.sig" 2>&1 || true)
+    case "$out" in
+      *"Signature Verified Successfully"*) info "Signature OK (checked with OpenSSL)."; return 0 ;;
+      *"Signature Verification Failure"*)
+        err "The release signature does not match the publisher's key. The download may have been tampered with. Nothing was installed." ;;
+    esac
+    # Older OpenSSL (before 3.0) cannot check Ed25519 this way; try foilgw.
+  fi
+  if [ -x "$BIN_DST" ]; then
+    if out=$("$BIN_DST" verify-release "$dir/SHA256SUMS" "$dir/SHA256SUMS.sig" 2>&1); then
+      info "Signature OK (checked with the installed foilgw)."
+      return 0
+    fi
+    case "$out" in
+      *tampered*) err "The release signature does not match the publisher's key. The download may have been tampered with. Nothing was installed." ;;
+    esac
+  fi
+  err "Could not check the release signature: this needs OpenSSL 3 or newer. Install it (for example: sudo apt install openssl) and run the installer again. Nothing was installed."
 }
 
 write_unit_if_missing() {
@@ -140,8 +179,10 @@ main() {
   trap 'rm -rf "$tmp"' EXIT INT TERM
 
   bin_name="foilgw-${arch}"
-  info "Downloading $bin_name, foilgw-web.tar.gz, SHA256SUMS…"
+  info "Downloading $bin_name, foilgw-web.tar.gz, SHA256SUMS, SHA256SUMS.sig…"
   download "$BASE/SHA256SUMS" "$tmp/SHA256SUMS"
+  download "$BASE/SHA256SUMS.sig" "$tmp/SHA256SUMS.sig"
+  verify_signature "$tmp"
   download "$BASE/$bin_name" "$tmp/$bin_name"
   download "$BASE/foilgw-web.tar.gz" "$tmp/foilgw-web.tar.gz"
   chmod +x "$tmp/$bin_name"
@@ -172,6 +213,7 @@ main() {
   preserve_notice
 
   write_unit_if_missing
+  FOILGW_BIN="$BIN_DST" FOILGW_LIB="$LIB_DST" FOILGW_WEB="$WEB_DST" "$BIN_DST" sandbox || info "Could not write the service sandbox; the service runs without it."
   systemctl daemon-reload
   systemctl enable foilgw >/dev/null 2>&1 || true
   if systemctl restart foilgw; then

@@ -25,7 +25,7 @@ const cache=(latest,ago,extra={})=>({last_checked:now()-ago,latest,current:lates
  // Fixture state (admin user) from the existing test API server.
  let off=start('cargo',['test','--locked','browser_api_server','--','--ignored','--nocapture'],{FOILGW_TEST_MEASUREMENT:'http://127.0.0.1:18773'});await waitLog(off,'LOCAL_API_READY');
  const fixture=log.slice(off).match(/LOCAL_API_READY (\/tmp\/foilgw-api-test-[^\s]+)/)[1];await stop();
- browser=await puppeteer.launch({executablePath:'/usr/bin/google-chrome',headless:true,args:['--no-sandbox','--ignore-certificate-errors','--disable-background-networking']});
+ browser=await puppeteer.launch({executablePath:process.env.CHROME||'/usr/bin/google-chrome',headless:true,args:['--no-sandbox','--ignore-certificate-errors','--disable-background-networking']});
  // P: cargo TEST build, real TLS release API fixture (test CA), short checker timings; Dashboard stays open while a release arrives.
  {const https=require('https'),dir='/tmp/fgw-rel-fixture';fs.rmSync(dir,{recursive:true,force:true});fs.mkdirSync(dir);const o=(...a)=>execFileSync('openssl',a,{cwd:dir,stdio:'pipe'});
   o('req','-x509','-newkey','rsa:2048','-nodes','-keyout','ca.key','-out','ca.pem','-days','2','-subj','/CN=FoilGateway update test CA');o('req','-newkey','rsa:2048','-nodes','-keyout','k.pem','-out','l.csr','-subj','/CN=localhost');fs.writeFileSync(dir+'/ext','subjectAltName=DNS:localhost\n');o('x509','-req','-in','l.csr','-CA','ca.pem','-CAkey','ca.key','-CAcreateserial','-out','c.pem','-days','2','-extfile','ext');o('x509','-in','ca.pem','-outform','der','-out','c.der');
@@ -44,7 +44,7 @@ const cache=(latest,ago,extra={})=>({last_checked:now()-ago,latest,current:lates
   const reqsPerPoll=hits;await sleep(3000);check('P2_browser_polls_do_not_call_github',hits-reqsPerPoll<=2,{hitsDuring3s:hits-reqsPerPoll,note:'checker interval 3 s in test build; dashboard polls every few s'});
   await bp.close();await stop();srv.close();}
  state='/tmp/fgw-update-112';fs.rmSync(state,{recursive:true,force:true});fs.mkdirSync(state,{recursive:true});for(const n of ['gateway.conf','policy.json','users.json'])fs.copyFileSync(path.join(fixture,n),path.join(state,n));
- browser=browser||await puppeteer.launch({executablePath:'/usr/bin/google-chrome',headless:true,args:['--no-sandbox','--ignore-certificate-errors','--disable-background-networking']});
+ browser=browser||await puppeteer.launch({executablePath:process.env.CHROME||'/usr/bin/google-chrome',headless:true,args:['--no-sandbox','--ignore-certificate-errors','--disable-background-networking']});
  p=await browser.newPage();await p.setViewport({width:1440,height:1000,deviceScaleFactor:1});const errors=[];p.on('pageerror',e=>errors.push(e.message));
  // G: final binary, REAL GitHub through a byte relay (no TLS termination): private /etc/hosts maps api.github.com to 127.0.0.1,
  // a 127.0.0.1:443 listener forwards bytes to a Unix socket whose outside end connects only to api.github.com:443.

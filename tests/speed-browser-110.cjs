@@ -16,7 +16,7 @@ async function rawStatus(){return new Promise((resolve,reject)=>https.get('https
  for(const stream of [api.stdout,api.stderr])stream.on('data',b=>serverLog+=b);
  await new Promise((resolve,reject)=>{const end=Date.now()+30000;const timer=setInterval(()=>{if(serverLog.includes('LOCAL_API_READY')){clearInterval(timer);resolve()}else if(Date.now()>end||api.exitCode!==null){clearInterval(timer);reject(new Error(serverLog))}},50)});
  assert.equal(await rawStatus(),401);
- browser=await puppeteer.launch({executablePath:'/usr/bin/google-chrome',headless:true,args:['--no-sandbox','--ignore-certificate-errors','--disable-background-networking']});const p=await browser.newPage();await p.setViewport({width:1920,height:1200,deviceScaleFactor:1});const errors=[];p.on('pageerror',e=>errors.push(e.message));
+ browser=await puppeteer.launch({executablePath:process.env.CHROME||'/usr/bin/google-chrome',headless:true,args:['--no-sandbox','--ignore-certificate-errors','--disable-background-networking']});const p=await browser.newPage();await p.setViewport({width:1920,height:1200,deviceScaleFactor:1});const errors=[];p.on('pageerror',e=>errors.push(e.message));
  await p.goto('https://127.0.0.1:18843/login',{waitUntil:'networkidle0'});
  const login=await p.evaluate(async()=>{const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json','X-FG':'1'},body:JSON.stringify({user:'tester',password:'local-fixture-password'})});return r.status});assert.equal(login,200);
  await p.goto('https://127.0.0.1:18843/settings',{waitUntil:'networkidle0'});await p.waitForSelector('#speed-test-action');

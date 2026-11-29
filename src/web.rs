@@ -11,15 +11,59 @@ use crate::policy::{normal_mac, parse_entry, DevicePolicy, Entry, Policy};
 use crate::rules::Mode;
 use crate::{geo, net};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 static OPEN: AtomicUsize = AtomicUsize::new(0);
 const MAX_OPEN: usize = 64;
+/// Most connections one address may hold open at once (A-10), so a few
+/// slow clients can't take every worker.
+const MAX_PER_IP: usize = 8;
+/// Connections kept free for the safety computers, so they still reach the
+/// page while other addresses hold the rest.
+const SAFETY_RESERVE: usize = 4;
+static PER_IP: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
+/// Whole time a request may take to send its headers (A-10). The body gets
+/// one more second per 32 KiB on top. Short in tests so they run fast.
+const HEAD_SECS: u64 = if cfg!(test) { 2 } else { 20 };
+
+/// One open connection's place in OPEN and PER_IP, given back on drop so a
+/// page that panics doesn't keep it for good (A-10).
+struct Slot(String);
+impl Slot {
+    fn take(ip: &str, safety: bool) -> Option<Slot> {
+        let mut m = PER_IP.lock().unwrap_or_else(|e| e.into_inner());
+        let n = m.get_or_insert_with(HashMap::new).entry(ip.to_string()).or_insert(0);
+        if *n >= MAX_PER_IP {
+            return None;
+        }
+        let cap = if safety { MAX_OPEN } else { MAX_OPEN - SAFETY_RESERVE };
+        if OPEN.fetch_add(1, Ordering::Relaxed) >= cap {
+            OPEN.fetch_sub(1, Ordering::Relaxed);
+            return None;
+        }
+        *n += 1;
+        Some(Slot(ip.to_string()))
+    }
+}
+impl Drop for Slot {
+    fn drop(&mut self) {
+        OPEN.fetch_sub(1, Ordering::Relaxed);
+        let mut m = PER_IP.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(m) = m.as_mut() {
+            if let Some(n) = m.get_mut(&self.0) {
+                *n -= 1;
+                if *n == 0 {
+                    m.remove(&self.0);
+                }
+            }
+        }
+    }
+}
 
 const CSS: &str = include_str!("../assets/style.css");
 const JS: &str = include_str!("../assets/app.js");
@@ -112,7 +156,9 @@ fn download(body: Result<Vec<u8>, String>, kind: &'static str, name: &str) -> Re
 fn certs(app: &App) -> Value {
     let st = crate::certs::state(&app.dir);
     let thumb = crate::certs::ca_der(&app.dir).map(|d| crate::certs::thumbprint(&d)).unwrap_or_default();
-    json!({ "ca": st.ca, "ca_thumbprint": thumb, "server": st.server, "names": crate::certs::wanted_names(), "now": now() })
+    // The page certificate in use came from the old CA with no name limits.
+    let old_issuer = st.ca_replaced > 0 && crate::certs::served_by_old_ca(&app.dir);
+    json!({ "ca": st.ca, "ca_thumbprint": thumb, "server": st.server, "names": crate::certs::wanted_names(), "now": now(), "ca_replaced": st.ca_replaced, "ca_notice_seen": st.ca_notice_seen, "served_by_old_ca": old_issuer })
 }
 
 fn redirect(to: &str) -> Resp {
@@ -199,12 +245,36 @@ pub fn serve(app: App) -> Result<(), String> {
     }
     let app = Arc::new(app);
     let tls = cert(&app.dir)?;
-    let port = app.cfg.read().unwrap().as_ref().map(|c| c.admin_port).unwrap_or(8443);
-    let port = std::env::var("FOILGW_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(port);
+    // A change nobody confirmed before the stop is undone first, before
+    // the settings port is read, so an unconfirmed port change goes too.
+    app.undo_after_restart();
+    let want = app.cfg.read().unwrap().as_ref().map(|c| c.admin_port).unwrap_or(FALLBACK_PORT);
+    let want = std::env::var("FOILGW_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(want);
+    let (listener, port) = match bind_settings(want) {
+        Ok(l) => (l, want),
+        // A busy port must not leave the gateway restarting forever with no
+        // settings page: use 8443 until the owner picks a free port.
+        Err(e) if want != FALLBACK_PORT => match bind_settings(FALLBACK_PORT) {
+            Ok(l) => {
+                if let Some(c) = app.cfg.write().unwrap().as_mut() {
+                    c.admin_port = FALLBACK_PORT;
+                    if !c.safety_ports.contains(&FALLBACK_PORT) {
+                        c.safety_ports.push(FALLBACK_PORT);
+                    }
+                }
+                app.log.note("alert", &format!("The settings page couldn't use port {want} ({e}), so it is on port {FALLBACK_PORT} for now. Pick a free port in Settings."));
+                (l, FALLBACK_PORT)
+            }
+            Err(e2) => return Err(format!("can't listen on port {want} ({e}) or {FALLBACK_PORT} ({e2})")),
+        },
+        Err(e) => return Err(format!("can't listen on port {want}: {e}")),
+    };
     crate::notify::start(&app.dir);
     app.log.note("setting", &format!("FoilGateway {} started, settings page on port {port}.", env!("CARGO_PKG_VERSION")));
+    app.note_boot_hold();
     if app.cfg.read().unwrap().is_some() && !app.needs_setup() {
-        // Put the saved rules back after a restart.
+        // Put the saved rules back after a restart; this also lifts the
+        // early boot hold once they are in (B-3).
         app.refresh_rules();
     }
     app.recover_setup();
@@ -219,45 +289,95 @@ pub fn serve(app: App) -> Result<(), String> {
             std::process::exit(0);
         }
     });
-    listen(app, tls, port)
+    listen_on(app, tls, listener, port)
 }
 
-fn listen(app: Arc<App>, tls: Arc<rustls::ServerConfig>, port: u16) -> Result<(), String> {
-    let l = TcpListener::bind(("::", port)).or_else(|_| TcpListener::bind(("0.0.0.0", port))).map_err(|e| format!("can't listen on port {port}: {e}"))?;
+/// The settings page's port when the saved one can't be used.
+const FALLBACK_PORT: u16 = 8443;
+
+/// Ports this process already serves the settings page on.
+static LISTENING: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+
+fn bind_settings(port: u16) -> std::io::Result<TcpListener> {
+    let l = TcpListener::bind(("::", port)).or_else(|_| TcpListener::bind(("0.0.0.0", port)))?;
+    LISTENING.lock().unwrap_or_else(|e| e.into_inner()).push(port);
+    Ok(l)
+}
+
+/// True when `port` is free for the settings page (or already ours).
+fn port_free(port: u16) -> bool {
+    if LISTENING.lock().unwrap_or_else(|e| e.into_inner()).contains(&port) {
+        return true;
+    }
+    TcpListener::bind(("::", port)).or_else(|_| TcpListener::bind(("0.0.0.0", port))).is_ok()
+}
+
+/// Why `port` can't be the settings page's new port, if it can't.
+fn port_problem(port: u64, current: u16) -> Option<String> {
+    if !(1..=65535).contains(&port) || port == 22 {
+        return Some("Pick a port from 1 to 65535, but not 22 (that's SSH).".into());
+    }
+    if port == 53 {
+        return Some("Pick another port; 53 is for DNS.".into());
+    }
+    if port as u16 != current && !port_free(port as u16) {
+        return Some(format!("Port {port} is already in use by another program on the gateway. Pick another."));
+    }
+    None
+}
+
+fn listen_on(app: Arc<App>, tls: Arc<rustls::ServerConfig>, l: TcpListener, port: u16) -> Result<(), String> {
     eprintln!("foilgw: settings page on https://0.0.0.0:{port}/");
     // Workers stay around and take connections off a queue. A thread per
     // connection grew the heap without bound on musl.
-    let (tx, rx) = std::sync::mpsc::channel::<TcpStream>();
+    let (tx, rx) = std::sync::mpsc::channel::<(TcpStream, Slot)>();
     let rx = Arc::new(Mutex::new(rx));
     let mut workers = 0;
     for s in l.incoming().flatten() {
+        let ip = peer_ip(&s);
+        let safety = ip.parse::<IpAddr>().is_ok_and(|a| app.cfg.read().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|c| c.safety_hosts.iter().any(|h| *h == a)));
+        let Some(slot) = Slot::take(&ip, safety) else { continue };
         let busy = OPEN.load(Ordering::Relaxed);
-        if busy >= MAX_OPEN {
-            continue;
-        }
-        OPEN.fetch_add(1, Ordering::Relaxed);
-        if busy >= workers && workers < MAX_OPEN {
+        if busy > workers && workers < MAX_OPEN {
             workers += 1;
             let (app, tls, rx) = (app.clone(), tls.clone(), rx.clone());
             std::thread::spawn(move || loop {
-                let next = rx.lock().unwrap().recv();
-                let Ok(s) = next else { return };
-                let _ = handle(&app, tls.clone(), s);
-                OPEN.fetch_sub(1, Ordering::Relaxed);
+                let next = rx.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                let Ok((s, slot)) = next else { return };
+                // A panic in one page must not end this worker (A-10).
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handle(&app, tls.clone(), s)));
+                drop(slot);
             });
         }
-        let _ = tx.send(s);
+        let _ = tx.send((s, slot));
     }
     Ok(())
 }
 
 fn spawn_listener(app: &Arc<App>, port: u16) {
-    if let Ok(tls) = cert(&app.dir) {
-        let a = app.clone();
-        std::thread::spawn(move || {
-            let _ = listen(a, tls, port);
-        });
+    let tls = match cert(&app.dir) {
+        Ok(t) => t,
+        Err(e) => return app.log.note("alert", &format!("The settings page couldn't open port {port} ({e}). The port change will be undone when its timer runs out.")),
+    };
+    if LISTENING.lock().unwrap_or_else(|e| e.into_inner()).contains(&port) {
+        return; // Already open from an earlier change.
     }
+    match bind_settings(port) {
+        Ok(l) => {
+            let a = app.clone();
+            std::thread::spawn(move || {
+                let _ = listen_on(a, tls, l, port);
+            });
+        }
+        Err(e) => app.log.note("alert", &format!("The settings page couldn't open port {port} ({e}). The port change will be undone when its timer runs out.")),
+    }
+}
+
+/// A waiting settings-port change is only kept from a page on the new
+/// port, which proves the new port works.
+fn port_not_kept_here(app: &App, req: &Req) -> Option<Resp> {
+    let np = app.pending_port().filter(|np| *np != req.local_port)?;
+    Some(ok(json!({ "kept": false, "port": np, "error": format!("To keep the port change, open the settings page on its new port ({np}).") })))
 }
 
 fn peer_ip(s: &TcpStream) -> String {
@@ -266,6 +386,16 @@ fn peer_ip(s: &TcpStream) -> String {
         Ok(ip) => ip.to_string(),
         Err(_) => String::new(),
     }
+}
+
+/// One read that gives up at `by`, however slowly the client trickles in.
+fn read_by(s: &mut rustls::StreamOwned<rustls::ServerConnection, TcpStream>, chunk: &mut [u8], by: Instant) -> Result<usize, String> {
+    let left = by.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err("request took too long".into());
+    }
+    s.sock.set_read_timeout(Some(left.min(Duration::from_secs(15)))).ok();
+    s.read(chunk).map_err(|e| e.to_string())
 }
 
 fn handle(app: &Arc<App>, tls: Arc<rustls::ServerConfig>, tcp: TcpStream) -> Result<(), String> {
@@ -283,8 +413,9 @@ fn handle(app: &Arc<App>, tls: Arc<rustls::ServerConfig>, tcp: TcpStream) -> Res
     let mut s = rustls::StreamOwned::new(conn, tcp);
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
+    let head_by = Instant::now() + Duration::from_secs(HEAD_SECS);
     let head_end = loop {
-        let n = s.read(&mut chunk).map_err(|e| e.to_string())?;
+        let n = read_by(&mut s, &mut chunk, head_by)?;
         if n == 0 {
             return Ok(());
         }
@@ -307,8 +438,9 @@ fn handle(app: &Arc<App>, tls: Arc<rustls::ServerConfig>, tcp: TcpStream) -> Res
         return Ok(());
     }
     let mut body = buf[head_end + 4..].to_vec();
+    let body_by = Instant::now() + Duration::from_secs(HEAD_SECS + (len / (32 * 1024)) as u64);
     while body.len() < len {
-        let n = s.read(&mut chunk).map_err(|e| e.to_string())?;
+        let n = read_by(&mut s, &mut chunk, body_by)?;
         if n == 0 {
             break;
         }
@@ -328,7 +460,7 @@ fn handle(app: &Arc<App>, tls: Arc<rustls::ServerConfig>, tcp: TcpStream) -> Res
         _ => "Error",
     };
     let mut out = format!(
-        "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nStrict-Transport-Security: max-age=31536000\r\nContent-Security-Policy: default-src 'self'; connect-src 'self' https://foilgateway.local:* https://192.168.30.1:* https://169.254.42.1:*; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'\r\n",
+        "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nStrict-Transport-Security: max-age=86400\r\nContent-Security-Policy: default-src 'self'; connect-src 'self' https://foilgateway.local:* https://192.168.30.1:* https://172.31.250.1:* https://10.250.30.1:* https://169.254.42.1:*; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'\r\n",
         r.status,
         r.kind,
         r.body.len()
@@ -384,7 +516,7 @@ fn spa_page(path: &str) -> Option<Resp> {
         "/devices/troubleshoot" => page("devices", "Troubleshooter"),
         "/firewall" | "/firewall/audit" | "/firewall/geo" | "/firewall/white" | "/firewall/black"
         | "/firewall/rules" | "/firewall/mode" | "/firewall/presets" | "/firewall/hardening"
-        | "/firewall/coach" => {
+        | "/firewall/other" | "/firewall/coach" => {
             let title = match path {
                 "/firewall/audit" => "Audit",
                 "/firewall/geo" => "Geo-Blocking",
@@ -394,6 +526,7 @@ fn spa_page(path: &str) -> Option<Resp> {
                 "/firewall/mode" => "Protection Mode",
                 "/firewall/presets" => "Protection Levels",
                 "/firewall/hardening" => "Hardening",
+                "/firewall/other" => "Other Traffic",
                 "/firewall/coach" => "Best Practices",
                 _ => "Firewall",
             };
@@ -434,7 +567,7 @@ fn s(v: &Value, k: &str) -> String {
 
 fn route(app: &Arc<App>, req: &Req) -> Resp {
     // Worker threads are reused: nobody owns a change until guarded() says who.
-    crate::app::set_actor("");
+    crate::app::set_actor("", false);
     let p = req.path.as_str();
     match p {
         "/s/style.css" => return resp(200, "text/css", asset("style.css", CSS)),
@@ -484,6 +617,10 @@ fn route(app: &Arc<App>, req: &Req) -> Resp {
         }
         return match app.auth.key_login(&key, &req.ip) {
             Ok(who) => guarded(app, req, who, ""),
+            Err(e) if e.starts_with("Too many") => {
+                app.log.auth_locked(&req.ip);
+                resp(429, "application/json", json!({"error": e}).to_string())
+            }
             Err(e) => {
                 app.log.auth_alert("", &req.ip, &format!("A wrong API key was used from {}.", req.ip));
                 resp(if e.starts_with("Too many") { 429 } else { 401 }, "application/json", json!({"error": e}).to_string())
@@ -512,17 +649,33 @@ fn route(app: &Arc<App>, req: &Req) -> Resp {
     }
     match p {
         "/login" => return page("login", "Sign in"),
+        "/api/update-pending" if req.method == "GET" => return ok(crate::updater::pending_public(&app.dir)),
         "/api/login" if req.method == "POST" => {
+            // A name and password never need more than this; a bigger body
+            // is refused before any check or log line.
+            if req.body.len() > 16 * 1024 {
+                return bad("Wrong name or password.");
+            }
             let b = body(req);
             return match app.auth.login(&s(&b, "user"), b["password"].as_str().unwrap_or(""), &req.ip) {
                 Ok(t) => {
                     app.log.note("setting", &format!("{} signed in from {}.", s(&b, "user"), req.ip));
+                    // A sign-in on the new build keeps a just-installed update.
+                    if crate::updater::ack_pending(&app.dir) {
+                        app.log.note("setting", "The update was kept (someone signed in after it).");
+                    }
                     let mut r = ok(json!({"ok": true}));
                     r.extra.push(session_cookie(&t));
                     r
                 }
                 Err(e) => {
-                    app.log.auth_alert(&s(&b, "user"), &req.ip, &format!("Failed sign-in for {} from {}.", s(&b, "user"), req.ip));
+                    if e.starts_with("Too many") {
+                        app.log.auth_locked(&req.ip);
+                    } else {
+                        let name = crate::auth::log_name(&s(&b, "user"));
+                        let shown = if name.is_empty() { "a name that can't be a user name".to_string() } else { name.clone() };
+                        app.log.auth_alert(&name, &req.ip, &format!("Failed sign-in for {shown} from {}.", req.ip));
+                    }
                     let mut r = bad(&e);
                     if e.starts_with("Too many") {
                         r.status = 429;
@@ -540,6 +693,9 @@ fn route(app: &Arc<App>, req: &Req) -> Resp {
     if p == "/api/confirm" {
         if app.wizard.lock().unwrap().applied.is_some() {
             return setup_confirm(app, req);
+        }
+        if let Some(r) = port_not_kept_here(app, req) {
+            return r;
         }
         let admin = app.auth.who(&user).is_some_and(|w| w.admin);
         return ok(json!({ "kept": app.confirm_pending_as(&req.ip, &user, admin) }));
@@ -575,7 +731,7 @@ pub const ROUTES: &[(&str, &str, &str, &str)] = &[
     ("GET", "/api/me", "any", "Who the key or session belongs to, and what it may do."),
     ("GET", "/api/reference", "any", "This list."),
     ("POST", "/api/confirm", "any", "Keep the change just made. A change waits for this and is undone when the undo time runs out (rollback_secs in /api/status) if nobody confirms it. Only the user who made the change, or an admin, can keep it; for anyone else kept is false. The page confirms for you; an API client sends this after each change."),
-    ("GET", "/api/status", "any", "Traffic path, mode, links and safety."),
+    ("GET", "/api/status", "any", "Traffic path, mode, links and safety. With the Status permission also the dashboard numbers (blocked counts, memory, disk, devices in audit)."),
     ("GET", "/api/dashboard", "status", "Everything on the dashboard, including alerts not yet handled."),
     ("GET", "/api/devices", "devices", "Every device, new and waiting devices included."),
     ("GET", "/api/troubleshoot", "alerts", "What stopped a device's connections. Add ?mac=."),
@@ -583,15 +739,15 @@ pub const ROUTES: &[(&str, &str, &str, &str)] = &[
     ("GET", "/api/firewall", "firewall_view", "Firewall mode, lists and rules."),
     ("GET", "/api/ports", "firewall_view", "Open and watched ports."),
     ("GET", "/api/log", "log", "Capture Log lines. Takes kind, q, since, sort, offset and limit."),
-    ("GET", "/api/log.txt", "log", "The Capture Log as a text file."),
+    ("GET", "/api/log.txt", "log", "The Capture Log as a text file. Takes the same kind, q, today, from and to filters as /api/log."),
     ("GET", "/api/speed-test", "speed_view", "The last speed test results."),
     ("GET", "/api/updates", "updates_view", "The installed version and whether a newer one is out."),
     ("POST", "/api/device", "device_actions", "Block or allow a device, rename it, or mark it seen. Send mac with policy, name or seen. Sending allow or deny lists also needs the allow list or block list permission."),
     ("POST", "/api/list", "block_list", "Add or remove a Black list entry. Send list \"black\" with add or remove set to the entry. With list \"white\" it needs the allow list permission. Adding an entry that is on the other list moves it, so that needs both permissions."),
-    ("POST", "/api/allow", "allow_list", "Allow something the Troubleshooter found. With reason \"devdeny\" it takes an entry off the device's deny list, so it also needs the block list permission."),
+    ("POST", "/api/allow", "allow_list", "Allow something the Troubleshooter found. With reason \"devdeny\", or when the device's own deny list would block the allowed address or port, it also needs the block list permission. Opening a port from the router side (reason \"wan\") is for admins only."),
     ("POST", "/api/alert", "handle_alerts", "Mark one alert, device, block or audit line handled. Send id. When the line has a device, address and port (or a sign-in address and user), later matches stay in the log but are not raised again. Send action \"hear\" with id to allow those alerts again."),
     ("POST", "/api/alerts/clear", "handle_alerts", "Mark several alerts handled. Send ids, up to 500. If any id isn't a dashboard alert (alert or device line), nothing is cleared. Lines with a device, address and port also stay quiet later, as with /api/alert."),
-    ("POST", "/api/audit", "handle_alerts", "Keep an audit finding as allowed. Send action \"keep\"."),
+    ("POST", "/api/audit", "handle_alerts", "Mark an audit finding handled (it is not allowed, so it is blocked once Audit is off). Send action \"keep\"."),
     ("POST", "/api/ports", "handle_alerts", "Mark a port as seen. Send action \"seen\"."),
     ("POST", "/api/speed-test", "speed_run", "Run or cancel a speed test. Send action \"run\" or \"cancel\"."),
     ("POST", "/api/updates/check", "updates_check", "Ask GitHub for the latest release now."),
@@ -611,7 +767,7 @@ fn need(req: &Req) -> Need {
     use Need::*;
     let one = |p: &'static str| All(vec![p]);
     match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/api/status") | ("GET", "/api/me") | ("GET", "/api/reference") | ("POST", "/api/logout") | ("POST", "/api/confirm") => Anyone,
+        ("GET", "/api/status") | ("GET", "/api/me") | ("GET", "/api/reference") | ("POST", "/api/logout") | ("POST", "/api/confirm") | ("POST", "/api/me/password") => Anyone,
         ("GET", "/api/dashboard") => one("status"),
         ("GET", "/api/devices") => one("devices"),
         ("GET", "/api/troubleshoot") | ("GET", "/api/audit") => one("alerts"),
@@ -623,9 +779,13 @@ fn need(req: &Req) -> Need {
         ("POST", "/api/speed-test") => one("speed_run"),
         ("POST", "/api/alert") | ("POST", "/api/alerts/clear") => one("handle_alerts"),
         // Taking an entry off a device's deny list changes a block list too.
-        ("POST", "/api/allow") => {
-            if s(&body(req), "reason") == "devdeny" { All(vec!["allow_list", "block_list"]) } else { one("allow_list") }
-        }
+        // Opening a port from the router side is a Ports page change, which
+        // is for admins only, whichever page it comes from.
+        ("POST", "/api/allow") => match s(&body(req), "reason").as_str() {
+            "devdeny" => All(vec!["allow_list", "block_list"]),
+            "wan" => Admin,
+            _ => one("allow_list"),
+        },
         ("POST", "/api/audit") => {
             if s(&body(req), "action") == "keep" { one("handle_alerts") } else { Admin }
         }
@@ -676,12 +836,25 @@ fn refused_alert(app: &App, user: &str, t: i64) {
     e.2 = app.log.refused_summary((e.2 > 0).then_some(e.2), &text);
 }
 
+/// A-17: the admin routes an API key may use: reading settings, and
+/// changing protection (firewall, lists, ports, devices, Best Practices).
+/// Users, keys, passwords, notifications, certificates, backups, restore,
+/// updates, restart, hold and setup stay for signed-in admins.
+fn key_may(req: &Req) -> bool {
+    matches!(
+        (req.method.as_str(), req.path.as_str()),
+        ("GET", "/api/settings") | ("GET", "/api/coach") | ("GET", "/api/certs")
+            | ("POST", "/api/firewall") | ("POST", "/api/coach") | ("POST", "/api/list") | ("POST", "/api/allow")
+            | ("POST", "/api/audit") | ("POST", "/api/ports") | ("POST", "/api/device") | ("POST", "/api/profile")
+    )
+}
+
 /// Checks the permission map, then runs the route. Refusals go in the
 /// Capture Log so the owner can see who tried what.
 fn guarded(app: &Arc<App>, req: &Req, who: crate::auth::Who, token: &str) -> Resp {
     let allowed = match need(req) {
         Need::Anyone => true,
-        Need::Admin => who.admin,
+        Need::Admin => who.admin || (who.via_key && key_may(req)),
         Need::All(ps) => ps.iter().all(|p| who.can(p)),
     };
     if !allowed {
@@ -691,12 +864,25 @@ fn guarded(app: &Arc<App>, req: &Req, who: crate::auth::Who, token: &str) -> Res
     }
     let user = who.name.clone();
     // Changes made by this request belong to this user (see App::confirm_pending_as).
-    crate::app::set_actor(&user);
+    crate::app::set_actor(&user, who.admin);
     let p = req.path.as_str();
     match (req.method.as_str(), p) {
         ("GET", "/api/me") => ok(json!({"name": who.name, "admin": who.admin, "perms": who.perms})),
+        // Any web user changes their own password; an API key can't.
+        ("POST", "/api/me/password") => {
+            if who.via_key {
+                return resp(403, "application/json", json!({"error": "An API key can't change a password. Sign in on the web."}).to_string());
+            }
+            match own_password(app, req, &who.name) {
+                Ok(()) => {
+                    app.log.note("setting", &format!("{} changed their password. Their other sign-ins were ended.", who.name));
+                    ok(json!({"ok": true}))
+                }
+                Err(e) => bad(e),
+            }
+        }
         // Sessions reach this before the permission check; keys come here.
-        ("POST", "/api/confirm") => ok(json!({ "kept": app.confirm_pending_as(&req.ip, &who.name, who.admin) })),
+        ("POST", "/api/confirm") => port_not_kept_here(app, req).unwrap_or_else(|| ok(json!({ "kept": app.confirm_pending_as(&req.ip, &who.name, who.admin) }))),
         ("GET", "/api/reference") => ok(json!({
             "auth": "Send the key in the Authorization header: Bearer fgk_...",
             "perms": crate::auth::PERMS.iter().map(|(id, group, label)| json!({"id": id, "group": group, "label": label})).collect::<Vec<_>>(),
@@ -712,8 +898,25 @@ fn guarded(app: &Arc<App>, req: &Req, who: crate::auth::Who, token: &str) -> Res
             Err(e) => bad(e),
         },
         ("POST", "/api/users") => users_change(app, req, &user),
+        ("POST", "/api/hold") => match s(&body(req), "action").as_str() {
+            "retry" => {
+                app.refresh_rules();
+                ok(json!({ "held": app.held.load(std::sync::atomic::Ordering::Relaxed), "why": app.held_why.lock().unwrap().clone() }))
+            }
+            "open" => match app.open_hold(&user) {
+                Ok(()) => ok(json!({ "held": false })),
+                Err(e) => bad(e),
+            },
+            _ => bad("Unknown action."),
+        },
         ("GET", "/api/certs") => ok(certs(app)),
         ("POST", "/api/certs") => {
+            if s(&body(req), "action") == "seen" {
+                return match crate::certs::notice_seen(&app.dir) {
+                    Ok(()) => ok(certs(app)),
+                    Err(e) => bad(e),
+                };
+            }
             if s(&body(req), "action") != "new" {
                 return bad("Unknown action.");
             }
@@ -749,7 +952,7 @@ fn guarded(app: &Arc<App>, req: &Req, who: crate::auth::Who, token: &str) -> Res
         ("GET", "/api/devices") => ok(devices(app, &user, req)),
         ("POST", "/api/device") => device_change(app, req),
         ("GET", "/api/troubleshoot") => ok(troubleshoot(app, &user, req)),
-        ("POST", "/api/allow") => allow_change(app, req, &user),
+        ("POST", "/api/allow") => allow_change(app, req, &who),
         ("GET", "/api/audit") => ok(audit_page(app, &user)),
         ("POST", "/api/audit") => audit_change(app, req, &user),
         ("POST", "/api/profile") => profile_change(app, req, &user),
@@ -825,9 +1028,13 @@ fn guarded(app: &Arc<App>, req: &Req, who: crate::auth::Who, token: &str) -> Res
         }
         ("GET", "/api/log.txt") => {
             let off = app.tz_offset();
-            let (since, until) = date_range(req, off);
+            // The same filters as the Capture Log page (kind, search, Today, dates).
+            let (mut since, until) = date_range(req, off);
+            if req.query.contains_key("today") {
+                since = since.max(app.midnight());
+            }
             let mut t = String::from("time\tkind\tcount\thandled\tline\n");
-            for r in app.log.page(&qs(req, "kind"), "", since, until, "old", 0, i64::MAX).0 {
+            for r in app.log.page(&qs(req, "kind"), &qs(req, "q"), since, until, "old", 0, i64::MAX).0 {
                 let ports = if r.remote.is_empty() || r.ports.is_empty() { String::new() } else { format!(" [{}]", r.ports.replace(',', ", ")) };
                 let domain = if r.domain.is_empty() { String::new() } else { format!(" ({})", r.domain) };
                 t += &format!("{}\t{}\t{}\t{}\t{}{domain}{ports}\n", stamp(r.last + off), r.kind, r.count, if r.handled { "handled" } else { "" }, r.text);
@@ -851,13 +1058,39 @@ fn guarded(app: &Arc<App>, req: &Req, who: crate::auth::Who, token: &str) -> Res
         }
         ("POST", "/api/restore") => {
             let b = body(req);
-            let Ok(pol) = serde_json::from_value::<Policy>(b["policy"].clone()) else { return bad("That file isn't a FoilGateway settings backup.") };
+            let Some(mut pol) = Policy::from_value_migrated(b["policy"].clone()) else { return bad("That file isn't a FoilGateway settings backup.") };
+            // Nothing from a backup file reaches the firewall rules unchecked.
+            for n in pol.validate() {
+                app.log.note("alert", &format!("Backup from {user}: {n}."));
+            }
             let cfg = match b["gateway_conf"].as_str().map(Config::parse) {
                 Some(Ok(c)) => Some(c),
                 Some(Err(e)) => return bad(format!("The ports part of the backup is broken: {e}")),
                 None => None,
             };
-            done(app.change(cfg, pol, &format!("settings restored from a backup by {user}")))
+            if let Some(c) = &cfg {
+                let cur = app.cfg.read().unwrap().as_ref().map(|o| o.admin_port);
+                if let Some(e) = (cur != Some(c.admin_port)).then(|| port_problem(c.admin_port as u64, cur.unwrap_or(0))).flatten() {
+                    return bad(format!("The backup's settings port can't be used: {e}"));
+                }
+            }
+            let old_ports = app.cfg.read().unwrap().as_ref().map(|c| (c.wan.clone(), c.lan.clone()));
+            let new_ports = cfg.as_ref().map(|c| (c.wan.clone(), c.lan.clone()));
+            let r = app.change(cfg, pol, &format!("settings restored from a backup by {user}"));
+            if let Some(p) = r.as_ref().ok().and(app.pending_port()) {
+                spawn_listener(app, p);
+            }
+            // Different ports in the backup move the bridge too, as the
+            // Ports page does (A-12).
+            if let (true, Some((wan, lan))) = (r.is_ok(), &new_ports) {
+                if old_ports.as_ref() != new_ports.as_ref() && crate::bridge::exists() {
+                    if let Err(e) = crate::bridge::reshape(&app.dir, wan, lan) {
+                        app.undo_now();
+                        return bad(format!("Couldn't change the bridge ports, so the restore is undone: {e}"));
+                    }
+                }
+            }
+            done(r)
         }
         _ => resp(404, "text/plain", "Not found"),
     }
@@ -870,7 +1103,7 @@ fn setup_route(app: &Arc<App>, req: &Req) -> Option<Resp> {
         ("POST", "/api/setup/state") => setup_state(app, req),
         ("POST", "/api/setup/blink") => setup_blink(app, req),
         ("POST", "/api/setup") => setup_apply(app, req),
-        (_, "/api/setup/confirm") => setup_confirm(app, req),
+        ("POST", "/api/setup/confirm") => setup_confirm(app, req),
         _ => return None,
     })
 }
@@ -934,7 +1167,7 @@ fn parse_hosts(v: &Value) -> Result<Vec<String>, String> {
         _ => vec![],
     };
     for h in &list {
-        h.parse::<std::net::Ipv4Addr>().map_err(|_| format!("{h} isn't an IPv4 address like 10.10.10.42"))?;
+        h.parse::<std::net::IpAddr>().map_err(|_| format!("{h} isn't an address like 10.10.10.42 or 2001:db8::42"))?;
     }
     Ok(list)
 }
@@ -960,15 +1193,19 @@ fn build_cfg(b: &Value, old: Option<&Config>) -> Result<Config, String> {
     let hosts = if b.get("safety_hosts").is_some() { parse_hosts(&b["safety_hosts"])? } else { old.map(|c| c.safety_hosts.iter().map(|h| h.to_string()).collect()).unwrap_or_default() };
     let port = b["admin_port"].as_u64().or_else(|| s(b, "admin_port").parse().ok()).unwrap_or(old.map(|c| c.admin_port as u64).unwrap_or(8443));
     let extra: Vec<String> = old.map(|c| c.safety_ports.iter().filter(|p| **p != 22 && **p != c.admin_port).map(|p| p.to_string()).collect()).unwrap_or_default();
-    let from = match b["admin_from"].as_str() {
-        Some("lan") => "lan",
-        Some(_) => "both",
-        None => old.map(|c| if c.admin_from_wan { "both" } else { "lan" }).unwrap_or("both"),
-    };
     let rollback = old.map(|c| c.rollback_secs).or_else(|| std::env::var("FOILGW_ROLLBACK_SECS").ok().and_then(|v| v.parse().ok())).unwrap_or(180);
     let placement = match b["placement"].as_str() {
         Some(v) => crate::presets::Placement::parse(v).ok_or_else(|| format!("placement: expected internet_switch or router_switch, got {v}"))?,
         None => old.map(|c| c.placement).unwrap_or_default(),
+    };
+    // B-9: facing the internet, the page and SSH start out answering only
+    // your devices. Moving to that placement closes them too.
+    let internet = placement == crate::presets::Placement::InternetSwitch;
+    let from = match b["admin_from"].as_str() {
+        Some("lan") => "lan",
+        Some(_) => "both",
+        None if internet && old.map_or(true, |c| c.placement != placement) => "lan",
+        None => old.map(|c| if c.admin_from_wan { "both" } else { "lan" }).unwrap_or("both"),
     };
     let text = format!(
         "lan={}\nwan={wan}\nsafety={}\nsafety_hosts={}\nsafety_ports={}\nadmin_port={port}\nadmin_from={from}\nrollback_secs={rollback}\nplacement={}\n",
@@ -983,6 +1220,7 @@ fn build_cfg(b: &Value, old: Option<&Config>) -> Result<Config, String> {
         _ => e,
     })?;
     c.fixed = old.and_then(|o| o.fixed.clone());
+    c.kept = old.map(|o| o.kept.clone()).unwrap_or_default();
     Ok(c)
 }
 
@@ -1049,7 +1287,7 @@ fn wizard_json(app: &App) -> Value {
         if w.placement.is_empty() {
             w.placement = cfg.as_ref().map(|c| c.placement.conf_value().to_string()).unwrap_or_else(|| "router_switch".into());
         }
-        crate::wizard::save(&app.dir, &w);
+        if let Err(e) = crate::wizard::save(&app.dir, &w) { app.log.note("alert", &e); }
     }
     let left = app.pending.lock().unwrap().as_ref().map(|p| p.deadline.saturating_duration_since(std::time::Instant::now()).as_secs());
     let placement = if w.placement.is_empty() { "router_switch".into() } else { w.placement.clone() };
@@ -1084,7 +1322,7 @@ fn setup_info(app: &App, req: &Req) -> Resp {
         "client_ip": req.ip,
         "local": req.local,
         "wan_guess": wan_guess,
-        "fallback_addr": crate::anyport::FALLBACK.to_string(),
+        "fallback_addr": app.anyport.fallback_addr().to_string(),
         "last_try": crate::anyport::SETUP_ADDR.to_string(),
         "name": crate::mdns::NAME,
         "wizard": wizard,
@@ -1124,8 +1362,8 @@ fn setup_state(app: &App, req: &Req) -> Resp {
         w.wan = s(&b, "wan");
     }
     if let Some(p) = b["admin_port"].as_u64().or_else(|| s(&b, "admin_port").parse().ok()) {
-        if !(1..=65535).contains(&p) || p == 22 {
-            return bad("Pick a port from 1 to 65535, but not 22 (that's SSH).");
+        if let Some(e) = port_problem(p, req.local_port) {
+            return bad(e);
         }
         w.admin_port = p as u16;
     }
@@ -1150,7 +1388,9 @@ fn setup_state(app: &App, req: &Req) -> Resp {
         w.step = step;
         w.note.clear();
     }
-    crate::wizard::save(&app.dir, &w);
+    if let Err(e) = crate::wizard::save(&app.dir, &w) {
+        return bad(e);
+    }
     drop(w);
     ok(wizard_json(app))
 }
@@ -1207,7 +1447,7 @@ fn setup_apply(app: &Arc<App>, req: &Req) -> Resp {
             if first {
                 w.created_user = w.user.clone();
             }
-            crate::wizard::save(&app.dir, &w);
+            if let Err(e) = crate::wizard::save(&app.dir, &w) { app.log.note("alert", &e); }
             drop(w);
             // The rules are in; now the ports go into the bridge. An undo
             // takes it apart again.
@@ -1258,29 +1498,29 @@ fn setup_confirm(app: &Arc<App>, req: &Req) -> Resp {
         return ok(json!({ "kept": false, "applied": true, "here": here, "lan": cfg.lan, "left": left }));
     }
     let here = here.unwrap_or_else(|| crate::bridge::NAME.to_string());
-    if !app.confirm_pending(&req.ip) {
+    if app.pending_port().is_some_and(|np| np != req.local_port) || !app.confirm_pending(&req.ip) {
         return ok(json!({ "kept": false, "applied": true, "here": here, "lan": cfg.lan, "left": 0 }));
     }
     let mut w = app.wizard.lock().unwrap();
     *w = crate::wizard::Wizard { step: "Done".into(), ..Default::default() };
-    crate::wizard::save(&app.dir, &w);
+    if let Err(e) = crate::wizard::save(&app.dir, &w) { app.log.note("alert", &e); }
     drop(w);
     let local = req.local.parse().ok();
     // Everything now lives on the bridge. Setup's extra addresses go,
-    // except 192.168.30.1 when the router hasn't given the bridge one yet.
+    // except the setup DHCP address when the router hasn't given the bridge one yet.
     let br = crate::bridge::NAME.to_string();
     // Ours, or one networkd got.
-    let leased = app.anyport.owned().leases.contains_key(&br) || net::bridge_port().is_some_and(|p| p.ips.iter().any(|c| !c.starts_with("169.254.") && !c.starts_with("192.168.30.1/") && c.contains('.')));
+    let leased = app.anyport.owned().leases.contains_key(&br) || net::bridge_port().is_some_and(|p| p.ips.iter().any(|c| !c.starts_with("169.254.") && !crate::anyport::is_fallback_cidr(c) && c.contains('.')));
     if !leased {
-        app.log.note("setting", "The bridge has no address from the router yet, so 192.168.30.1 stays on it for now.");
+        app.log.note("setting", &format!("The bridge has no address from the router yet, so {} stays on it for now.", app.anyport.fallback_addr()));
     }
     // The address this browser came in on stays too, so the page keeps working.
-    let setup_addr = local.is_some_and(|l| l == crate::anyport::SETUP_ADDR || l == crate::anyport::FALLBACK);
+    let setup_addr = local.is_some_and(|l| l == crate::anyport::SETUP_ADDR || crate::dhcp::is_fallback(l));
     let keep: Vec<String> = if leased && !setup_addr { vec![] } else { vec![br.clone()] };
     app.anyport.finish(&keep, &br, local.map(|l| (br.clone(), l)));
     app.anyport.resume();
     app.log.note("setting", &format!("Setup confirmed from {} on {here}.", req.ip));
-    ok(json!({ "kept": true, "here": here, "port": cfg.admin_port, "kept_setup_addr": app.anyport.owned().setup.contains(&br) || local == Some(crate::anyport::FALLBACK) }))
+    ok(json!({ "kept": true, "here": here, "port": cfg.admin_port, "kept_setup_addr": app.anyport.owned().setup.contains(&br) || local.is_some_and(crate::dhcp::is_fallback) }))
 }
 
 fn status(app: &App, user: &str) -> Value {
@@ -1309,7 +1549,26 @@ fn status(app: &App, user: &str) -> Value {
         (l.wan_bps, l.lan_bps)
     };
     let who = app.auth.who(user);
-    json!({
+    let sums = if on("blocked") {
+        let mid = app.midnight();
+        let (today, usual, alarm_today, alarm_usual) = app.log.blocked_sums(mid);
+        (app.blocked_today(today), usual, alarm_today, alarm_usual)
+    } else {
+        (0, 0, 0, 0)
+    };
+    let ca_notice = who.as_ref().is_some_and(|w| w.admin) && {
+        let c = crate::certs::state(&app.dir);
+        c.ca_replaced > 0 && !c.ca_notice_seen
+    };
+    // A-29: without "status" a user or key gets the header facts (path, mode,
+    // links, safety, clock), not dashboard numbers or device names.
+    let sees_status = who.as_ref().is_some_and(|w| w.can("status"));
+    let sees_devices = sees_status || who.as_ref().is_some_and(|w| w.can("devices") || w.can("alerts"));
+    let hold = {
+        let why = app.held_why.lock().unwrap().clone();
+        if why.is_empty() { serde_json::Value::Null } else { json!({ "why": why, "held": app.held.load(std::sync::atomic::Ordering::Relaxed), "open_anyway": app.open_anyway.load(std::sync::atomic::Ordering::Relaxed) }) }
+    };
+    let mut out = json!({
         "user": user,
         "admin": who.as_ref().is_some_and(|w| w.admin),
         "perms": who.map(|w| w.perms).unwrap_or_default(),
@@ -1341,12 +1600,13 @@ fn status(app: &App, user: &str) -> Value {
         "mem_total": total,
         "disk_used": disk.0,
         "disk_total": disk.1,
-        "blocked_today": if on("blocked") { app.log.blocked_since(app.midnight()) } else { 0 },
-        "blocked_usual": if on("blocked") { app.log.blocked_between(app.midnight().saturating_sub(86400), app.midnight()) } else { 0 },
-        "blocked_alarm_today": if on("blocked") { app.log.blocked_alarm_since(app.midnight()) } else { 0 },
-        "blocked_alarm_usual": if on("blocked") { app.log.blocked_alarm_between(app.midnight().saturating_sub(86400), app.midnight()) } else { 0 },
+        // One pass over the block lines for all four (C-21). The page uses
+        // only blocked_today; the other three stay for API users.
+        "blocked_today": sums.0,
+        "blocked_usual": sums.1,
+        "blocked_alarm_today": sums.2,
+        "blocked_alarm_usual": sums.3,
         "alarm_quiet": app.policy.read().unwrap().alarm_quiet(now()),
-        // Attack card uses these (excludes telemetry / Local Network Only / Block All noise).
         "cards": cards,
         "new_devices": new_devices,
         "pending": pend,
@@ -1359,10 +1619,27 @@ fn status(app: &App, user: &str) -> Value {
         "rollback_secs": cfg.as_ref().map(|c| c.rollback_secs).unwrap_or(180),
         "admin_from": if admin_from_wan { "both" } else { "lan" },
         "admin_nudge": admin_nudge,
+        // Admins only: the CA was replaced by a name-limited one (A-14).
+        "ca_notice": ca_notice,
+        // B-3: the rules failed to load, so bridged traffic is held shut
+        // (or an admin let it through anyway).
+        "hold": hold,
         "white_expiry": white_expiry,
         // Newer release already known from the last check (memory only; no GitHub call, no update confirm).
         "update_available": crate::updater::available(),
-    })
+    });
+    if let Some(o) = out.as_object_mut() {
+        if !sees_status {
+            for k in ["host", "board", "wan_bps", "lan_bps", "telemetry_all", "cpu", "mem_used", "mem_total", "disk_used", "disk_total", "blocked_today", "blocked_usual", "blocked_alarm_today", "blocked_alarm_usual", "alarm_quiet", "cards"] {
+                o.remove(k);
+            }
+        }
+        if !sees_devices {
+            o.remove("auditing");
+            o.remove("new_devices");
+        }
+    }
+    out
 }
 
 fn geo_state(app: &App) -> Value {
@@ -1470,6 +1747,9 @@ fn observed_map(app:&App,blocked:bool)->Value {
     }else{
         app.map_traffic.lock().unwrap().current(std::time::Instant::now()).into_iter().map(|r|(r.key,r.bytes,1)).collect()
     };
+    // Bytes are counted between two polls a few seconds apart; the rate
+    // per second is what the map's hover shows (C-13).
+    let secs=if blocked{0.0}else{app.map_traffic.lock().unwrap().secs()};
     type Flow=(f64,f64,u64,u64,Vec<String>,Vec<String>);
     let mut flows:HashMap<(i32,i32,&str),Flow>=HashMap::new();let mut per_country:HashMap<String,u64>=HashMap::new();
     let(mut unplaced,mut unplaced_bytes)=(0u64,0u64);let total:u64=records.iter().map(|r|r.2).sum();
@@ -1486,7 +1766,7 @@ fn observed_map(app:&App,blocked:bool)->Value {
         let dev=pol.devices.get(&k.mac).map(|d|App::device_label(d,&k.mac)).unwrap_or_else(||if k.mac.is_empty(){"Unidentified device".into()}else{k.mac.clone()});
         if f.5.len()<4&&!f.5.contains(&dev){f.5.push(dev);}
     }
-    let mut flows:Vec<_>=flows.into_iter().map(|((_,_,dir),(lat,lon,bytes,n,top,devices))|json!({"lat":lat,"lon":lon,"dir":dir,"bytes":bytes,"n":n,"names":top,"devices":devices,"blocked":blocked})).collect();
+    let mut flows:Vec<_>=flows.into_iter().map(|((_,_,dir),(lat,lon,bytes,n,top,devices))|json!({"lat":lat,"lon":lon,"dir":dir,"bytes":bytes,"rate":if secs>=0.5{Some((bytes as f64/secs).round() as u64)}else{None},"n":n,"names":top,"devices":devices,"blocked":blocked})).collect();
     flows.sort_unstable_by_key(|f|std::cmp::Reverse(f["bytes"].as_u64().unwrap_or(0)+f["n"].as_u64().unwrap_or(0)));
     let mut countries:Vec<_>=per_country.into_iter().map(|(code,n)|json!({"name":names.get(code.as_str()).copied().unwrap_or(&code),"code":code,"n":n})).collect();
     countries.sort_by_key(|c|std::cmp::Reverse(c["n"].as_u64().unwrap_or(0)));
@@ -1536,8 +1816,8 @@ fn supervised() -> bool {
 /// meanwhile, only the bridge setup at start interrupts traffic.
 
 fn updates_status(app: &Arc<App>) -> Resp {
-    // Reaching Updates (or any status poll) after an install confirms the new build.
-    let _ = crate::updater::ack_pending(&app.dir);
+    // Reading doesn't keep a just-installed update (A-25): a sign-in on the
+    // new build does, or POST /api/updates/ack.
     ok(crate::updater::status_json(&app.dir))
 }
 
@@ -1573,12 +1853,11 @@ fn updates_install(app: &Arc<App>, user: &str) -> Resp {
     if crate::updater::progress_json()["busy"].as_bool() == Some(true) {
         return bad("An update is already in progress.");
     }
-    let rollback = app.cfg.read().unwrap().as_ref().map(|c| c.rollback_secs).unwrap_or(180);
     let _ = app.policy.read().unwrap().save(&app.policy_path());
     let app = app.clone();
     let user = user.to_string();
     std::thread::spawn(move || {
-        match crate::updater::install(&app.dir, rollback) {
+        match crate::updater::install(&app.dir) {
             Ok(m) => {
                 app.log.note("setting", &format!("{user} installed an update: {m}"));
                 eprintln!("foilgw: {m}");
@@ -1637,32 +1916,49 @@ fn rollback_version(app: &Arc<App>, user: &str) -> Resp {
     // Same slot as Check Now / Install Update: no rollback while either runs, and neither starts during it.
     let slot = match crate::updater::begin_rollback() { Ok(s) => s, Err(e) => return bad(&e) };
     let _ = app.policy.read().unwrap().save(&app.policy_path());
-    app.log.note("setting", &format!("{user} went back to FoilGateway {}.", prev.version));
-    let app = app.clone();
+    // A going-back now must not be swapped again by the update's timer.
+    let _ = crate::updater::ack_pending(&app.dir);
+    // The swap runs before the answer, so a failure is shown, not a
+    // restart that never comes (A-23). The thread holds the settings lock
+    // from the swap to the exit, so nothing saves over settings put back.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let app2 = app.clone();
     std::thread::spawn(move || {
         let _slot = slot;
-        std::thread::sleep(std::time::Duration::from_millis(800));
-        // Held to the end, so nothing saves over settings put back below.
-        let _hold = app.policy.write().unwrap();
+        let _hold = app2.policy.write().unwrap();
         match crate::release::rollback() {
             Ok(m) => {
                 eprintln!("foilgw: {m}");
+                // Which accounts came back with older settings goes in the log too (A-16).
+                app2.log.note("setting", &m);
+                let _ = tx.send(Ok(()));
+                // Time for the answer to reach the browser.
+                std::thread::sleep(std::time::Duration::from_millis(800));
                 std::process::exit(0);
             }
             Err(e) => {
                 drop(_hold);
-                app.log.note("alert", &format!("Going back to the previous version failed: {e}. Nothing was restarted."));
+                let _ = tx.send(Err(e));
             }
         }
     });
-    ok(json!({"restarting": true, "to": prev.version}))
+    match rx.recv().unwrap_or_else(|_| Err("the swap stopped unexpectedly".into())) {
+        Ok(()) => {
+            app.log.note("setting", &format!("{user} went back to FoilGateway {}.", prev.version));
+            ok(json!({"restarting": true, "to": prev.version}))
+        }
+        Err(e) => {
+            app.log.note("alert", &format!("Going back to the previous version failed: {e}. Nothing was restarted."));
+            bad(format!("Going back to the previous version failed: {e}. Nothing was restarted."))
+        }
+    }
 }
 
 fn choice_name(c: &str) -> &'static str {
     match c {
         "allow" => "Allow",
-        "block_wan" => "Block from WAN",
-        "block_lan" => "Block from LAN",
+        "block_wan" => "Block Incoming",
+        "block_lan" => "Block Outgoing",
         "block_both" => "Block Both",
         _ => "Same as Global",
     }
@@ -1672,7 +1968,6 @@ fn choice_name(c: &str) -> &'static str {
 fn dashboard(app: &App, user: &str) -> Value { dashboard_view(app,user,false) }
 
 fn dashboard_view(app: &App, user: &str, blocked: bool) -> Value {
-    let _ = crate::updater::ack_pending(&app.dir);
     let (settled, online, total) = {
         let pol = app.policy.read().unwrap();
         let t = now();
@@ -1851,8 +2146,11 @@ struct PortRow {
     from: String,
     new: bool,
     custom: bool,
+    group: bool,
     outbound: bool,
     overrides: usize,
+    /// Devices with their own setting for this port: (mac, their setting).
+    own: Vec<(String, &'static str)>,
 }
 
 /// tab=global: one row per port, with the setting for every device.
@@ -1871,8 +2169,10 @@ fn ports(app: &App, user: &str, req: &Req) -> Value {
             if i.mac.is_empty() {
                 r.set = Some(i.choice());
                 r.custom |= i.custom;
+                r.group = i.on && i.group;
             } else if i.is_own() {
                 r.overrides += 1;
+                r.own.push((i.mac.clone(), i.choice()));
             }
             r.hits += i.hits;
             r.new |= i.new;
@@ -1895,8 +2195,10 @@ fn ports(app: &App, user: &str, req: &Req) -> Value {
                 .map(|((proto, port), r)| {
                     json!({
                         "proto": proto, "port": port, "label": port_label(proto, *port), "name": port_name(proto, *port), "risk": port_risk(proto, *port),
-                        "choice": r.set.unwrap_or("default"), "set": r.set.is_some(), "custom": r.custom, "new": r.new,
+                        "choice": r.set.unwrap_or("default"), "set": r.set.is_some(), "custom": r.custom, "group": r.group, "new": r.new,
                         "direction": direction(r.hits > 0, r.outbound), "hits": r.hits, "last_seen": r.last_seen, "from": r.from, "overrides": r.overrides,
+                        // Each device that has its own setting, so the page can link to it and offer a fix.
+                        "own_devices": r.own.iter().map(|(mac, c)| json!({ "mac": mac, "label": pol.devices.get(mac).map(|d| App::device_label(d, mac)).unwrap_or_else(|| mac.clone()), "choice": c })).collect::<Vec<_>>(),
                     })
                 })
                 .collect();
@@ -1947,7 +2249,7 @@ fn ports(app: &App, user: &str, req: &Req) -> Value {
                                     "proto": proto, "port": port, "label": port_label(proto, *port), "name": port_name(proto, *port), "risk": port_risk(proto, *port),
                                     "direction": direction(r.hits > 0, r.outbound), "new": r.new,
                                     "choice": mine.map_or("global", |i| i.choice()), "global": g.unwrap_or("block_wan"),
-                                    "alert": mine.and(g).map(|g| format!("Global rule applies: the setting for all devices ({}) is used instead of this one.", choice_name(g))),
+                                    "note": mine.and(g).map(|g| format!("This device's own setting is used instead of the Global setting ({}).", choice_name(g))),
                                 })
                             })
                             .collect();
@@ -1975,6 +2277,7 @@ fn ports_change(app: &Arc<App>, req: &Req, user: &str) -> Resp {
     let Some(port) = b["port"].as_u64().or_else(|| s(&b, "port").trim().parse().ok()).filter(|p| (1..=65535).contains(p)).map(|p| p as u16) else { return bad("A port is a number from 1 to 65535.") };
     let mac = s(&b, "mac");
     let mut pol = app.policy.read().unwrap().clone();
+    let base = pol.clone();
     if !mac.is_empty() && !pol.devices.contains_key(&mac) {
         return bad("No such device.");
     }
@@ -2006,8 +2309,7 @@ fn ports_change(app: &Arc<App>, req: &Req, user: &str) -> Resp {
         }
         "seen" => {
             pol.inbound.iter_mut().filter(|i| i.same(&proto, port, &mac)).for_each(|i| i.new = false);
-            pol.save(&app.policy_path()).ok();
-            *app.policy.write().unwrap() = pol;
+            app.install(&base, pol).ok();
             return ok(json!({"ok": true}));
         }
         "choice" => {
@@ -2044,7 +2346,7 @@ fn ports_change(app: &Arc<App>, req: &Req, user: &str) -> Resp {
                     (d.on, d.lan_off, d.follow) = (on, lan_off, true);
                 }
             }
-            let note = if !mac.is_empty() && choice != "global" && global.is_some() { " (global rule applies: the setting for all devices is used)" } else { "" };
+            let note = if !mac.is_empty() && choice != "global" && global.is_some() { " (used instead of the setting for all devices)" } else { "" };
             format!("{label} set to {} for {who} by {user}{note}", choice_name(&choice))
         }
         _ => {
@@ -2084,6 +2386,7 @@ fn device_change(app: &App, req: &Req) -> Resp {
     let b = body(req);
     let Some(mac) = normal_mac(&s(&b, "mac")) else { return bad("Unknown device.") };
     let mut pol = app.policy.read().unwrap().clone();
+    let base = pol.clone();
     if b["forget"].as_bool() == Some(true) {
         let gone = pol.devices.remove(&mac);
         let Some(d) = gone else { return bad("Unknown device.") };
@@ -2132,8 +2435,7 @@ fn device_change(app: &App, req: &Req) -> Resp {
     let handled = !d.new;
     if only_cosmetic {
         // Names and the "new" flag don't change any rule.
-        let r = pol.save(&app.policy_path());
-        *app.policy.write().unwrap() = pol;
+        let r = app.install(&base, pol);
         if handled {
             app.log.handle_device(&mac);
         }
@@ -2155,23 +2457,79 @@ fn device_change(app: &App, req: &Req) -> Resp {
     done(r)
 }
 
+/// Non-IP traffic by type (B-1): who sent it, how much, when, and whether
+/// it is blocked. Blocked types nobody has sent yet are listed too.
+fn l2_types(app: &App, pol: &crate::policy::Policy) -> Vec<Value> {
+    let mut by: BTreeMap<u16, Vec<(String, crate::l2::Seen)>> = BTreeMap::new();
+    for (k, s) in app.l2.lock().unwrap().seen.iter() {
+        if let Some((mac, ty)) = crate::l2::split(k) {
+            if crate::l2::blockable(ty) {
+                by.entry(ty).or_default().push((mac.to_string(), s.clone()));
+            }
+        }
+    }
+    for t in &pol.l2_block {
+        by.entry(*t).or_default();
+    }
+    let all = pol.mode == crate::rules::Mode::BlockAll;
+    by.into_iter().map(|(ty, mut devs)| {
+        devs.sort_by(|a, b| b.1.last.cmp(&a.1.last));
+        let devices: Vec<Value> = devs.iter().map(|(mac, s)| json!({
+            "mac": mac,
+            "label": pol.devices.get(mac).map(|d| App::device_label(d, mac)).unwrap_or_else(|| mac.clone()),
+            "packets": s.packets, "bytes": s.bytes, "first": s.first, "last": s.last,
+        })).collect();
+        json!({
+            "type": ty, "label": crate::l2::label(ty),
+            "blocked": all || pol.l2_block.contains(&ty), "by_mode": all,
+            "packets": devs.iter().map(|d| d.1.packets).sum::<u64>(),
+            "bytes": devs.iter().map(|d| d.1.bytes).sum::<u64>(),
+            "last": devs.iter().map(|d| d.1.last).max().unwrap_or(0),
+            "devices": devices,
+        })
+    }).collect()
+}
+
 fn firewall(app: &App, user: &str, with_rules: bool) -> Value {
     let pol = app.policy.read().unwrap().clone();
     let feeds = app.feeds.read().unwrap();
     let seen = app.seen.lock().unwrap();
-    let addr_count = |l: &Vec<String>| -> Vec<Value> {
+    // Listed sites on shared servers: an address can block or allow more
+    // than the site named (B-19).
+    let listed: Vec<String> = pol.white.iter().chain(&pol.black).filter_map(|e| match parse_entry(e) {
+        Ok(Entry::Site(s)) => Some(s),
+        _ => None,
+    }).collect();
+    // What overrides an entry, so the page can say so and offer the fix:
+    // the same entry on the other list (the Whitelist wins over the Black
+    // list), or on a device's own deny list (beats the Whitelist) or allow
+    // list (beats the Black list). Exact entries only.
+    let overridden = |e: &str, white_list: bool| -> Vec<Value> {
+        let mut v = Vec::new();
+        if !white_list && pol.white.iter().any(|w| w == e) {
+            v.push(json!({ "by": "white" }));
+        }
+        for (mac, d) in &pol.devices {
+            let own = if white_list { &d.deny } else { &d.allow };
+            if own.iter().any(|x| x == e) {
+                v.push(json!({ "by": if white_list { "deny" } else { "allow" }, "mac": mac, "label": App::device_label(d, mac), "list": own }));
+            }
+        }
+        v
+    };
+    let addr_count = |l: &Vec<String>, white_list: bool| -> Vec<Value> {
         l.iter()
             .map(|e| {
-                let n = match parse_entry(e) {
-                    Ok(Entry::Site(s)) => seen.of(&s).len(),
-                    _ => 1,
+                let (n, shared) = match parse_entry(e) {
+                    Ok(Entry::Site(s)) => (seen.of(&s).len(), seen.shared_with(&s, &listed)),
+                    _ => (1, vec![]),
                 };
-                json!({ "entry": e, "addresses": n, "site": matches!(parse_entry(e), Ok(Entry::Site(_))) })
+                json!({ "entry": e, "addresses": n, "site": matches!(parse_entry(e), Ok(Entry::Site(_))), "shared_with": shared, "overridden_by": overridden(e, white_list) })
             })
             .collect()
     };
-    let white = addr_count(&pol.white);
-    let black = addr_count(&pol.black);
+    let white = addr_count(&pol.white, true);
+    let black = addr_count(&pol.black, false);
     drop(seen);
     let summary = app.summary();
     let cfg = app.cfg.read().unwrap().clone();
@@ -2187,6 +2545,10 @@ fn firewall(app: &App, user: &str, with_rules: bool) -> Value {
         "status": status(app, user),
         "mode": pol.mode, "telemetry_all": pol.telemetry_all, "threats": pol.threats,
         "strict_outbound": pol.strict_outbound,
+        // B-2: how many ports Strict keeps open (On), or would keep (Off).
+        "strict_ports": pol.strict_ports.as_ref().map(|s| s.len()).unwrap_or_else(|| pol.out_seen.keys().filter(|k| crate::policy::port_key(k).is_some()).count()),
+        // B-10: Local Network Only lets DNS through only to a known server.
+        "dns_known": !app.local_nets().2.is_empty(),
         "block_ipv6": pol.block_ipv6,
         "block_vpn": pol.block_vpn,
         "block_dot": pol.block_dot,
@@ -2197,16 +2559,26 @@ fn firewall(app: &App, user: &str, with_rules: bool) -> Value {
         "detection":app.detection.lock().unwrap().health(pol.deep_detect),
         "peer_filter": pol.peer_filter,
         "peer_filter_available": false,
+        "l2": l2_types(app, &pol),
+        "l2_block": pol.l2_block,
         "preset": pol.preset,
         "preset_chip": preset_chip,
         "presets": presets,
-        "doh_warning": (pol.threats || pol.block_dot) && !pol.dns_proxy,
+        // The DNS Proxy addon isn't out yet, so its switch can't stand in for it.
+        "doh_warning": pol.threats || pol.block_dot,
         "rdp_external": pol.inbound.iter().any(|i| i.mac.is_empty() && i.proto == "tcp" && i.port == 3389 && i.on),
         "rdp_lan_blocked": pol.inbound.iter().any(|i| i.mac.is_empty() && i.proto == "tcp" && i.port == 3389 && i.lan_off),
         "white": white, "black": black,
         "countries": pol.countries, "all_countries": geo::countries(),
         "new_devices": pol.new_devices,
-        "feeds": feeds.status.values().collect::<Vec<_>>(),
+        "feeds": feeds.status.values().map(|f| {
+            // used: the feature that needs this list is on, so Update now can run.
+            let threat = crate::lists::THREATS.iter().any(|t| t.id == f.id);
+            let used = if threat { pol.threats } else { pol.telemetry_all || pol.devices.values().any(|d| d.telemetry) };
+            let mut v = json!(f);
+            v["used"] = json!(used);
+            v
+        }).collect::<Vec<_>>(),
         "telemetry_hosts": feeds.telemetry_hosts.len(),
         "geo": geo_state(app),
         "summary": summary,
@@ -2218,23 +2590,45 @@ fn firewall(app: &App, user: &str, with_rules: bool) -> Value {
     })
 }
 
+/// Whether applying a preset that prefers a LAN-only settings page would
+/// switch it now: only when it answers from the router side and the owner
+/// hasn't chosen Keep Both. Preview and apply both decide with this.
+fn admin_goes_lan(cfg: Option<&Config>, keep_both: bool, prefers_lan: bool) -> bool {
+    prefers_lan && !keep_both && cfg.is_some_and(|c| c.admin_from_wan)
+}
+
+/// The preview line for the settings page going LAN-only.
+fn admin_lan_line() -> crate::presets::DiffLine {
+    crate::presets::DiffLine {
+        label: "Settings Reachable From".into(),
+        from: "Home Network Or Router Side".into(),
+        to: "Local Network Only".into(),
+        why: "Devices on the router side can no longer open these pages. If you are using one now, you will lose this page and the change will undo itself. To keep both sides, press Keep Both on the notice at the top of the page first.".into(),
+    }
+}
+
 fn firewall_change(app: &Arc<App>, req: &Req) -> Resp {
     let b = body(req);
     let mut pol = app.policy.read().unwrap().clone();
+    let keep_both = b["admin_keep_both"].as_bool().unwrap_or(pol.admin_keep_both);
     // Preview: return old→new lines without applying. Reuses preset / mode_diff.
     if b["preview"].as_bool() == Some(true) {
-        let diff = if b["leave_audit"].as_bool() == Some(true) {
-            crate::presets::Preset::Normal.diff(&pol)
+        let normal_lan = crate::presets::Preset::Normal.bundle().prefer_admin_lan;
+        let (mut diff, prefers_lan) = if b["leave_audit"].as_bool() == Some(true) {
+            (crate::presets::Preset::Normal.diff(&pol), normal_lan)
         } else if let Some(raw) = b["preset"].as_str() {
             match crate::presets::Preset::parse(raw) {
-                Some(p) => p.diff(&pol),
+                Some(p) => (p.diff(&pol), p.bundle().prefer_admin_lan),
                 None => return bad("Unknown protection preset."),
             }
         } else if let Ok(m) = serde_json::from_value::<Mode>(b["mode"].clone()) {
-            crate::presets::mode_diff(&pol, m)
+            (crate::presets::mode_diff(&pol, m), m == Mode::Normal && normal_lan)
         } else {
-            Vec::new()
+            (Vec::new(), false)
         };
+        if admin_goes_lan(app.cfg.read().unwrap().as_ref(), keep_both, prefers_lan) {
+            diff.push(admin_lan_line());
+        }
         return ok(json!({ "diff": diff }));
     }
     let mut what = Vec::new();
@@ -2252,7 +2646,7 @@ fn firewall_change(app: &Arc<App>, req: &Req) -> Resp {
         }
         if p.bundle().prefer_admin_lan {
             if let Some(mut c) = app.cfg.read().unwrap().clone() {
-                if c.admin_from_wan {
+                if admin_goes_lan(Some(&c), keep_both, true) {
                     c.admin_from_wan = false;
                     cfg_patch = Some(c);
                     what.push("settings page answers from LAN devices only".into());
@@ -2264,7 +2658,7 @@ fn firewall_change(app: &Arc<App>, req: &Req) -> Resp {
         crate::presets::leave_audit(&mut pol);
         what.push("left Audit; applied Normal".into());
         if let Some(mut c) = app.cfg.read().unwrap().clone() {
-            if c.admin_from_wan {
+            if admin_goes_lan(Some(&c), keep_both, crate::presets::Preset::Normal.bundle().prefer_admin_lan) {
                 c.admin_from_wan = false;
                 cfg_patch = Some(c);
                 what.push("settings page answers from LAN devices only".into());
@@ -2283,7 +2677,7 @@ fn firewall_change(app: &Arc<App>, req: &Req) -> Resp {
                 }
                 if crate::presets::Preset::Normal.bundle().prefer_admin_lan {
                     if let Some(mut c) = app.cfg.read().unwrap().clone() {
-                        if c.admin_from_wan {
+                        if admin_goes_lan(Some(&c), keep_both, true) {
                             c.admin_from_wan = false;
                             cfg_patch = Some(c);
                             what.push("settings page answers from LAN devices only".into());
@@ -2313,6 +2707,7 @@ fn firewall_change(app: &Arc<App>, req: &Req) -> Resp {
     if let Some(t) = b["strict_outbound"].as_bool() {
         what.push(format!("Strict Outbound {}", if t { "On" } else { "Off" }));
         pol.strict_outbound = t;
+        pol.sync_strict();
     }
     if let Some(t) = b["block_ipv6"].as_bool() {
         what.push(format!("Block IPv6 {}", if t { "On" } else { "Off" }));
@@ -2331,12 +2726,32 @@ fn firewall_change(app: &Arc<App>, req: &Req) -> Resp {
         what.push(format!("Block Encrypted DNS (Port 853) {}", if t { "On" } else { "Off" }));
         pol.block_dot = t;
     }
+    if let Some(list) = b["l2_block"].as_array() {
+        let mut want: Vec<u16> = Vec::new();
+        for v in list {
+            match v.as_u64() {
+                Some(n) if n <= 0xffff && crate::l2::blockable(n as u16) => want.push(n as u16),
+                _ => return bad(format!("{v} is not a frame type that can be blocked.")),
+            }
+        }
+        want.sort_unstable();
+        want.dedup();
+        let mut old = pol.l2_block.clone();
+        old.sort_unstable();
+        for t in want.iter().filter(|t| !old.contains(t)) {
+            what.push(format!("blocked {}", crate::l2::label(*t)));
+        }
+        for t in old.iter().filter(|t| !want.contains(t)) {
+            what.push(format!("allowed {}", crate::l2::label(*t)));
+        }
+        pol.l2_block = want;
+    }
     if let Some(t) = b["white_expiry"].as_bool() {
         what.push(format!("Whitelist Expiry {}", if t { "On" } else { "Off" }));
         pol.white_expiry = t;
     }
     if let Some(t) = b["dns_proxy"].as_bool() {
-        what.push(format!("DNS Proxy {}", if t { "On" } else { "Off" }));
+        what.push(format!("DNS Proxy {}", if t { "On (does nothing until the DNS Proxy addon is installed)" } else { "Off" }));
         pol.dns_proxy = t;
     }
     if let Some(t) = b["sticky_identity"].as_bool() {
@@ -2383,6 +2798,10 @@ fn firewall_change(app: &Arc<App>, req: &Req) -> Resp {
         cs.dedup();
         // Countries alone: saved now and loaded in the background, no confirm.
         if what.is_empty() {
+            // B-24: an undo of the waiting change would throw these away.
+            if app.pending.lock().unwrap().is_some() {
+                return bad("A change is waiting for Keep. Keep it or let it be undone, then choose the countries again.");
+            }
             {
                 let mut live = app.policy.write().unwrap();
                 live.countries = cs;
@@ -2440,11 +2859,16 @@ fn coach_post(app: &Arc<App>, req: &Req) -> Resp {
     let admin_from_wan = cfg.as_ref().map(|c| c.admin_from_wan).unwrap_or(true);
     let answers = b.get("answers").cloned().unwrap_or(json!({}));
     if let Some(id) = b["dismiss"].as_str() {
-        let mut pol = pol;
-        if !pol.coach_dismissed.iter().any(|d| d == id) {
-            pol.coach_dismissed.push(id.into());
+        // Skip changes no rule: save the note without reloading the firewall
+        // or starting an undo timer.
+        let mut live = app.policy.write().unwrap();
+        if !live.coach_dismissed.iter().any(|d| d == id) {
+            live.coach_dismissed.push(id.into());
         }
-        return done(app.change(None, pol, &format!("dismissed Best Practices tip {id}")));
+        return match live.save(&app.policy_path()) {
+            Ok(()) => ok(json!({ "ok": true })),
+            Err(e) => bad(e),
+        };
     }
     if let Some(id) = b["accept"].as_str() {
         let suggestions = crate::presets::coach_suggestions(&pol, admin_from_wan, &answers);
@@ -2460,7 +2884,7 @@ fn coach_post(app: &Arc<App>, req: &Req) -> Resp {
                 p.apply(&mut pol);
                 if p.bundle().prefer_admin_lan {
                     if let Some(mut c) = cfg.clone() {
-                        if c.admin_from_wan {
+                        if admin_goes_lan(Some(&c), pol.admin_keep_both, true) {
                             c.admin_from_wan = false;
                             cfg_patch = Some(c);
                         }
@@ -2475,7 +2899,7 @@ fn coach_post(app: &Arc<App>, req: &Req) -> Resp {
         else if let Some(through) = patch.get("ipv6_enabled").and_then(|v| v.as_bool()) { pol.block_ipv6 = !through; }
         if let Some(t) = patch.get("white_expiry").and_then(|v| v.as_bool()) { pol.white_expiry = t; }
         if let Some(t) = patch.get("block_vpn").and_then(|v| v.as_bool()) { pol.block_vpn = t; }
-        if let Some(t) = patch.get("strict_outbound").and_then(|v| v.as_bool()) { pol.strict_outbound = t; }
+        if let Some(t) = patch.get("strict_outbound").and_then(|v| v.as_bool()) { pol.strict_outbound = t; pol.sync_strict(); }
         if let Some(t) = patch.get("dns_proxy").and_then(|v| v.as_bool()) { pol.dns_proxy = t; }
         if let Some(t) = patch.get("sticky_identity").and_then(|v| v.as_bool()) { pol.sticky_identity = t; }
         if let Some(t) = patch.get("deep_detect").and_then(|v| v.as_bool()) { pol.deep_detect = t; }
@@ -2609,6 +3033,17 @@ fn users_view(app: &App, user: &str) -> Value {
     })
 }
 
+/// A-18/D-9: a signed-in user changes their own password: the current one,
+/// and the new one typed twice. Their other sign-ins end.
+fn own_password(app: &App, req: &Req, user: &str) -> Result<(), String> {
+    let b = body(req);
+    let new = b["password"].as_str().unwrap_or("");
+    if b["again"].as_str() != Some(new) {
+        return Err("The two new passwords don't match.".into());
+    }
+    app.auth.change_own_password(user, b["current"].as_str().unwrap_or(""), new, &req.ip, &cookie(req))
+}
+
 fn users_change(app: &Arc<App>, req: &Req, user: &str) -> Resp {
     let b = body(req);
     let name = s(&b, "name");
@@ -2628,7 +3063,13 @@ fn users_change(app: &Arc<App>, req: &Req, user: &str) -> Resp {
                 password: b["password"].as_str().unwrap_or("").to_string(),
             };
             match app.auth.edit(&e) {
-                Ok(line) => done(line),
+                Ok(line) => {
+                    // A new password ends that user's other sign-ins (A-18).
+                    if !e.password.is_empty() {
+                        app.auth.end_sessions(&e.name, &cookie(req));
+                    }
+                    done(line)
+                }
                 Err(e) => bad(e),
             }
         }
@@ -2654,7 +3095,7 @@ fn users_change(app: &Arc<App>, req: &Req, user: &str) -> Resp {
             Ok(_) => done(format!("revoked the API key for {name}")),
             Err(e) => bad(e),
         },
-        "password" => match app.auth.set_password(user, b["password"].as_str().unwrap_or("")) {
+        "password" => match own_password(app, req, user) {
             Ok(_) => done("changed their password".into()),
             Err(e) => bad(e),
         },
@@ -2709,6 +3150,10 @@ fn settings_change(app: &Arc<App>, req: &Req, user: &str) -> Resp {
                 Ok(c) => c,
                 Err(e) => return bad(e),
             };
+            let cur = cfg.as_ref().map(|o| o.admin_port);
+            if let Some(e) = (cur != Some(c.admin_port)).then(|| port_problem(c.admin_port as u64, cur.unwrap_or(0))).flatten() {
+                return bad(e);
+            }
             let what = match action.as_str() {
                 "ports" => format!("ports: LAN {}, WAN {}", c.lan.join(", "), c.wan),
                 "safety" => format!("management safety {}, always reachable from {}", if c.safety { "on" } else { "off" }, c.safety_hosts.iter().map(|h| h.to_string()).collect::<Vec<_>>().join(", ")),
@@ -2771,9 +3216,16 @@ fn settings_change(app: &Arc<App>, req: &Req, user: &str) -> Resp {
         "log_days" => {
             let Some(days) = b["days"].as_i64().or_else(|| s(&b, "days").parse().ok()).filter(|d| (1..=3650).contains(d)) else { return bad("Keep between 1 and 3650 days.") };
             let mut pol = app.policy.read().unwrap().clone();
+            // Fewer days deletes history for good: say how much first (C-4).
+            if days < pol.log_days && !b["confirm"].as_bool().unwrap_or(false) {
+                let n = app.log.count_older(days);
+                if n > 0 {
+                    return ok(json!({"pending": false, "confirm_delete": n, "days": days}));
+                }
+            }
+            let base = pol.clone();
             pol.log_days = days;
-            let r = pol.save(&app.policy_path());
-            *app.policy.write().unwrap() = pol;
+            let r = app.install(&base, pol);
             app.log.prune(days);
             app.log.note("setting", &format!("{user} set the Capture Log to keep {days} days."));
             match r {
@@ -2781,12 +3233,59 @@ fn settings_change(app: &Arc<App>, req: &Req, user: &str) -> Resp {
                 Err(e) => bad(e),
             }
         }
+        "feed" => {
+            // Turn one downloaded list (Hardening > Lists Downloaded) on or off.
+            let id = s(&b, "id");
+            let Some(feed) = crate::lists::TELEMETRY.iter().chain(crate::lists::THREATS).find(|f| f.id == id) else { return bad("Unknown list.") };
+            let on = b["on"].as_bool().unwrap_or(false);
+            let mut pol = app.policy.read().unwrap().clone();
+            let base = pol.clone();
+            if on {
+                pol.feeds_off.remove(feed.id);
+            } else {
+                pol.feeds_off.insert(feed.id.to_string());
+            }
+            let r = app.install(&base, pol);
+            app.log.note("setting", &format!("{user} turned the {} list {}.", feed.name, if on { "on" } else { "off" }));
+            app.feeds_changed();
+            if on {
+                // Turned back on: get it now if it's due (a day or older).
+                let a = app.clone();
+                std::thread::spawn(move || a.update_feeds());
+            }
+            match r {
+                Ok(_) => ok(json!({"pending": false})),
+                Err(e) => bad(e),
+            }
+        }
+        "feed_update" => {
+            // Update Now for one list: download it again even if it's fresh.
+            let id = s(&b, "id");
+            let Some(feed) = crate::lists::TELEMETRY.iter().chain(crate::lists::THREATS).find(|f| f.id == id) else { return bad("Unknown list.") };
+            let p = app.policy.read().unwrap().clone();
+            if p.feeds_off.contains(feed.id) {
+                return bad("Turn this list on first.");
+            }
+            let threat = crate::lists::THREATS.iter().any(|f| f.id == feed.id);
+            let used = if threat { p.threats } else { p.telemetry_all || p.devices.values().any(|d| d.telemetry) };
+            if !used {
+                return bad(if threat { "Turn Threat Lists on first." } else { "Turn on Block All Telemetry, or Block Telemetry for a device, first." });
+            }
+            if crate::app::FEEDS_BUSY.load(std::sync::atomic::Ordering::Acquire) {
+                return bad("Lists are already downloading. Try again in a minute.");
+            }
+            crate::app::FEED_FORCE.lock().unwrap().insert(feed.id.to_string());
+            app.log.note("setting", &format!("{user} asked for a {} update.", feed.name));
+            let a = app.clone();
+            std::thread::spawn(move || a.update_feeds());
+            ok(json!({"pending": false}))
+        }
         "geo" => {
             let on = b["on"].as_bool().unwrap_or(false);
             let mut pol = app.policy.read().unwrap().clone();
+            let base = pol.clone();
             pol.geo = on;
-            let r = pol.save(&app.policy_path());
-            *app.policy.write().unwrap() = pol;
+            let r = app.install(&base, pol);
             app.log.note("setting", &format!("{user} turned the location database {}.", if on { "on" } else { "off" }));
             if on {
                 app.geo_now();
@@ -2798,15 +3297,28 @@ fn settings_change(app: &Arc<App>, req: &Req, user: &str) -> Resp {
                 Err(e) => bad(e),
             }
         }
+        "geo_update" => {
+            // Update Now: download the database again even if this month's is on disk.
+            if !app.policy.read().unwrap().geo {
+                return bad("Turn the location database on first.");
+            }
+            if crate::geo::BUSY.load(std::sync::atomic::Ordering::Acquire) {
+                return bad("The location database is already downloading.");
+            }
+            crate::geo::FORCE.store(true, std::sync::atomic::Ordering::Release);
+            app.log.note("setting", &format!("{user} asked for a location database update."));
+            app.geo_now();
+            ok(json!({"pending": false}))
+        }
         "timezone" => {
             let tz = s(&b, "timezone");
             if !timezones().contains(&tz) {
                 return bad("Unknown time zone.");
             }
             let mut pol = app.policy.read().unwrap().clone();
+            let base = pol.clone();
             pol.timezone = tz.clone();
-            let r = pol.save(&app.policy_path());
-            *app.policy.write().unwrap() = pol;
+            let r = app.install(&base, pol);
             app.log.note("setting", &format!("{user} set the time zone to {tz}."));
             match r {
                 Ok(_) => ok(json!({"pending": false})),
@@ -2815,6 +3327,7 @@ fn settings_change(app: &Arc<App>, req: &Req, user: &str) -> Resp {
         }
         "time_prefs" => {
             let mut pol = app.policy.read().unwrap().clone();
+            let base = pol.clone();
             if let Some(h) = b["hour12"].as_bool() {
                 pol.hour12 = h;
             }
@@ -2824,8 +3337,7 @@ fn settings_change(app: &Arc<App>, req: &Req, user: &str) -> Resp {
                 }
                 pol.date_fmt = f.to_string();
             }
-            let r = pol.save(&app.policy_path());
-            *app.policy.write().unwrap() = pol;
+            let r = app.install(&base, pol);
             app.log.note("setting", &format!("{user} changed time display prefs."));
             match r {
                 Ok(_) => ok(json!({"pending": false})),
@@ -2838,7 +3350,7 @@ fn settings_change(app: &Arc<App>, req: &Req, user: &str) -> Resp {
             }
             let mut w = app.wizard.lock().unwrap();
             *w = crate::wizard::Wizard::default();
-            crate::wizard::save(&app.dir, &w);
+            if let Err(e) = crate::wizard::save(&app.dir, &w) { app.log.note("alert", &e); }
             drop(w);
             wizard_json(app);
             app.log.note("setting", &format!("{user} started setup again."));
@@ -2921,19 +3433,19 @@ fn log_rows(app: &App, rows: Vec<crate::caplog::Row>) -> Vec<Value> {
 
 /// What the owner can do about one block: a button (`allow`, with the
 /// words for it) or only a pointer to the page that controls it.
-fn allow_action(pol: &crate::policy::Policy, reason: &str, proto: &str, port: u16) -> Value {
-    let global = |p: &str, n: u16| pol.inbound.iter().any(|i| i.same(p, n, ""));
+fn allow_action(_pol: &crate::policy::Policy, reason: &str, proto: &str, port: u16) -> Value {
     match reason {
-        "devblock" | "devlan" | "telemetry" | "black" | "threat" | "country" => json!({ "allow": "Allow This Address" }),
+        // strict (B-2): a device Allow is accepted ahead of Strict Outbound.
+        // Only these become Whitelist entries, so only these can expire (Whitelist Expiry).
+        "devblock" | "devlan" | "telemetry" | "black" | "threat" | "country" | "strict" => json!({ "allow": "Allow This Address", "expires": true }),
         "devdeny" => json!({ "allow": "Take It Off the Deny List" }),
+        // A device's own port entry wins over the one for every device, so
+        // allowing it for this device works either way.
         "wan" | "lanport" if port > 0 && (proto == "tcp" || proto == "udp") => {
-            if global(proto, port) {
-                json!({ "href": format!("/ports?q={port}"), "why": "This port has a setting for every device. Change it on the Ports page." })
-            } else {
-                json!({ "allow": if reason == "wan" { "Open This Port for This Device" } else { "Let the LAN Side Use This Port" } })
-            }
+            json!({ "allow": if reason == "wan" { "Open This Port for This Device" } else { "Let the LAN Side Use This Port" } })
         }
         "mode" | "lanonly" => json!({ "href": "/firewall", "why": "The whole network is set to block this. Change the mode on the Firewall page." }),
+        "ipv6" => json!({ "href": "/firewall", "why": "Block IPv6 is on, so all IPv6 through the gateway is stopped. Turn it off under Firewall, Hardening." }),
         _ => json!({ "why": "Nothing to allow here." }),
     }
 }
@@ -3012,7 +3524,8 @@ fn troubleshoot(app: &App, user: &str, req: &Req) -> Value {
 
 /// Allows what one block (or audit line) was about, the narrowest way
 /// that works for its reason.
-fn allow_change(app: &Arc<App>, req: &Req, user: &str) -> Resp {
+fn allow_change(app: &Arc<App>, req: &Req, who: &crate::auth::Who) -> Resp {
+    let user = who.name.as_str();
     let b = body(req);
     let Some(mac) = normal_mac(&s(&b, "mac")) else { return bad("Unknown device.") };
     let reason = s(&b, "reason");
@@ -3022,7 +3535,7 @@ fn allow_change(app: &Arc<App>, req: &Req, user: &str) -> Resp {
     let mut pol = app.policy.read().unwrap().clone();
     let Some(d) = pol.devices.get(&mac) else { return bad("Unknown device.") };
     let label = App::device_label(d, &mac);
-    let ip_reasons = ["devblock", "devlan", "telemetry", "black", "threat", "country"];
+    let ip_reasons = ["devblock", "devlan", "telemetry", "black", "threat", "country", "strict"];
     let action = allow_action(&pol, &reason, &proto, port);
     if action["allow"].is_null() {
         return bad(action["why"].as_str().unwrap_or("Nothing to allow here."));
@@ -3040,11 +3553,15 @@ fn allow_change(app: &Arc<App>, req: &Req, user: &str) -> Resp {
         {
             let ip: Option<std::net::IpAddr> = net.parse().ok();
             let seen = app.seen.lock().unwrap();
+            let before = d.deny.len();
             d.deny.retain(|e| match crate::policy::parse_entry(e) {
                 Ok(crate::policy::Entry::Net(n)) => !ip.is_some_and(|ip| net_has(&n, ip)),
                 Ok(crate::policy::Entry::Site(s)) => !seen.of(&s).contains(&net),
                 _ => true,
             });
+            if d.deny.len() != before && !who.can("block_list") {
+                return deny_list_refused(&label);
+            }
         }
         if until > 0 {
             d.allow_until.insert(net.clone(), until);
@@ -3075,7 +3592,11 @@ fn allow_change(app: &Arc<App>, req: &Req, user: &str) -> Resp {
         // wan or lanport, no setting for every device (checked above).
         // This device's own deny entry for the same port would still block it.
         if let Some(d) = pol.devices.get_mut(&mac) {
+            let before = d.deny.len();
             d.deny.retain(|e| !matches!(crate::policy::parse_entry(e), Ok(crate::policy::Entry::Port(p, n)) if p == proto && n == port));
+            if d.deny.len() != before && !who.can("block_list") {
+                return deny_list_refused(&label);
+            }
         }
         let e = match pol.inbound.iter_mut().find(|i| i.same(&proto, port, &mac)) {
             Some(e) => e,
@@ -3106,6 +3627,12 @@ fn allow_change(app: &Arc<App>, req: &Req, user: &str) -> Resp {
         }
     }
     done(r)
+}
+
+/// An Allow that would also take entries off a device's deny list needs
+/// the block list permission too.
+fn deny_list_refused(label: &str) -> Resp {
+    resp(403, "application/json", json!({"error": format!("{label}'s own deny list blocks this, and this user can't change block lists.")}).to_string())
 }
 
 pub fn net_has(net: &str, ip: std::net::IpAddr) -> bool {
@@ -3261,9 +3788,13 @@ fn profile_change(app: &Arc<App>, req: &Req, user: &str) -> Resp {
     for (proto, port) in p.discovery {
         match pol.inbound.iter_mut().find(|i| i.same(proto, *port, "")) {
             Some(e) => {
+                // A port the owner already opened fully stays that way.
+                if !e.on {
+                    e.group = true;
+                }
                 (e.on, e.new) = (true, false);
             }
-            None => pol.inbound.push(crate::policy::InPort { proto: proto.to_string(), port: *port, on: true, custom: true, ..Default::default() }),
+            None => pol.inbound.push(crate::policy::InPort { proto: proto.to_string(), port: *port, on: true, custom: true, group: true, ..Default::default() }),
         }
         // Devices that follow everybody's setting see the new one.
         for i in pol.inbound.iter_mut().filter(|i| !i.mac.is_empty() && i.proto == *proto && i.port == *port && !i.is_own()) {
@@ -3279,7 +3810,22 @@ fn profile_change(app: &Arc<App>, req: &Req, user: &str) -> Resp {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_strict_outbound_block_can_be_allowed_by_address() {
+        let pol = crate::policy::Policy::default();
+        assert_eq!(allow_action(&pol, "strict", "tcp", 5000)["allow"], "Allow This Address");
+    }
+
     use super::*;
+
+    #[test]
+    fn troubleshooter_offers_a_device_port_even_with_a_global_entry() {
+        // D-1: a device's own entry wins, so the per-device allow is real.
+        let pol = crate::policy::Policy::default();
+        assert!(pol.inbound.iter().any(|i| i.same("tcp", 3389, "")));
+        assert_eq!(allow_action(&pol, "wan", "tcp", 3389)["allow"], "Open This Port for This Device");
+        assert_eq!(allow_action(&pol, "lanport", "tcp", 3389)["allow"], "Let the LAN Side Use This Port");
+    }
 
     #[test]
     fn spa_routes_cover_every_submenu_path() {
@@ -3288,7 +3834,7 @@ mod tests {
         const PATHS: &[&str] = &[
             "/",
             "/devices", "/devices/troubleshoot",
-            "/firewall", "/firewall/mode", "/firewall/presets", "/firewall/hardening",
+            "/firewall", "/firewall/mode", "/firewall/presets", "/firewall/hardening", "/firewall/other",
             "/firewall/coach", "/firewall/geo", "/firewall/white", "/firewall/black",
             "/firewall/audit", "/firewall/rules",
             "/ports", "/ports/devices",
@@ -3501,11 +4047,27 @@ mod tests {
         assert_eq!(c.safety_ports, vec![22, 9443]);
         assert!(build_cfg(&json!({"lan": "eth3", "wan": "eth3", "safety_hosts": "10.0.0.1"}), None).is_err());
         assert!(build_cfg(&json!({"lan": "eth3", "wan": "eth0", "safety_hosts": "nope"}), None).is_err());
+        let v6 = build_cfg(&json!({"lan": "eth3", "wan": "eth0", "safety_hosts": "10.0.0.1, 2001:db8::1"}), None).unwrap();
+        assert_eq!(v6.safety_hosts.len(), 2, "IPv6 safety hosts can be saved from the page (A-27)");
         let c2 = build_cfg(&json!({"admin_port": 8444}), Some(&c)).unwrap();
         assert_eq!((c2.lan.clone(), c2.admin_port), (vec!["eth3".to_string()], 8444));
         let c3 = build_cfg(&json!({"lan": ["eth0", "eth1"], "wan": "eth3", "safety": false}), None).unwrap();
         assert_eq!(c3.lan, vec!["eth0", "eth1"]);
         assert!(build_cfg(&json!({"lan": ["eth0", "eth3"], "wan": "eth3", "safety": false}), None).is_err());
+    }
+
+    #[test]
+    fn facing_the_internet_starts_with_the_page_and_ssh_local_only() {
+        let c = build_cfg(&json!({"lan": "eth3", "wan": "eth0", "safety": false, "placement": "internet_switch"}), None).unwrap();
+        assert!(!c.admin_from_wan);
+        // Behind a router the default stays as it was.
+        let r = build_cfg(&json!({"lan": "eth3", "wan": "eth0", "safety": false}), None).unwrap();
+        assert!(r.admin_from_wan);
+        // Moving to the internet placement closes it; the owner can open it again on purpose.
+        assert!(!build_cfg(&json!({"placement": "internet_switch"}), Some(&r)).unwrap().admin_from_wan);
+        let both = build_cfg(&json!({"admin_from": "both"}), Some(&c)).unwrap();
+        assert!(both.admin_from_wan);
+        assert!(build_cfg(&json!({"admin_port": 9000}), Some(&both)).unwrap().admin_from_wan, "an owner's choice is kept");
     }
 }
 
@@ -3549,6 +4111,26 @@ mod real_api_tests {
         Arc::new(a)
     }
     #[test]
+    fn fewer_log_days_asks_before_deleting_history() {
+        // C-4
+        let a=app();
+        let token=a.auth.login("tester","local-fixture-password","127.0.0.1").unwrap();
+        a.policy.write().unwrap().log_days=90;
+        a.log.add("setting","","old line",crate::caplog::now()-30*86400,0);
+        let ask=|body:Value|{let mut r=req("POST",&token,"");r.path="/api/settings".into();r.body=body.to_string().into_bytes();let g=route(&a,&r);(g.status,String::from_utf8_lossy(&g.body).to_string())};
+        let (st,body)=ask(json!({"action":"log_days","days":9}));
+        assert_eq!(st,200);assert!(body.contains("\"confirm_delete\":1"),"{body}");
+        assert_eq!(a.policy.read().unwrap().log_days,90,"nothing changed yet");
+        assert_eq!(a.log.count_older(9),1,"nothing deleted yet");
+        let (st,body)=ask(json!({"action":"log_days","days":9,"confirm":true}));
+        assert_eq!(st,200,"{body}");assert!(!body.contains("confirm_delete"),"{body}");
+        assert_eq!(a.policy.read().unwrap().log_days,9);
+        assert_eq!(a.log.count_older(9),0);
+        let (_,body)=ask(json!({"action":"log_days","days":5}));
+        assert!(!body.contains("confirm_delete"),"{body}");assert_eq!(a.policy.read().unwrap().log_days,5);
+        std::fs::remove_dir_all(&a.dir).unwrap();
+    }
+    #[test]
     fn detection_repair_does_not_classify_outcome_from_english_suffix() {
         let log=crate::caplog::Log::open(":memory:").unwrap();
         log.add("alert","cam","Unresolved warning. Blocked.",1,0);
@@ -3562,6 +4144,132 @@ mod real_api_tests {
         assert!(text.contains("dd_syn4")&&text.contains("dd_syn6"));
         p.deep_detect=false;let text=crate::rules::policy_ruleset(a.cfg.read().unwrap().as_ref().unwrap(),&a.plan(&p));
         assert!(!text.contains("chain dd_unhandled"));
+    }
+    #[test]
+    fn router_side_port_scan_stays_bounded() {
+        let a=app();
+        let mac="aa:bb:cc:00:11:22";
+        let before=a.policy.read().unwrap().inbound.len();
+        for port in 1..=10_000u16 { a.saw_inbound("tcp",port,mac,"203.0.113.9"); }
+        let p=a.policy.read().unwrap().clone();
+        // Ports with an entry for everybody follow it and aren't "new"; there are only a few.
+        let follows=p.inbound.iter().filter(|i|i.mac==mac&&i.follow).count();
+        let seen=p.inbound.iter().filter(|i|i.mac==mac&&i.new).count();
+        assert_eq!(seen,crate::app::SEEN_PORTS_MAX,"seen-only ports are capped");
+        assert!(p.inbound.iter().filter(|i|i.mac==mac&&i.new).all(|i|i.port>10_000-crate::app::SEEN_PORTS_MAX as u16-follows as u16),"the oldest go first");
+        assert!(p.inbound.len()<=before+crate::app::SEEN_PORTS_MAX+follows);
+        let seen=seen+follows;
+        let text=crate::rules::policy_ruleset(a.cfg.read().unwrap().as_ref().unwrap(),&a.plan(&p));
+        assert!(!text.contains(&format!("ether daddr {mac}")),"seen-only ports add no rules");
+        // Saves are batched: the file on disk is behind the 10,000 hits.
+        let disk=crate::policy::Policy::load(&a.policy_path());
+        assert!(disk.inbound.iter().filter(|i|i.mac==mac).count()<seen);
+        // A port the owner set by hand still gets its rule.
+        let mut q=p.clone();
+        if let Some(i)=q.inbound.iter_mut().find(|i|i.mac==mac&&i.new){i.on=true;i.own=true;i.new=false;}
+        let text=crate::rules::policy_ruleset(a.cfg.read().unwrap().as_ref().unwrap(),&a.plan(&q));
+        assert!(text.contains(&format!("ether daddr {mac}")));
+    }
+    /// B-14 on a real kernel. Run as root inside a throwaway network
+    /// namespace: `sudo FOILGW_ALLOW_NO_SYSTEMD=1 ip netns exec <ns> <test binary> --ignored a_failed_save`.
+    #[test]
+    #[ignore = "needs root and nft, run in a throwaway network namespace"]
+    fn a_failed_save_after_the_rules_load_is_undone_at_once() {
+        let a=app();
+        let list=||crate::nft(&["list","ruleset"],None).unwrap();
+        let mut first=a.policy.read().unwrap().clone();first.block_dot=true;
+        a.change(None,first,"first").unwrap();assert!(a.confirm_pending("test"));
+        let before=list();let conf=std::fs::read_to_string(&a.conf_path).unwrap();
+        let pol_before=a.policy.read().unwrap().clone();
+        // policy.json can't be replaced: a folder with a file sits in its place.
+        let pp=a.policy_path();std::fs::remove_file(&pp).unwrap();std::fs::create_dir_all(format!("{pp}/x")).unwrap();
+        let mut p=pol_before.clone();p.block_vpn=!p.block_vpn;
+        let err=a.change(None,p,"second").unwrap_err();
+        assert!(err.contains("undone"),"{err}");
+        assert_eq!(list(),before,"the old rules are back at once");
+        assert_eq!(std::fs::read_to_string(&a.conf_path).unwrap(),conf);
+        assert_eq!(a.policy.read().unwrap().block_vpn,pol_before.block_vpn);
+        assert!(a.pending.lock().unwrap().is_none(),"nothing left waiting");
+        assert!(!std::path::Path::new(&format!("{}/pending-undo.json",a.dir)).exists(),"no stale undo record");
+    }
+    #[test]
+    fn a_refresh_never_loads_a_change_still_waiting_for_keep() {
+        let a=app();
+        a.test_pending("admin");
+        // Without the check this would try to load (and confirm) the rules.
+        assert_eq!(a.load_rules_for_test(),Err(crate::app::WAITING_FOR_TEST.to_string()));
+        a.refresh_rules();
+        assert!(a.pending.lock().unwrap().is_some(),"the waiting change is still waiting");
+        a.undo_now();
+        assert!(a.pending.lock().unwrap().is_none());
+    }
+    #[test]
+    fn preview_lists_settings_page_going_lan_only_unless_keep_both() {
+        let a=app();
+        let preview=|body:serde_json::Value|{
+            let r=Req{method:"POST".into(),path:"/api/firewall".into(),query:Default::default(),headers:HashMap::new(),body:body.to_string().into_bytes(),ip:"127.0.0.1".into(),local:"127.0.0.1".into(),local_port:18843};
+            let out=firewall_change(&a,&r);assert_eq!(out.status,200);
+            let v:serde_json::Value=serde_json::from_slice(&out.body).unwrap();
+            v["diff"].as_array().unwrap().iter().any(|l|l["label"]=="Settings Reachable From"&&l["to"]=="Local Network Only")
+        };
+        let normal=crate::presets::Preset::Normal.bundle().prefer_admin_lan;
+        a.cfg.write().unwrap().as_mut().unwrap().admin_from_wan=true;
+        assert_eq!(preview(json!({"preview":true,"leave_audit":true})),normal);
+        assert_eq!(preview(json!({"preview":true,"mode":"normal"})),normal);
+        for p in crate::presets::Preset::ALL{assert_eq!(preview(json!({"preview":true,"preset":p})),p.bundle().prefer_admin_lan,"{p:?}");}
+        assert!(!preview(json!({"preview":true,"mode":"block_all"})));
+        // Keep Both chosen (saved, or in the same request): nothing changes, nothing shown.
+        assert!(!preview(json!({"preview":true,"leave_audit":true,"admin_keep_both":true})));
+        a.policy.write().unwrap().admin_keep_both=true;
+        assert!(!preview(json!({"preview":true,"leave_audit":true})));
+        a.policy.write().unwrap().admin_keep_both=false;
+        // Already LAN-only: nothing to show.
+        a.cfg.write().unwrap().as_mut().unwrap().admin_from_wan=false;
+        assert!(!preview(json!({"preview":true,"leave_audit":true})));
+        let _=std::fs::remove_dir_all(&a.dir);
+    }
+    #[test]
+    fn best_practices_skip_saves_without_a_firewall_change() {
+        let a=app();
+        let r=Req{method:"POST".into(),path:"/api/coach".into(),query:Default::default(),headers:HashMap::new(),body:json!({"dismiss":"block_vpn","answers":{}}).to_string().into_bytes(),ip:"127.0.0.1".into(),local:"127.0.0.1".into(),local_port:18843};
+        let out=coach_post(&a,&r);assert_eq!(out.status,200);
+        assert!(a.pending.lock().unwrap().is_none(),"no undo timer for a Skip");
+        assert_eq!(a.policy.read().unwrap().coach_dismissed,vec!["block_vpn".to_string()]);
+        let saved=std::fs::read_to_string(a.policy_path()).unwrap();assert!(saved.contains("block_vpn"));
+        assert_eq!(coach_post(&a,&r).status,200);assert_eq!(a.policy.read().unwrap().coach_dismissed.len(),1);
+        let _=std::fs::remove_dir_all(&a.dir);
+    }
+    #[test]
+    fn log_download_uses_the_search_and_today_filters() {
+        let a=app();
+        a.log.add("alert","aa:aa:aa:aa:aa:01","Camera tried something odd",now(),0);
+        a.log.add("alert","aa:aa:aa:aa:aa:02","Printer tried something else",now(),0);
+        a.log.add("alert","aa:aa:aa:aa:aa:03","Old kettle line",1,0);
+        let token=a.auth.login("tester","local-fixture-password","127.0.0.1").unwrap();
+        let get=|query:&[(&str,&str)]|{
+            let r=Req{method:"GET".into(),path:"/api/log.txt".into(),query:query.iter().map(|(k,v)|(k.to_string(),v.to_string())).collect(),headers:HashMap::from([("cookie".into(),format!("fg_session={token}"))]),body:vec![],ip:"127.0.0.1".into(),local:"127.0.0.1".into(),local_port:18843};
+            let out=route(&a,&r);assert_eq!(out.status,200);String::from_utf8(out.body).unwrap()
+        };
+        let all=get(&[]);assert!(all.contains("Camera")&&all.contains("Printer"));
+        let cam=get(&[("q","Camera")]);assert!(cam.contains("Camera")&&!cam.contains("Printer"),"{cam}");
+        let today=get(&[("today","1")]);assert!(today.contains("Camera")&&!today.contains("kettle"),"{today}");assert!(all.contains("kettle"));
+        let _=std::fs::remove_dir_all(&a.dir);
+    }
+    #[test]
+    fn only_address_allows_offer_expiry() {
+        let pol=crate::policy::Policy::default();
+        for r in ["devblock","devlan","telemetry","black","threat","country"]{assert_eq!(allow_action(&pol,r,"",0)["expires"],true,"{r}");}
+        assert!(allow_action(&pol,"devdeny","tcp",22)["expires"].is_null());
+        assert!(allow_action(&pol,"wan","tcp",8080)["expires"].is_null());
+        assert!(allow_action(&pol,"lanport","udp",5000)["expires"].is_null());
+    }
+    #[test]
+    fn apply_paths_honour_keep_both() {
+        let mut c=Config::parse("lan=eth1\nwan=eth0\nsafety_hosts=192.168.1.2\n").unwrap();c.admin_from_wan=true;
+        assert!(admin_goes_lan(Some(&c),false,true));
+        assert!(!admin_goes_lan(Some(&c),true,true));
+        assert!(!admin_goes_lan(Some(&c),false,false));
+        assert!(!admin_goes_lan(None,false,true));
     }
     fn req(method:&str,token:&str,action:&str)->Req {
         Req{method:method.into(),path:"/api/speed-test".into(),query:Default::default(),headers:HashMap::from([("x-fg".into(),"1".into()),("cookie".into(),format!("fg_session={token}"))]),body:json!({"action":action}).to_string().into_bytes(),ip:"127.0.0.1".into(),local:"127.0.0.1".into(),local_port:18843}
@@ -3710,7 +4418,7 @@ mod permission_tests {
         assert_eq!(n("/api/list", json!({"list": "other"})), Need::Admin);
         assert_eq!(n("/api/audit", json!({"action": "on"})), Need::Admin);
         assert_eq!(n("/api/ports", json!({"action": "add"})), Need::Admin);
-        for p in ["/api/settings", "/api/users", "/api/notify", "/api/restart", "/api/firewall", "/api/profile", "/api/coach", "/api/restore", "/api/updates/install", "/api/updates/rollback", "/api/rollback-version", "/api/made-up"] {
+        for p in ["/api/settings", "/api/users", "/api/notify", "/api/restart", "/api/firewall", "/api/profile", "/api/coach", "/api/restore", "/api/updates/install", "/api/updates/rollback", "/api/rollback-version", "/api/hold", "/api/made-up"] {
             assert_eq!(n(p, json!({})), Need::Admin, "{p}");
         }
         for p in ["/api/settings", "/api/users", "/api/notify", "/api/certs", "/api/backup", "/api/coach", "/api/made-up"] {
@@ -3719,30 +4427,35 @@ mod permission_tests {
     }
 
     #[test]
-    fn each_permission_allows_only_its_own_routes_with_a_key() {
+    fn every_key_gets_the_same_fixed_access() {
+        // A-17: a key's access doesn't follow its user's role or permissions.
         let a = app();
-        for (perm, ..) in crate::auth::PERMS {
-            let name = format!("u{}", perm.replace('_', ""));
-            custom(&a, &name, &[perm], false, true);
-            let key = a.auth.new_key(&name).unwrap();
-            for (m, p, n, _) in ROUTES {
-                let r = route(&a, &with_key(rq(m, p, body_for(m, p)), &key));
-                // A permission brings the view it is used from (auth::IMPLIES).
-                if crate::auth::with_implied(&[perm.to_string()]).iter().any(|x| x == n) || *n == "any" {
-                    // Allowed GETs run. Allowed POSTs aren't run here, so
-                    // nothing real changes; need() is checked above.
-                    if *m == "GET" {
-                        assert_ne!(r.status, 403, "{perm} refused {m} {p}");
-                        assert_ne!(r.status, 401, "{perm} {m} {p}");
-                    }
-                } else {
-                    assert_eq!(r.status, 403, "{perm} was let into {m} {p}");
+        custom(&a, "onlystatus", &["status"], false, true);
+        custom(&a, "boss2", &[], false, true);
+        a.auth.edit(&crate::auth::Edit { old_name: "boss2".into(), name: "boss2".into(), role: "admin".into(), perms: vec![], web: false, api: true, password: String::new() }).unwrap();
+        for name in ["onlystatus", "boss2"] {
+            let key = a.auth.new_key(name).unwrap();
+            for (m, p, ..) in ROUTES {
+                if *m == "GET" {
+                    let r = route(&a, &with_key(rq(m, p, body_for(m, p)), &key));
+                    assert!(r.status != 403 && r.status != 401, "{name} refused {m} {p}");
                 }
             }
-            for p in ["/api/settings", "/api/users", "/api/notify"] {
-                assert_eq!(route(&a, &with_key(rq("GET", p, json!({})), &key)).status, 403);
-                assert_eq!(route(&a, &with_key(rq("POST", p, json!({"action": "save"})), &key)).status, 403);
+            for p in ["/api/settings", "/api/coach", "/api/certs"] {
+                assert_ne!(route(&a, &with_key(rq("GET", p, json!({})), &key)).status, 403, "{name} GET {p}");
             }
+            // Protection changes pass the permission check (not run here).
+            for p in ["/api/firewall", "/api/coach", "/api/list", "/api/allow", "/api/audit", "/api/ports", "/api/device", "/api/profile"] {
+                assert!(key_may(&rq("POST", p, json!({}))), "{p}");
+            }
+            // Accounts and the system: never with a key, even an admin's.
+            for p in ["/api/users", "/api/notify", "/api/backup"] {
+                assert_eq!(route(&a, &with_key(rq("GET", p, json!({})), &key)).status, 403, "{name} GET {p}");
+            }
+            for p in ["/api/users", "/api/notify", "/api/settings", "/api/certs", "/api/restore", "/api/restart", "/api/updates/install", "/api/updates/rollback", "/api/rollback-version", "/api/hold", "/api/setup", "/api/made-up"] {
+                assert_eq!(route(&a, &with_key(rq("POST", p, json!({"action": "save"})), &key)).status, 403, "{name} POST {p}");
+            }
+            assert_eq!(route(&a, &with_key(rq("POST", "/api/me/password", json!({})), &key)).status, 403);
         }
         // Refusals are in the Capture Log.
         assert!(a.log.rows("alert", "was refused", 0, 5).iter().any(|r| r.text.contains("with an API key")));
@@ -3801,10 +4514,10 @@ mod permission_tests {
         let e = crate::auth::Edit { old_name: "both".into(), name: "both".into(), role: "custom".into(), perms: vec!["status".into()], web: false, api: true, password: String::new() };
         a.auth.edit(&e).unwrap();
         assert_eq!(route(&a, &with_cookie(rq("GET", "/api/dashboard", json!({})), &t)).status, 401);
-        // Taking a permission away works on the next request.
+        // A-17: a key's access is fixed, so the user's permissions don't change it.
         let e = crate::auth::Edit { perms: vec![], ..e };
         a.auth.edit(&e).unwrap();
-        assert_eq!(route(&a, &with_key(rq("GET", "/api/dashboard", json!({})), &k)).status, 403);
+        assert_eq!(route(&a, &with_key(rq("GET", "/api/dashboard", json!({})), &k)).status, 200);
         std::fs::remove_dir_all(&a.dir).unwrap();
     }
 
@@ -3881,6 +4594,179 @@ mod permission_tests {
     }
 
     #[test]
+    fn anyone_changes_their_own_password_with_the_current_one_and_other_sign_ins_end() {
+        let a = app();
+        custom(&a, "watcher", &["status"], true, true);
+        let mine = a.auth.login("watcher", "custom-password-1", "10.0.0.9").unwrap();
+        let other = a.auth.login("watcher", "custom-password-1", "10.0.0.8").unwrap();
+        let ask = |body: Value| route(&a, &with_cookie(rq("POST", "/api/me/password", body), &mine)).status;
+        assert_eq!(ask(json!({"current": "custom-password-1", "password": "Brand-new-pass-1", "again": "Brand-new-pass-2"})), 400, "repeat must match");
+        assert_eq!(ask(json!({"current": "wrong-one", "password": "Brand-new-pass-1", "again": "Brand-new-pass-1"})), 400, "current must be right");
+        assert_eq!(ask(json!({"password": "Brand-new-pass-1", "again": "Brand-new-pass-1"})), 400, "current is required");
+        assert!(a.auth.user_for(&other).is_some(), "nothing changed yet");
+        assert_eq!(ask(json!({"current": "custom-password-1", "password": "Brand-new-pass-1", "again": "Brand-new-pass-1"})), 200);
+        assert!(a.auth.user_for(&mine).is_some(), "the session that changed it stays");
+        assert!(a.auth.user_for(&other).is_none(), "other sign-ins end");
+        assert!(a.auth.login("watcher", "Brand-new-pass-1", "10.0.0.7").is_ok());
+        // A key can't change a password.
+        let key = a.auth.new_key("watcher").unwrap();
+        assert_eq!(route(&a, &with_key(rq("POST", "/api/me/password", json!({"current": "Brand-new-pass-1", "password": "Another-pass-12", "again": "Another-pass-12"})), &key)).status, 403);
+        // An admin setting someone's password ends that user's sign-ins.
+        let boss = a.auth.login("boss", "boss-password-123", "10.0.0.6").unwrap();
+        let w = a.auth.login("watcher", "Brand-new-pass-1", "10.0.0.5").unwrap();
+        let edit = json!({"action": "save", "old_name": "watcher", "name": "watcher", "role": "custom", "perms": ["status"], "web": true, "api": true, "password": "Admin-set-pass-1"});
+        assert_eq!(route(&a, &with_cookie(rq("POST", "/api/users", edit), &boss)).status, 200);
+        assert!(a.auth.user_for(&w).is_none());
+        assert!(a.auth.user_for(&boss).is_some());
+        std::fs::remove_dir_all(&a.dir).unwrap();
+    }
+
+    #[test]
+    fn reading_pages_doesnt_keep_an_update_and_setup_confirm_is_post_only() {
+        let a = app();
+        let boss = a.auth.login("boss", "boss-password-123", "10.0.0.6").unwrap();
+        crate::updater::write_pending(&a.dir, "1.0.0", "1.0.1", 600, true).unwrap();
+        assert_eq!(route(&a, &with_cookie(rq("GET", "/api/dashboard", json!({})), &boss)).status, 200);
+        assert_eq!(route(&a, &with_cookie(rq("GET", "/api/updates", json!({})), &boss)).status, 200);
+        assert!(crate::updater::read_pending(&a.dir).is_some(), "a GET must not keep the update");
+        assert_eq!(route(&a, &with_cookie(rq("POST", "/api/updates/ack", json!({})), &boss)).status, 200);
+        assert!(crate::updater::read_pending(&a.dir).is_none());
+        assert_ne!(route(&a, &rq("GET", "/api/setup/confirm", json!({}))).status, 200);
+        std::fs::remove_dir_all(&a.dir).unwrap();
+    }
+
+    #[test]
+    fn status_without_the_status_permission_has_no_dashboard_data() {
+        let a = app();
+        custom(&a, "nobody", &[], true, true);
+        let key = a.auth.new_key("nobody").unwrap();
+        let r = route(&a, &with_key(rq("GET", "/api/status", json!({})), &key));
+        assert_eq!(r.status, 200);
+        let v: Value = serde_json::from_slice(&r.body).unwrap();
+        for k in ["auditing", "blocked_today", "mem_used", "disk_used", "host", "new_devices"] {
+            assert!(v.get(k).is_none(), "{k} leaked");
+        }
+        assert!(v.get("mode").is_some() && v.get("version").is_some());
+        let boss = a.auth.login("boss", "boss-password-123", "10.0.0.6").unwrap();
+        let v: Value = serde_json::from_slice(&route(&a, &with_cookie(rq("GET", "/api/status", json!({})), &boss)).body).unwrap();
+        assert!(v.get("auditing").is_some() && v.get("blocked_today").is_some());
+        std::fs::remove_dir_all(&a.dir).unwrap();
+    }
+
+    #[test]
+    fn port_change_is_kept_only_from_the_new_port() {
+        let a = app();
+        let t = a.auth.login("boss", "boss-password-123", "10.0.0.9").unwrap();
+        a.wait_for_port_for_test(19443);
+        let out = route(&a, &with_cookie(rq("POST", "/api/confirm", json!({})), &t));
+        assert_eq!(out.status, 200);
+        let v: Value = serde_json::from_slice(&out.body).unwrap();
+        assert_eq!((v["kept"].as_bool(), v["port"].as_u64()), (Some(false), Some(19443)));
+        assert_eq!(a.pending_port(), Some(19443), "old port's Keep it must not keep the change");
+        let pol = a.policy.read().unwrap().clone();
+        assert!(a.change(None, pol, "another change").is_err(), "a new change must not keep the port change either");
+        assert_eq!(a.pending_port(), Some(19443));
+        // From the new port it is kept.
+        let mut r = with_cookie(rq("POST", "/api/confirm", json!({})), &t);
+        r.local_port = 19443;
+        let v: Value = serde_json::from_slice(&route(&a, &r).body).unwrap();
+        assert_eq!(v["kept"], true);
+        a.restart.store(false, std::sync::atomic::Ordering::Relaxed);
+        std::fs::remove_dir_all(&a.dir).unwrap();
+    }
+
+    #[test]
+    fn a_crashed_page_gives_its_slot_back_and_one_address_gets_eight() {
+        let ip = "203.0.113.77";
+        let held: Vec<_> = (0..MAX_PER_IP).map(|_| Slot::take(ip, false).expect("room for eight")).collect();
+        assert!(Slot::take(ip, false).is_none(), "a ninth from one address is refused");
+        assert!(Slot::take("203.0.113.78", false).map(drop).is_some(), "another address still gets in");
+        drop(held);
+        let r = std::panic::catch_unwind(|| {
+            let _s = Slot::take(ip, false).unwrap();
+            panic!("page crashed")
+        });
+        assert!(r.is_err());
+        let again: Vec<_> = (0..MAX_PER_IP).map(|_| Slot::take(ip, false).expect("the crash gave its slot back")).collect();
+        drop(again);
+        assert!(PER_IP.lock().unwrap().as_ref().map_or(true, |m| !m.contains_key(ip)));
+    }
+
+    #[test]
+    fn slow_clients_are_cut_off_and_cant_hold_every_slot() {
+        use std::io::Read as _;
+        let a = app();
+        let tls = cert(&a.dir).unwrap();
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let _ = listen_on(a, tls, l, port);
+        });
+        let open = || {
+            let c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            c.set_read_timeout(Some(Duration::from_millis(700))).unwrap();
+            c
+        };
+        let closed = |c: &mut TcpStream| matches!(c.read(&mut [0u8; 64]), Ok(0)) || matches!(c.read(&mut [0u8; 64]), Err(ref e) if e.kind() == std::io::ErrorKind::ConnectionReset);
+        let mut slow: Vec<TcpStream> = (0..MAX_PER_IP).map(|_| open()).collect();
+        std::thread::sleep(Duration::from_millis(200));
+        // They trickle one byte now and then, each under the 15 s read limit.
+        for c in &mut slow {
+            std::io::Write::write_all(c, b"\x16").unwrap();
+        }
+        let mut ninth = open();
+        assert!(closed(&mut ninth), "a ninth connection from one address is dropped");
+        let t = Instant::now();
+        for c in &mut slow {
+            c.set_read_timeout(Some(Duration::from_secs(HEAD_SECS + 5))).unwrap();
+            let _ = c.read(&mut [0u8; 64]);
+        }
+        let took = t.elapsed();
+        assert!(took < Duration::from_secs(HEAD_SECS + 4), "slow clients were cut off at the deadline, took {took:?}");
+        std::thread::sleep(Duration::from_millis(200));
+        let mut fresh = open();
+        assert!(!closed(&mut fresh), "after the slow ones are cut off a new connection is served");
+    }
+
+    #[test]
+    fn unusable_settings_ports_are_refused() {
+        assert!(port_problem(22, 8443).is_some());
+        assert!(port_problem(53, 8443).is_some());
+        assert!(port_problem(0, 8443).is_some());
+        assert!(port_problem(70000, 8443).is_some());
+        let busy = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        let p = busy.local_addr().unwrap().port();
+        assert!(port_problem(p as u64, 8443).unwrap().contains("in use"));
+        assert!(port_problem(p as u64, p).is_none(), "the current port is fine");
+        drop(busy);
+        assert!(port_problem(p as u64, 8443).is_none());
+    }
+
+    #[test]
+    fn allow_list_alone_cant_open_ports_or_empty_a_deny_list() {
+        let a = app();
+        let mac = "aa:bb:cc:dd:ee:ff";
+        a.policy.write().unwrap().devices.insert(mac.into(), crate::policy::Device { deny: vec!["203.0.113.0/24".into(), "tcp/5900".into()], ..Default::default() });
+        custom(&a, "allower", &["allow_list"], true, false);
+        // A web user with only Allow list (keys have fixed access, A-17).
+        let key = a.auth.login("allower", "custom-password-1", "10.0.0.9").unwrap();
+        // Opening a port from the router side is admin-only, like the Ports page.
+        let r = route(&a, &with_cookie(rq("POST", "/api/allow", json!({"mac": mac, "reason": "wan", "proto": "tcp", "port": 5900})), &key));
+        assert_eq!(r.status, 403);
+        // Allowing an address the device's own deny list covers would empty that list.
+        let r = route(&a, &with_cookie(rq("POST", "/api/allow", json!({"mac": mac, "reason": "black", "remote": "203.0.113.7"})), &key));
+        assert_eq!(r.status, 403);
+        // Same for a LAN-side port the device denies.
+        let r = route(&a, &with_cookie(rq("POST", "/api/allow", json!({"mac": mac, "reason": "lanport", "proto": "tcp", "port": 5900})), &key));
+        assert_eq!(r.status, 403);
+        let p = a.policy.read().unwrap();
+        assert_eq!(p.devices[mac].deny, vec!["203.0.113.0/24".to_string(), "tcp/5900".to_string()], "deny list untouched");
+        assert!(!p.inbound.iter().any(|i| i.port == 5900), "no port opened");
+        drop(p);
+        std::fs::remove_dir_all(&a.dir).unwrap();
+    }
+
+    #[test]
     fn only_the_owner_or_an_admin_keeps_a_change() {
         let a = app();
         custom(&a, "jarvis", &["block_list"], true, true);
@@ -3903,11 +4789,32 @@ mod permission_tests {
     }
 
     #[test]
+    fn a_new_change_cant_keep_someone_elses_waiting_change() {
+        let a = app();
+        custom(&a, "jarvis", &["block_list"], true, true);
+        custom(&a, "kid", &["block_list"], true, true);
+        let kid = a.auth.login("kid", "custom-password-1", "10.0.0.2").unwrap();
+        let jarvis = a.auth.login("jarvis", "custom-password-1", "10.0.0.3").unwrap();
+        a.test_pending("jarvis");
+        let r = route(&a, &with_cookie(rq("POST", "/api/list", json!({"list": "black", "add": "203.0.113.9"})), &kid));
+        assert_ne!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+        assert!(String::from_utf8_lossy(&r.body).contains("waiting to be confirmed"));
+        assert!(a.pending.lock().unwrap().is_some(), "still waiting");
+        assert!(!a.policy.read().unwrap().black.contains(&"203.0.113.9".to_string()));
+        // The owner may: the waiting change is kept, and the log says how.
+        // (The new rules themselves need nft, which tests don't have.)
+        route(&a, &with_cookie(rq("POST", "/api/list", json!({"list": "black", "add": "203.0.113.9"})), &jarvis));
+        assert!(a.pending.lock().unwrap().is_none());
+        assert_eq!(a.log.rows("", "Kept by starting a new change", 0, 10).len(), 1);
+        std::fs::remove_dir_all(&a.dir).unwrap();
+    }
+
+    #[test]
     fn refused_calls_make_one_summary_alert_per_user_per_window() {
         let a = app();
         custom(&a, "refusenik", &["status"], false, true);
         let key = a.auth.new_key("refusenik").unwrap();
-        for p in ["/api/settings", "/api/users", "/api/notify"] {
+        for p in ["/api/backup", "/api/users", "/api/notify"] {
             assert_eq!(route(&a, &with_key(rq("GET", p, json!({})), &key)).status, 403);
         }
         // Every refusal is in the Capture Log (and under the Alerts filter)...

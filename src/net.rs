@@ -360,13 +360,33 @@ pub fn default_gateways() -> Vec<String> {
     out.lines().filter_map(|l| l.split_whitespace().skip_while(|w| *w != "via").nth(1).map(String::from)).collect()
 }
 
+/// IPv6 next hops of the default routes (the router's link-local address,
+/// learnt from its advertisements), so Local Network Only limits the
+/// router the same way on IPv6 (B-11).
+pub fn default_gateways6() -> Vec<String> {
+    let out = Command::new("ip").args(["-6", "route", "show", "default"]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    gateways_in(&out)
+}
+
+fn gateways_in(text: &str) -> Vec<String> {
+    let mut v: Vec<String> = text.lines().filter_map(|l| l.split_whitespace().skip_while(|w| *w != "via").nth(1)).filter(|a| a.parse::<std::net::IpAddr>().is_ok()).map(String::from).collect();
+    v.dedup();
+    v
+}
+
 /// Next hops of the default routes; the router usually answers DNS too.
 pub fn gateways() -> Vec<std::net::Ipv4Addr> {
     ip_json(&["-j", "-4", "route", "show", "default"]).iter().filter_map(|r| r["gateway"].as_str()?.parse().ok()).collect()
 }
 
 pub fn resolvers() -> Vec<String> {
-    sys("/etc/resolv.conf").lines().filter_map(|l| l.trim().strip_prefix("nameserver")).map(|a| a.trim().to_string()).filter(|a| a.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| !ip.is_loopback())).collect()
+    // On systemd-resolved hosts /etc/resolv.conf names only 127.0.0.53;
+    // the real servers are in resolved's own copy (B-10).
+    ["/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"].iter().map(|p| resolvers_in(&sys(p))).find(|v| !v.is_empty()).unwrap_or_default()
+}
+
+fn resolvers_in(text: &str) -> Vec<String> {
+    text.lines().filter_map(|l| l.trim().strip_prefix("nameserver")).map(|a| a.trim().to_string()).filter(|a| a.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| !ip.is_loopback())).collect()
 }
 
 pub fn uptime_secs() -> u64 {
@@ -479,9 +499,42 @@ pub fn parse_set_counters(json: &str) -> HashMap<String, u64> {
     map
 }
 
+/// The drop counter's packet count (C-3), from `nft -j list counter` output.
+pub fn counter_packets(json: &str) -> Option<u64> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    v["nftables"].as_array()?.iter().find_map(|e| e["counter"]["packets"].as_u64())
+}
+
+/// Reads the drop counter from the loaded rules; None when it can't be read.
+pub fn blocked_counter() -> Option<u64> {
+    let out = crate::nft(&["-j", "list", "counter", "inet", crate::rules::TABLE, crate::rules::BLOCK_COUNTER], None).ok()?;
+    counter_packets(&out)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn drop_counter_is_read_from_nft_json() {
+        let j = r#"{"nftables": [{"metainfo": {"version": "1.1.3", "json_schema_version": 1}}, {"counter": {"family": "inet", "name": "blocked", "table": "foilgateway", "handle": 5, "packets": 1234, "bytes": 98765}}]}"#;
+        assert_eq!(super::counter_packets(j), Some(1234));
+        assert_eq!(super::counter_packets("{}"), None);
+        assert_eq!(super::counter_packets("not json"), None);
+    }
+
+    #[test]
+    fn ipv6_router_comes_from_default_routes() {
+        let t = "default via fe80::1 dev br-fgw proto ra metric 1024 expires 1790sec hopl 64 pref medium\ndefault proto ra metric 1024 pref medium\n\tnexthop via fe80::2 dev br-fgw weight 1\n\tnexthop via fe80::2 dev br-fgw weight 1\n";
+        assert_eq!(super::gateways_in(t), vec!["fe80::1", "fe80::2"]);
+        assert!(super::gateways_in("default dev wg0 metric 5\n").is_empty());
+    }
+
     use super::*;
+
+    #[test]
+    fn resolved_stub_alone_names_no_server() {
+        assert!(resolvers_in("nameserver 127.0.0.53\noptions edns0\n").is_empty());
+        assert_eq!(resolvers_in("# resolved upstream\nnameserver 192.168.1.1\nnameserver 1.1.1.1\n"), vec!["192.168.1.1", "1.1.1.1"]);
+    }
 
     #[test]
     fn conntrack_line() {

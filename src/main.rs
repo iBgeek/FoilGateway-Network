@@ -2,6 +2,7 @@
 mod about;
 mod anyport;
 mod app;
+mod l2;
 mod names;
 mod notify;
 mod auth;
@@ -13,6 +14,7 @@ mod caplog;
 mod certs;
 mod config;
 mod dhcpwatch;
+mod safefile;
 mod dhcp;
 mod geo;
 mod lists;
@@ -234,13 +236,34 @@ fn read_blocks(path: &str) -> Result<Vec<(&'static str, Vec<String>)>, String> {
 }
 
 const UNIT_PATH: &str = "/etc/systemd/system/foilgw.service";
-const UNIT: &str = include_str!("../dist/foilgw.service");
+// Built from the unit in scripts/install.sh (see build.rs).
+const UNIT: &str = include_str!(concat!(env!("OUT_DIR"), "/foilgw.service"));
 
-/// The unit this version wants, keeping the installed ExecStart (the
-/// binary may live somewhere else on that box).
+/// The installed unit with the start order this version needs. Only the
+/// [Unit] After= line is touched: what it lacks from ours is added, and
+/// every other line (ExecStart, Environment, hardening, Restart tuning)
+/// is left exactly as the owner has it (A-13).
 fn unit_text(installed: &str) -> String {
-    let exec = installed.lines().find(|l| l.starts_with("ExecStart="));
-    UNIT.lines().map(|l| if l.starts_with("ExecStart=") { exec.unwrap_or(l) } else { l }).collect::<Vec<_>>().join("\n") + "\n"
+    let want: Vec<&str> = UNIT.lines().find_map(|l| l.strip_prefix("After=")).unwrap_or("").split_whitespace().collect();
+    let mut lines: Vec<String> = installed.lines().map(String::from).collect();
+    let Some(start) = lines.iter().position(|l| l.trim() == "[Unit]") else { return installed.to_string() };
+    let end = lines[start + 1..].iter().position(|l| l.trim_start().starts_with('[')).map_or(lines.len(), |i| start + 1 + i);
+    match (start + 1..end).find(|&i| lines[i].trim_start().starts_with("After=")) {
+        Some(i) => {
+            let have: Vec<&str> = lines[i].trim_start()["After=".len()..].split_whitespace().collect();
+            let missing: Vec<&str> = want.iter().copied().filter(|w| !have.contains(w)).collect();
+            if missing.is_empty() {
+                return installed.to_string();
+            }
+            lines[i] = format!("After={}", have.iter().chain(missing.iter()).copied().collect::<Vec<_>>().join(" "));
+        }
+        None if want.is_empty() => return installed.to_string(),
+        None => {
+            let at = (start + 1..end).find(|&i| lines[i].starts_with("Description=")).map_or(start + 1, |i| i + 1);
+            lines.insert(at, format!("After={}", want.join(" ")));
+        }
+    }
+    lines.join("\n") + "\n"
 }
 
 /// An upgrade only swaps the binary, so bring an installed unit up to
@@ -251,6 +274,89 @@ fn refresh_unit(path: &std::path::Path) {
     if old != new && std::fs::write(path, &new).is_ok() {
         let _ = std::process::Command::new("systemctl").arg("daemon-reload").status();
         eprintln!("foilgw: updated {}", path.display());
+    }
+}
+
+/// The service sandbox (A-20), as a drop-in next to the unit so an owner's
+/// own unit stays untouched (A-13). Paths come from where this install
+/// really keeps its files, so a moved install still updates itself.
+const SANDBOX_MARK: &str = "# Written by FoilGateway";
+const SANDBOX_DIR: &str = "/etc/systemd/system/foilgw.service.d";
+const SANDBOX_FILE: &str = "10-foilgw-sandbox.conf";
+
+fn sandbox_text() -> String {
+    let parent = |p: std::path::PathBuf| p.parent().map(|d| d.display().to_string()).unwrap_or_default();
+    let conf = parent(release::conf_path());
+    let mut rw: Vec<String> = vec![
+        state_dir(),
+        conf,
+        parent(release::bin_path()),
+        release::lib_dir().display().to_string(),
+        parent(release::web_dir()),
+        "/etc/systemd".into(),
+        "/run/systemd".into(),
+        "-/etc/NetworkManager".into(),
+        "-/etc/resolv.conf".into(),
+    ];
+    let mut seen = std::collections::HashSet::new();
+    rw.retain(|p| !p.is_empty() && seen.insert(p.clone()));
+    format!(
+        "{SANDBOX_MARK}. It limits what the service can reach (A-20).\n\
+         # Delete the line above to keep your own edits; FoilGateway then leaves this file alone.\n\
+         [Service]\n\
+         NoNewPrivileges=yes\n\
+         PrivateTmp=yes\n\
+         ProtectHome=yes\n\
+         ProtectSystem=strict\n\
+         ReadWritePaths={}\n\
+         CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_SYS_MODULE CAP_SYSLOG CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_CHOWN CAP_FSETID CAP_KILL\n",
+        rw.join(" ")
+    )
+}
+
+/// Writes the sandbox drop-in when it is missing or ours and out of date.
+/// Takes effect from the next start, like the unit refresh.
+fn ensure_sandbox() {
+    let dir = std::path::Path::new(SANDBOX_DIR);
+    if !std::path::Path::new("/etc/systemd/system").is_dir() || std::env::var("FOILGW_NO_SANDBOX").as_deref() == Ok("1") {
+        return;
+    }
+    // Folders the sandbox lets the service write must exist before it starts.
+    for d in [release::lib_dir(), release::web_dir().parent().map(|p| p.to_path_buf()).unwrap_or_default()] {
+        if !d.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(&d);
+        }
+    }
+    let path = dir.join(SANDBOX_FILE);
+    let have = std::fs::read_to_string(&path).ok();
+    if have.as_deref().is_some_and(|h| !h.starts_with(SANDBOX_MARK)) {
+        return;
+    }
+    let text = sandbox_text();
+    if have.as_deref() != Some(text.as_str()) && std::fs::create_dir_all(dir).is_ok() && std::fs::write(&path, &text).is_ok() {
+        let _ = Command::new("systemctl").arg("daemon-reload").status();
+        eprintln!("foilgw: updated {}", path.display());
+    }
+}
+
+/// Installs and enables the early boot hold (B-3), with this binary's path.
+fn ensure_hold_unit() {
+    let dir = std::path::Path::new("/etc/systemd/system");
+    if !dir.is_dir() || std::env::var("FOILGW_NO_HOLD_UNIT").as_deref() == Ok("1") {
+        return;
+    }
+    let exe = std::env::current_exe().map(|p| p.to_string_lossy().trim_end_matches(" (deleted)").to_string()).unwrap_or("/usr/local/bin/foilgw".into());
+    let path = dir.join(bridge::HOLD_UNIT);
+    let text = bridge::hold_unit_text(&exe);
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
+        if std::fs::write(&path, &text).is_err() {
+            return;
+        }
+        let _ = Command::new("systemctl").arg("daemon-reload").status();
+    }
+    let on = Command::new("systemctl").args(["is-enabled", "--quiet", bridge::HOLD_UNIT]).status().is_ok_and(|s| s.success());
+    if !on {
+        let _ = Command::new("systemctl").args(["enable", bridge::HOLD_UNIT]).stdout(Stdio::null()).stderr(Stdio::null()).status();
     }
 }
 
@@ -289,8 +395,27 @@ fn main() {
             Ok(())
         }),
         Some("show") => Config::load(&conf).map(|cfg| print!("{}", app::App::open(&conf).ruleset(&cfg))),
+        // Early boot (foilgw-hold.service): hold bridged traffic until
+        // `serve` has loaded the rules (B-3). Never fails the boot.
+        Some("hold") => {
+            let enabled = Command::new("systemctl").args(["is-enabled", "--quiet", "foilgw.service"]).status().is_ok_and(|s| s.success());
+            if Config::load(&conf).is_ok() && bridge::networkd_owned() && enabled {
+                match bridge::hold() {
+                    Ok(()) => println!("Bridged traffic held until FoilGateway loads its rules."),
+                    Err(e) => eprintln!("foilgw: couldn't hold bridged traffic: {e}"),
+                }
+            }
+            Ok(())
+        }
+        // Writes the service sandbox drop-in (A-20); the installer runs it.
+        Some("sandbox") => {
+            ensure_sandbox();
+            Ok(())
+        }
         Some("serve") => {
             refresh_unit(std::path::Path::new(UNIT_PATH));
+            ensure_hold_unit();
+            ensure_sandbox();
             web::serve(app::App::open(&conf))
         }
         // Prints the DNS answers seen on a port, for checking from SSH:
@@ -316,6 +441,12 @@ fn main() {
             }),
             None => Err("usage: foilgw update <new-binary> [web.tar.gz | web-folder]".into()),
         },
+        Some("update-watchdog") => crate::updater::watchdog_fire(&state_dir()).map(|m| println!("{m}")),
+        // Checks a signed checksum list with the key built into this binary.
+        Some("verify-release") => match (args.get(1), args.get(2)) {
+            (Some(sums), Some(sig)) => updater::verify_release_files(std::path::Path::new(sums), std::path::Path::new(sig)).map(|_| println!("Signature OK: {sums} is signed by the FoilGateway publisher.")),
+            _ => Err("usage: foilgw verify-release <SHA256SUMS> <SHA256SUMS.sig>".into()),
+        },
         Some("rollback-version") => release::rollback().map(|m| {
             println!("{m}");
             let ok = Command::new("systemctl").args(["restart", "foilgw"]).status().map(|s| s.success()).unwrap_or(false);
@@ -333,7 +464,7 @@ fn main() {
             println!("foilgw {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
-        _ => Err("usage: foilgw serve | apply [rules-file] | bridge | confirm | rollback | show | dns-watch <port> [seconds] | update <binary> [web] | rollback-version | version".into()),
+        _ => Err("usage: foilgw serve | hold | apply [rules-file] | bridge | confirm | rollback | show | dns-watch <port> [seconds] | update <binary> [web] | verify-release <SHA256SUMS> <sig> | rollback-version | version".into()),
     };
     if let Err(e) = result {
         eprintln!("{e}");
@@ -350,6 +481,41 @@ mod unit_tests {
         assert!(new.contains("After=network-online.target systemd-networkd.service NetworkManager.service"));
         assert!(new.contains("ExecStart=/opt/fg/foilgw serve\n"));
         assert_eq!(super::unit_text(&new), new);
+    }
+
+    #[test]
+    fn sandbox_lets_the_service_write_only_where_it_keeps_files() {
+        // A-20
+        let s = super::sandbox_text();
+        assert!(s.starts_with(super::SANDBOX_MARK));
+        for want in ["NoNewPrivileges=yes", "PrivateTmp=yes", "ProtectHome=yes", "ProtectSystem=strict", "CAP_NET_ADMIN", "CAP_NET_RAW"] {
+            assert!(s.contains(want), "{want}");
+        }
+        let rw = s.lines().find_map(|l| l.strip_prefix("ReadWritePaths=")).unwrap();
+        // Wherever this install keeps its files (the FOILGW_* paths when moved).
+        let dir = |p: std::path::PathBuf| p.parent().unwrap().display().to_string();
+        let want = [dir(super::release::bin_path()), super::release::lib_dir().display().to_string(), dir(super::release::web_dir()), dir(super::release::conf_path()), super::state_dir(), "/etc/systemd".into(), "/run/systemd".into()];
+        for w in &want {
+            assert!(rw.split(' ').any(|p| p == w), "{w} in {rw}");
+        }
+        let all: Vec<&str> = rw.split(' ').collect();
+        assert_eq!(all.len(), all.iter().collect::<std::collections::HashSet<_>>().len(), "no repeats: {rw}");
+        assert!(!s.contains("CAP_SYS_ADMIN") && !s.contains("CAP_SYS_BOOT"));
+    }
+
+    #[test]
+    fn unit_upgrade_leaves_the_owners_lines_alone() {
+        let old = "[Unit]\nDescription=mine\nAfter=network-online.target my.service\n\n[Service]\nEnvironment=FOILGW_PORT=9443\nExecStart=/usr/local/bin/foilgw serve\nRestart=on-failure\nRestartSec=10\nProtectHome=yes\n\n[Install]\nWantedBy=multi-user.target\n";
+        let new = super::unit_text(old);
+        assert_eq!(new, old.replace("After=network-online.target my.service", "After=network-online.target my.service systemd-networkd.service NetworkManager.service"));
+        // A second start changes nothing more.
+        assert_eq!(super::unit_text(&new), new);
+        // Already right: untouched byte for byte.
+        let ours = super::UNIT;
+        assert_eq!(super::unit_text(ours), ours);
+        // No After= at all: one is added under Description.
+        let bare = "[Unit]\nDescription=x\n[Service]\nExecStart=/x serve\n";
+        assert_eq!(super::unit_text(bare), "[Unit]\nDescription=x\nAfter=network-online.target systemd-networkd.service NetworkManager.service\n[Service]\nExecStart=/x serve\n");
     }
 }
 

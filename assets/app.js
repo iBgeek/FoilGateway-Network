@@ -116,6 +116,15 @@
     const el = e.target && e.target.closest && e.target.closest("button, a.btn, [role=button], label.check");
     if (el) lastTap = el;
   }, true);
+  // Keyboard presses mark the control they act on, and Enter or Space works
+  // on clickable rows that aren't real buttons (role=button).
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const el = e.target && e.target.closest && e.target.closest("button, a.btn, [role=button], label.check");
+    if (!el) return;
+    lastTap = el;
+    if (el.getAttribute("role") === "button" && el.tagName !== "BUTTON" && e.target === el) { e.preventDefault(); el.click(); }
+  }, true);
   function markBusy(el) {
     if (!el || !el.isConnected) return null;
     if (el.tagName === "LABEL") {
@@ -247,6 +256,16 @@
     MAC: "A device’s hardware address on the network.",
     CIDR: "A way to write a range of addresses, like 10.0.0.0/8.",
     HTTPS: "The encrypted web address for this settings page.",
+    DHCP: "How devices get their network address automatically, usually from your router.",
+    DNS: "How devices turn names like example.com into addresses.",
+    IPv6: "The newer kind of internet address. Most homes use it next to the older IPv4.",
+    // Hardening names (same words as Help → Glossary).
+    "Block All Telemetry": "Telemetry is usage and diagnostic data devices send to their makers or others. This stops the known addresses for it.",
+    "Threat Lists": "Downloaded lists of known bad networks and botnet servers (Spamhaus DROP / DROPv6, abuse.ch Feodo).",
+    "Block Encrypted DNS (Port 853)": "DNS over TLS (DoT) hides name lookups on port 853, which can skip name-based blocks. This stops it.",
+    "Strict Outbound": "Only new connections out to the internet that match your rules get through.",
+    "Block IPv6": "When On, no IPv6 traffic passes the gateway onto your network.",
+    "Stronger Device Identity": "Keeps recognising a phone that changes its hardware (MAC) address for privacy.",
   };
   function gloss(word) {
     const tip = GLOSS[word];
@@ -327,8 +346,40 @@
   // browser can still reach it afterwards. We ask from a fresh connection.
   const overlay = h("div.overlay", { hidden: true });
   document.body.append(overlay);
-  function showBox(...kids) { overlay.replaceChildren(h("div.box", kids)); overlay.hidden = false; }
-  function hideBox() { overlay.hidden = true; overlay.replaceChildren(); }
+  // A real modal dialog: focus moves in and comes back when it closes; Tab
+  // stays inside; Escape presses the dialog's Cancel/Close button if it has
+  // one (never anything else, so it can't confirm or drop a change).
+  let boxReturn = null;
+  const focusables = () => [...overlay.querySelectorAll("button, a[href], input, select, textarea, [tabindex]:not([tabindex='-1'])")].filter((x) => !x.disabled && x.offsetParent !== null);
+  function showBox(...kids) {
+    const wasOpen = !overlay.hidden;
+    const at = wasOpen ? focusables().indexOf(document.activeElement) : -1;
+    if (!wasOpen) boxReturn = document.activeElement;
+    const box = h("div.box", { role: "dialog", "aria-modal": "true", tabindex: "-1" }, kids);
+    const title = box.querySelector("h2, h3");
+    if (title) { title.id = "box-title"; box.setAttribute("aria-labelledby", "box-title"); }
+    overlay.replaceChildren(box); overlay.hidden = false;
+    // Redrawn while open (a countdown): keep focus on the same control.
+    if (wasOpen && at >= 0 && focusables()[at]) { focusables()[at].focus(); return; }
+    const first = focusables().find((x) => x.matches("input, select, textarea")) || focusables()[0];
+    (first || box).focus();
+  }
+  function hideBox() {
+    overlay.hidden = true; overlay.replaceChildren();
+    if (boxReturn && boxReturn.isConnected && boxReturn.focus) boxReturn.focus();
+    boxReturn = null;
+  }
+  overlay.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      const c = [...overlay.querySelectorAll("button")].find((b) => /^(Cancel|Close|Not now)$/i.test(b.textContent.trim()));
+      if (c) { e.preventDefault(); c.click(); }
+    } else if (e.key === "Tab") {
+      const f = focusables(); if (!f.length) return;
+      const i = f.indexOf(document.activeElement);
+      if (e.shiftKey && i <= 0) { e.preventDefault(); f[f.length - 1].focus(); }
+      else if (!e.shiftKey && i === f.length - 1) { e.preventDefault(); f[0].focus(); }
+    }
+  });
   // Expand/collapse sticky across poll refresh. User must click again to collapse.
   const openFolds = new Set();
   function foldKeyToggle(key, ev) {
@@ -541,19 +592,19 @@
   function changeImportance(body) {
     if (!body || typeof body !== "object") return null;
     if (body.leave_audit || body.mode === "normal") return { title: "Normal Protection Is On", text: "Threat Lists and Whitelist Expiry are On. You can fine-tune any of these under Firewall → Hardening." };
-    if (body.preset === "fortnox" || body.preset === "FortNox") return { title: "FortNox Applied", text: "Block All Telemetry and Strict Outbound are on, and Remote Desktop is blocked on the home network too. Unusual apps may need Allow on the Troubleshooter." };
+    if (body.preset === "fortnox" || body.preset === "FortNox") return { title: "FortNox Applied", text: "Block All Telemetry and Strict Outbound are on, and Remote Desktop is blocked on the home network too. DNS and the ports devices already used keep working; anything new needs Allow on the Troubleshooter." };
     if (body.mode === "block_all") return { title: "Block Everything Is On", text: "All traffic to and through the gateway is blocked. Safety computers can open the settings pages and connect over SSH. Both require signing in. Turn this off from Firewall → Protection Mode when you are ready." };
     if (body.mode === "lan_only") return { title: "Local Network Only Is On", text: "Traffic between the LAN and the internet through the gateway is blocked. Devices can still reach FoilGateway. Turn this off from Firewall → Protection Mode when you are ready." };
-    if (body.strict_outbound === true) return { title: "Strict Outbound Is On", text: "Only new outbound that matches your rules gets through. Odd apps may need Allow. Turn it off under Firewall → Hardening if something breaks." };
-    if (body.block_vpn === true) return { title: "VPN Ports Are Blocked", text: "Common VPN / WireGuard ports are stopped. VPN apps on phones or PCs will fail until you turn this off under Firewall → Hardening." };
+    if (body.strict_outbound === true) return { title: "Strict Outbound Is On", text: "DNS and the ports your devices were already using keep working. Anything new is blocked until you Allow it on the Troubleshooter. Turn it off under Firewall → Hardening if something breaks." };
+    if (body.block_vpn === true) return { title: "VPN Ports Are Blocked", text: "VPNs on their standard ports (WireGuard 51820, OpenVPN 1194, IPsec 500 and 4500) are stopped. VPN apps that use other ports, such as 443, still work. If a VPN you need stops working, turn this off under Firewall → Hardening." };
     if (body.block_ipv6 === true) return { title: "Block IPv6 Is On", text: "IPv6 forwarding is blocked across the gateway, including discovery and DHCPv6. Local discovery to the gateway itself still works. Turn it off under Firewall → Hardening if a device needs IPv6." };
     if (body.admin_from === "lan") return { title: "Settings: Local Network Only", text: "This page now answers only from devices behind the gateway. The router / internet side can no longer open it." };
     // Best Practices Accept of a disruptive tip.
-    if (body.accept === "strict") return { title: "FortNox Applied", text: "Block All Telemetry and Strict Outbound are on, and Remote Desktop is blocked on the home network too. Unusual apps may need Allow on the Troubleshooter." };
+    if (body.accept === "strict") return { title: "FortNox Applied", text: "Block All Telemetry and Strict Outbound are on, and Remote Desktop is blocked on the home network too. DNS and the ports devices already used keep working; anything new needs Allow on the Troubleshooter." };
     if (body.accept === "leave_audit") return { title: "Left Audit", text: "Everyday Normal protection is on now: threat lists and whitelist expiry." };
     if (body.accept === "admin_lan") return { title: "Settings: Local Network Only", text: "This page now answers only from devices behind the gateway. The router / internet side can no longer open it." };
     if (body.accept === "block_ipv6" || body.accept === "ipv6_off") return { title: "Block IPv6 Is On", text: "IPv6 forwarding is blocked across the gateway, including discovery and DHCPv6. Local discovery to the gateway itself still works. Turn it off under Firewall → Hardening if a device needs IPv6." };
-    if (body.accept === "block_vpn") return { title: "VPN Ports Are Blocked", text: "Common VPN / WireGuard ports are stopped. VPN apps on phones or PCs will fail until you turn this off under Firewall → Hardening." };
+    if (body.accept === "block_vpn") return { title: "VPN Ports Are Blocked", text: "VPNs on their standard ports (WireGuard 51820, OpenVPN 1194, IPsec 500 and 4500) are stopped. VPN apps that use other ports, such as 443, still work. If a VPN you need stops working, turn this off under Firewall → Hardening." };
     return null;
   }
   function ackKept(info) {
@@ -599,6 +650,9 @@
       if (res.redirect) { location.href = res.redirect; return res; }
       await confirmChange(res, res.port, importance);
       if (after) after(res); else refresh();
+      // The menu counts (such as new devices on Devices) and the status box
+      // update now, even while a dialog keeps the page from polling.
+      api("/api/status").then(statusBox).catch(() => {});
       return res;
     } catch (e) {
       if (e.message !== "redirect" && e.message !== "Still applying…") showBox(h("h3", "That didn't go in"), h("p", e.message), h("div.acts", h("button", { onclick: hideBox }, "OK")));
@@ -623,7 +677,7 @@
   // opens the page's main view.
   const SUBS = {
     devices: [["/devices", "All Devices"], ["/devices/troubleshoot", "Troubleshooter"]],
-    firewall: [["/firewall", "Status"], ["/firewall/mode", "Protection Mode"], ["/firewall/presets", "Protection Levels"], ["/firewall/hardening", "Hardening"], ["/firewall/coach", "Best Practices"], ["/firewall/geo", "Geo-Blocking"], ["/firewall/white", "Whitelist"], ["/firewall/black", "Blacklist"], ["/firewall/audit", "Audit"], ["/firewall/rules", "Rules as loaded"]],
+    firewall: [["/firewall", "Status"], ["/firewall/mode", "Protection Mode"], ["/firewall/presets", "Protection Levels"], ["/firewall/hardening", "Hardening"], ["/firewall/other", "Other Traffic"], ["/firewall/coach", "Best Practices"], ["/firewall/geo", "Geo-Blocking"], ["/firewall/white", "Whitelist"], ["/firewall/black", "Blacklist"], ["/firewall/audit", "Audit"], ["/firewall/rules", "Rules as loaded"]],
     ports: [["/ports", "Global"], ["/ports/devices", "Per Device"]],
     // One entry per topic; a later topic (or a panel such as Certificates
     // under Network & access) is one line here plus its panels in settings().
@@ -690,9 +744,29 @@
       h("div", "Safety ", st.safety ? h("span.ok", "on") : h("span.bad", "off")),
       h("div.why", dualUp(st) + (st.temp != null ? " · " + st.temp.toFixed(0) + "°C" : "")));
   }
+  // Any signed-in user changes their own password here: the current one,
+  // and the new one twice. Their other sign-ins end.
+  function passwordBox() {
+    const field = (id, ph, ac) => h("input", { id, type: "password", placeholder: ph, autocomplete: ac });
+    const cur = field("pw-current", "Current password", "current-password"), nw = field("pw-new", "New password (10 or more characters)", "new-password"), again = field("pw-again", "New password again", "new-password");
+    const err = h("div.err");
+    const go = h("button", { onclick: async () => {
+      err.textContent = "";
+      if (nw.value !== again.value) { err.textContent = "The two new passwords don't match."; return; }
+      try { await api("/api/me/password", { current: cur.value, password: nw.value, again: again.value }); }
+      catch (e) { err.textContent = e.message; return; }
+      showBox(h("h3", "Password Changed"), h("p", "Use the new password next time you sign in. Anywhere else you were signed in has been signed out."), h("div.acts", h("button", { onclick: hideBox }, "OK")));
+    } }, "Change Password");
+    showBox(h("h3", "Change Your Password"),
+      h("label", { for: "pw-current" }, "Current password"), cur,
+      h("label", { for: "pw-new" }, "New password"), nw,
+      h("label", { for: "pw-again" }, "New password again"), again, err,
+      h("div.acts", h("button.quiet", { onclick: hideBox }, "Cancel"), go));
+    cur.focus();
+  }
   function header(title, st, tools) {
     return h("div.head", h("h1", title), h("span.when", when(st.now)), h("span.offline", { id: "offline", hidden: true }, "Can't reach the gateway"),
-      h("div.tools", tools), h("div.who", h("span", { title: "Signed in" }, st.user || ""), h("button.quiet", { id: "signout", onclick: async () => { await api("/api/logout", {}); location.href = "/login"; } }, "Sign out")));
+      h("div.tools", tools), h("div.who", h("span", { title: "Signed in" }, st.user || ""), h("button.quiet", { id: "my-password", title: "Change your password", onclick: () => passwordBox() }, "Password"), h("button.quiet", { id: "signout", onclick: async () => { try { await api("/api/logout", {}); } catch (e) { /* already signed out: go to sign-in anyway */ } location.href = "/login"; } }, "Sign out")));
   }
   // Shown on every page while anything is in audit, so nobody forgets
   // that blocks are only being written down.
@@ -711,24 +785,59 @@
     return h("p.notice", { id: "update-notice" }, h("b", "FoilGateway " + st.update_available + " is available. "),
       h("a", { perm: "updates_view", href: "/settings/updates" }, "Open Updates"));
   }
+  // B-3: the rules didn't load, so the gateway holds bridged traffic shut.
+  function holdNote(st) {
+    const hd = st && st.hold;
+    if (!hd) return null;
+    const msg = h("span.err");
+    const retry = h("button.small", { perm: "admin", onclick: async () => {
+      retry.disabled = true; msg.textContent = "";
+      try { const d = await api("/api/hold", { action: "retry" }); if (d && d.why) msg.textContent = " Still failing: " + d.why; } catch (e) { msg.textContent = " " + e.message; }
+      retry.disabled = false; refresh();
+    } }, "Try Again");
+    const open = h("button.small.danger", { perm: "admin", onclick: () => {
+      const go = h("button.danger", { onclick: async () => { try { await api("/api/hold", { action: "open" }); } catch (e) { msg.textContent = " " + e.message; } hideBox(); refresh(); } }, "Let Traffic Through");
+      showBox(h("h3", "Let traffic through without the rules?"),
+        h("ul.warn",
+          h("li", "Devices get the internet back, but nothing is filtered: no blocks, no lists, no protection."),
+          h("li", "It lasts until the rules load again (the gateway keeps trying every 30 seconds) or the gateway restarts.")),
+        h("div.acts", h("button.quiet", { onclick: hideBox }, "Cancel"), go));
+    } }, "Let Traffic Through Anyway");
+    const head = hd.open_anyway ? "Traffic is passing without protection. " : (hd.held ? "Traffic through the gateway is blocked. " : "The rules didn't load. ");
+    const why = hd.open_anyway ? "An admin let it through while the rules can't load. " : (hd.held ? "The protection rules didn't load, so nothing is let through until they do. This page and SSH still work. " : "");
+    return h("p.notice.bad", { id: "hold-notice" }, h("b", head), why, h("span", "What failed: " + hd.why + "."), " ",
+      h("span.hint", "The gateway tries again every 30 seconds. If it started after an update, Roll Back To Previous Version on Settings · Updates puts the earlier version back. Help · If Something Breaks has more."),
+      h("div.row", { style: "margin-top:8px" }, retry, hd.open_anyway ? null : open, h("a.btn.small.quiet", { href: "/settings/updates" }, "Open Updates"), h("a.btn.small.quiet", { href: "/settings/help" }, "Help")), msg);
+  }
   function pendingNote(st) {
-    const a = [auditNote(st), updateNote(st)];
+    const a = [holdNote(st), auditNote(st), updateNote(st)];
     if (!st.pending) return a;
     return [...a, h("p.notice", "A change is waiting to be kept (" + st.pending.what + "). It goes back in " + st.pending.left + " s unless this browser confirms it.", " ",
-      h("button.small", { perm: "admin", onclick: async () => { await api("/api/confirm", {}); refresh(); } }, "Keep it"))];
+      h("button.small", { perm: "admin", onclick: async () => {
+        try { const d = await api("/api/confirm", {}); if (d && !d.kept && d.port) { location.href = location.protocol + "//" + location.hostname + ":" + d.port + "/settings?confirm=1"; return; } }
+        catch (e) { showBox(h("h3", "Couldn't keep it"), h("p", e.message + " If it isn't kept, the change goes back when the countdown ends."), h("div.acts", h("button", { onclick: hideBox }, "OK"))); }
+        refresh();
+      } }, "Keep it"))];
   }
   function pathNote(st) {
     return st.in_path ? null : h("p.notice", h("b", "Not in the traffic path yet. "), st.path_note.replace(/^Not in the traffic path yet: /, "").replace(/^./, (c) => c.toUpperCase()));
   }
   // Persistent until LAN-only or Keep Both (Normal default is LAN-only).
   function adminNudge(st) {
-    if (!st || !st.admin_nudge || !can("admin")) return null;
-    return h("p.notice", { "data-k": "admin-nudge" },
+    if (!st || !can("admin")) return null;
+    const ca = st.ca_notice ? h("p.notice", { "data-k": "ca-notice" },
+      h("b", "The gateway's certificate authority was replaced with a safer one. "),
+      "The new one can only vouch for this gateway's own local names and addresses, never for other websites. If you installed the old one on your computers, install the new one from Settings · Certificates (and remove the old one).",
+      h("div.row", { style: "margin-top:8px" },
+        h("a.btn.small", { href: "/settings/certs" }, "Open Certificates"),
+        h("button.small.quiet", { onclick: async () => { try { await api("/api/certs", { action: "seen" }); refresh(); } catch (e) {} } }, "Got It"))) : null;
+    if (!st.admin_nudge) return ca;
+    return [ca, h("p.notice", { "data-k": "admin-nudge" },
       h("b", "Settings still open from the router side. "),
       "Strangers on the internet side could open FoilGateway pages. Switch to Local Network Only, or keep both if you still need outside access.",
       h("div.row", { style: "margin-top:8px" },
         h("button.small", { onclick: () => change("/api/firewall", { admin_from: "lan" }) }, "Switch To Local Network Only"),
-        h("button.small.quiet", { onclick: () => change("/api/firewall", { admin_keep_both: true }) }, "Keep Both")));
+        h("button.small.quiet", { onclick: () => change("/api/firewall", { admin_keep_both: true }) }, "Keep Both")))];
   }
 
   // Redraws keep each scroll box where it was and the cursor in the box
@@ -852,10 +961,10 @@
       if (g.on && (g.phase === 1 || g.phase === 2)) return h("div.map-off", geoProgress(g));
       return h("div.map-off",
         h("div", g.on ? (g.error ? geoFailed(g) : "Location database is on but not downloaded yet.") : "The map needs the free DB-IP location database. It's off until you turn it on, and it is " + g.size_note + " to download."),
-        g.on && g.error ? geoRetry() : h("a.btn", { href: "/settings/general#geo" }, "Location settings"));
+        g.on && g.error ? geoRetry() : h("a.btn", { perm: "admin", href: "/settings/general#geo" }, "Location settings"));
     }
     map.set(conns, home);
-    return h("div", h("div.map-stage", map.cv), h("div.legend", h("span", h("i.sw.out"), "Outbound from your network"), h("span", h("i.sw.in"), "Inbound to your network"), home ? h("span", h("i.sw.home"), "This gateway") : null, h("span.hint", "Hover a dot to see devices and destination · " + (conns && conns.blocked ? "stopped attempts, last minute (log rate-limited)" : "fresh forwarded activity"))),
+    return h("div", h("div.map-stage", map.cv), h("div.legend", h("span", h("i.sw.out"), "Outbound from your network"), h("span", h("i.sw.in"), "Inbound to your network"), home ? h("span", h("i.sw.home"), "This gateway") : null, h("span.hint", "Hover a dot to see devices and destination · " + (conns && conns.blocked ? "stopped attempts in the last 1-2 minutes (log rate-limited)" : "fresh forwarded activity"))),
       h("div.attr", "IP locations by ", h("a", { href: "https://db-ip.com", target: "_blank", rel: "noopener" }, "DB-IP"), " (" + (g.month || "") + ")"));
   }
   // The live map, drawn the way the Windows app draws it: an arc from here
@@ -962,7 +1071,7 @@
       tip.replaceChildren(
         h("div.tip-row", h("i.sw." + (best.dir === "in" ? "in" : "out"), { "aria-hidden": "true" }), h("span.tip-k", "Devices"), h("span.tip-v", who)),
         h("div.tip-row", h("span.tip-gap"), h("span.tip-k", "Destination"), h("span.tip-v", dest)),
-        h("div.tip-row.tip-meta", h("span.tip-gap"), h("span.tip-v", (best.blocked ? "Stopped attempt · " : "") + dir + " · " + best.n + (best.blocked ? (best.n === 1 ? " logged attempt" : " logged attempts") : (best.n === 1 ? " active path" : " active paths")) + (best.blocked ? "" : " · " + bytes(best.bytes)))));
+        h("div.tip-row.tip-meta", h("span.tip-gap"), h("span.tip-v", (best.blocked ? "Stopped attempt · " : "") + dir + " · " + best.n + (best.blocked ? (best.n === 1 ? " logged attempt" : " logged attempts") : (best.n === 1 ? " active path" : " active paths")) + (best.blocked ? "" : " · " + (best.rate != null ? bytes(best.rate) + "/s" : bytes(best.bytes) + " in the last few seconds")))));
       tip.hidden = false;
       // Pin to the destination dot (not the cursor), vertically centered on it
       // and just to its right  -  so tip text lines up with the dot to its left.
@@ -1102,7 +1211,9 @@
   }
 
   // ---------- Devices ----------
-  let selected = decodeURIComponent(location.hash.slice(1));
+  // A mistyped link (a bad %-escape) must not stop the whole page from drawing.
+  let focusDevName = false;
+  let selected = (() => { try { return decodeURIComponent(location.hash.slice(1)); } catch (e) { return ""; } })();
   // Websites and addresses for one device, in one list: each line is
   // either always allowed or always blocked.
   function siteRules(v, set, bare) {
@@ -1140,8 +1251,10 @@
     if (!culprit || !culprit.what) return null;
     const o = opts || {};
     const times = culprit.count ? (" (" + culprit.count + (culprit.count === 1 ? " time" : " times") + ")") : "";
-    const canAllow = !!(culprit.reason && culprit.remote && !["mode", "lanonly"].includes(culprit.reason));
-    const goAllow = () => change("/api/allow", { mac, reason: culprit.reason, remote: culprit.remote, proto: culprit.proto || "", port: culprit.port || 0, dir: culprit.dir || "out" });
+    const canAllow = !!(culprit.reason && culprit.remote && !["mode", "lanonly", "ipv6"].includes(culprit.reason));
+    // Address allows expire after 30 days when Whitelist Expiry is on; say exactly what Allow does.
+    const expires = !!window.__fgWhiteExpiry && ["devblock", "devlan", "telemetry", "black", "threat", "country", "strict"].includes(culprit.reason);
+    const goAllow = () => change("/api/allow", { mac, reason: culprit.reason, remote: culprit.remote, proto: culprit.proto || "", port: culprit.port || 0, dir: culprit.dir || "out", permanent: !expires });
     const whoBits = o.who
       ? [h("b", o.who + ": "), " likely culprit is ", h("b", culprit.what), times + "."]
       : ["Likely culprit so far: ", h("b", culprit.what), times + "."];
@@ -1150,10 +1263,10 @@
         h("span", ...whoBits),
         canAllow
           ? h("button.small", { perm: allowPerm(culprit.reason), onclick: goAllow }, "Allow This")
-          : (culprit.reason === "mode" || culprit.reason === "lanonly"
+          : (["mode", "lanonly", "ipv6"].includes(culprit.reason)
             ? h("a.btn.small.quiet", { perm: "firewall_view", href: "/firewall" }, "Open Firewall")
             : null)),
-      canAllow && can("allow_list") ? h("p.hint", { style: "margin:6px 0 0" }, "If that broke something, allow it here. It stays allowed for this device.") : null);
+      canAllow && can("allow_list") ? h("p.hint", { style: "margin:6px 0 0" }, "If that broke something, allow it here. " + (expires ? "It stays allowed for this device for 30 days (Whitelist Expiry is on)." : "It stays allowed for this device until you remove it.")) : null);
   }
   function auditSect(v, culprit) {
     const go = (m) => change("/api/audit", { mac: v.mac, minutes: m });
@@ -1189,7 +1302,9 @@
     const v = det.device;
     const set = (b) => change("/api/device", Object.assign({ mac: v.mac }, b));
     const canAct = can("device_actions");
-    const name = h("input", { disabled: !canAct, value: v.name, placeholder: v.hostname || v.vendor || v.mac, style: "min-width:0;flex:1 1 180px" });
+    const name = h("input", { id: "dev-name", "aria-label": "Device name", disabled: !canAct, value: v.name, placeholder: v.hostname || v.vendor || v.mac, style: "min-width:0;flex:1 1 180px" });
+    // "Give It a Name" opens this device and puts the cursor in the name box.
+    if (focusDevName) { focusDevName = false; setTimeout(() => name.focus(), 0); }
     const seg = h("div.seg", { "data-ref": "" }, ["trusted", "normal", "lan_only", "block"].map((p) => h("button" + (v.policy === p ? ".on." + p : ""), { disabled: !canAct, onclick: () => policyAsk(v.mac, v.label, p, set) }, POLICY[p])));
     const nConn = (det.conns || []).length;
     const nBlock = (det.blocked || []).length;
@@ -1234,21 +1349,21 @@
       statusBox(d.status);
       total = d.total;
       if (!selected && d.devices.length) { selected = d.devices[0].mac; return refresh(); }
-      const sel = (val, opts, set) => h("select", { onchange: (e) => { set(e.target.value); limit = 100; refresh(); } }, opts.map(([k, t]) => h("option", { value: k, selected: k === val }, t)));
+      const sel = (val, opts, set, label) => h("select", { "aria-label": label, onchange: (e) => { set(e.target.value); limit = 100; refresh(); } }, opts.map(([k, t]) => h("option", { value: k, selected: k === val }, t)));
       render(
         header("Devices", d.status),
         pendingNote(d.status), pathNote(d.status), adminNudge(d.status),
         h("div.body.two",
           grow(panel("All Devices", h("span.mute", d.all + " known"),
             h("div.tools-row", searchBox("dev-q", q, (v) => { q = v; limit = 100; refresh(); }, "Search devices"),
-              sel(filter, [["", "All"], ["online", "Online"], ["new", "New"], ["blocked", "Blocked or Local Network Only"], ["trusted", "Trusted"]], (v) => { filter = v; }),
-              sel(sort, [["name", "By name"], ["ip", "By address"], ["seen", "Last seen"], ["traffic", "Most traffic"]], (v) => { sort = v; })),
+              sel(filter, [["", "All"], ["online", "Online"], ["new", "New"], ["blocked", "Blocked or Local Network Only"], ["trusted", "Trusted"]], (v) => { filter = v; }, "Show devices"),
+              sel(sort, [["name", "By name"], ["ip", "By address"], ["seen", "Last seen"], ["traffic", "Most traffic"]], (v) => { sort = v; }, "Sort devices")),
             scroller("devs", more, table(["Device", "Address", "Policy", "Last Seen", "Total#"], d.devices.map((x) => {
               const unnamed = !x.name && (/^Device /i.test(x.label) || x.label === x.mac);
               return h("tr.click" + (x.mac === selected ? ".sel" : ""), { "data-key": x.mac, onclick: () => { selected = x.mac; history.replaceState(null, "", "/devices#" + x.mac); connPick.remote = ""; refresh(); } },
                 h("td", h("span." + (x.online ? "ok" : "mute"), "● "), x.label, x.new ? [" ", h("span.pill.new", "new")] : null,
                   h("div.mute", x.sub || (x.vendor || "")),
-                  unnamed ? h("div.hint", "Name it: check the sticker or its settings. ", h("button.small.quiet", { onclick: (e) => { e.stopPropagation(); selected = x.mac; refresh(); } }, "Give It a Name")) : null),
+                  unnamed ? h("div.hint", "Name it: check the sticker or its settings. ", h("button.small.quiet", { onclick: (e) => { e.stopPropagation(); selected = x.mac; focusDevName = true; refresh(); } }, "Give It a Name")) : null),
                 h("td", x.ip || "-"), h("td", pill(x.policy)), h("td", when(x.last_seen)), h("td.num", bytes(x.up + x.down)));
             }), q || filter ? "No device matches." : "No devices seen yet. They show up here as soon as they talk on the LAN.")),
             shownOf(d.devices.length, d.total, "devices"))),
@@ -1273,12 +1388,13 @@
     const one = (ee, lab, perm) => allowBtn(mac, ee, reason, lab, perm);
     const row = (ee) => {
       if (!(ee.action && ee.action.allow)) return one(ee);
-      if (window.__fgWhiteExpiry && !label) {
+      // Only address allows can expire; port and deny-list allows stay until changed.
+      if (window.__fgWhiteExpiry && !label && ee.action.expires) {
         return h("div.row.same",
           h("button.small", { perm: allowPerm(reason), onclick: () => change("/api/allow", allowPayload(mac, ee, reason, false)) }, "Allow · 30 Days"),
           h("button.small.quiet", { perm: allowPerm(reason), onclick: () => change("/api/allow", allowPayload(mac, ee, reason, true)) }, "Allow · Permanent"));
       }
-      return one(ee, label || (window.__fgWhiteExpiry ? "Allow · Permanent" : ee.action.allow), true);
+      return one(ee, label || (window.__fgWhiteExpiry && ee.action.expires ? "Allow · Permanent" : ee.action.allow), true);
     };
     if (e.actions && e.actions.length > 1) {
       return h("div.stack.ports-act", e.actions.map((a) => h("div.row", h("span.mute", a.proto + " " + a.port), row({ ...e, proto: a.proto, port: a.port, action: a.action }))));
@@ -1348,7 +1464,7 @@
       culprits.length ? h("div", culprits.map((x) => culpritStrip(x.mac, x.culprit, { who: x.label }))) : null,
       scroller("aud", null, table(["Device", "What", "Last", "Times#", ""], rows.map((r) => h("tr", { "data-key": r.key },
         h("td", r.device, h("div.mute", r.why.replace(/^./, (c) => c.toUpperCase()))), h("td", blockWhat(r, true)), h("td.when", when(r.last)), h("td.num", String(r.count)),
-        h("td.act", h("div.row.same", allowBtns(r.mac, r, r.reason, "Allow · Permanent"), h("button.small.quiet", { perm: "handle_alerts", onclick: () => keep(r) }, "Keep blocking"))))),
+        h("td.act", h("div.row.same", allowBtns(r.mac, r, r.reason, "Allow · Permanent"), h("button.small.quiet", { perm: "handle_alerts", title: "Marks these lines handled. Nothing is allowed, so this is blocked again when Audit is off.", onclick: () => keep(r) }, "Mark Handled"))))),
       "Nothing so far. Lines show up here while audit is on.")),
       shownOf(rows.length, d.total, "lines")));
   }
@@ -1381,7 +1497,7 @@
     const answers = {};
     const dismissed = new Set((d.dismissed || []));
     const box = h("div.body.two");
-    const startBtn = () => h("button", { onclick: () => runWizard() }, "Start Best Practices Check");
+    const startBtn = () => h("button", { onclick: () => runWizard().catch((e) => { if (e.message !== "redirect") showBox(h("h3", "Best Practices didn't start"), h("p", e.message), h("div.acts", h("button", { onclick: hideBox }, "OK"))); }) }, "Start Best Practices Check");
     const landing = () => {
       box.replaceChildren(
         h("div.col", { "data-k": "coach-land" },
@@ -1429,8 +1545,10 @@
             h("div.stack",
               s.placement_block
                 ? h("button.quiet", { disabled: true }, "Not Available For Your Placement")
-                : h("button", { onclick: () => change("/api/coach", { accept: s.id, answers }).then(() => { list = list.filter((x) => x.id !== s.id); redraw(); }) }, "Apply"),
-              h("button.quiet", { onclick: () => change("/api/coach", { dismiss: s.id, answers }).then(() => { dismissed.add(s.id); list = list.filter((x) => x.id !== s.id); redraw(); }) }, "Skip"))));
+                // After Apply (and any notice about it), bring the remaining suggestions back.
+                : h("button", { onclick: () => change("/api/coach", { accept: s.id, answers }).then((res) => { if (!res) return; list = list.filter((x) => x.id !== s.id); if (overlay.hidden && list.length) showBox(body); redraw(); }) }, "Apply"),
+              // Skip only saves a note (no firewall change), so the other suggestions stay open.
+              h("button.quiet", { onclick: (ev) => api("/api/coach", { dismiss: s.id, answers }).then(() => { dismissed.add(s.id); list = list.filter((x) => x.id !== s.id); redraw(); }, (e) => { ev.target.replaceWith(h("p.notice", "Skip didn't save: " + e.message)); }) }, "Skip"))));
           body.replaceChildren(
             h("h3", "Suggested Changes"),
             h("p.hint", list.length
@@ -1450,10 +1568,10 @@
   }
 
   function firewall() {
-    const view = { "/firewall/audit": "audit", "/firewall/geo": "geo", "/firewall/white": "white", "/firewall/black": "black", "/firewall/rules": "rules", "/firewall/presets": "presets", "/firewall/coach": "coach", "/firewall/mode": "mode", "/firewall/hardening": "hardening" }[PATH] || "main";
-    const TITLE = { audit: "Audit", main: "Firewall", mode: "Protection Mode", hardening: "Hardening", geo: "Geo-Blocking", white: "Whitelist", black: "Blacklist", rules: "Rules as loaded", presets: "Protection Levels", coach: "Best Practices" };
+    const view = { "/firewall/audit": "audit", "/firewall/geo": "geo", "/firewall/white": "white", "/firewall/black": "black", "/firewall/rules": "rules", "/firewall/presets": "presets", "/firewall/coach": "coach", "/firewall/mode": "mode", "/firewall/hardening": "hardening", "/firewall/other": "other" }[PATH] || "main";
+    const TITLE = { audit: "Audit", main: "Firewall", mode: "Protection Mode", hardening: "Hardening", other: "Other Traffic", geo: "Geo-Blocking", white: "Whitelist", black: "Blacklist", rules: "Rules as loaded", presets: "Protection Levels", coach: "Best Practices" };
     shell(TITLE[view]);
-    every(view === "audit" ? 5000 : view === "hardening" ? 2000 : 0, async () => {
+    every(view === "audit" ? 5000 : view === "hardening" ? 2000 : view === "other" ? 10000 : 0, async () => {
       if (view === "coach") {
         const d = await api("/api/coach");
         statusBox(d.status);
@@ -1463,12 +1581,34 @@
       const d = await api(view === "audit" ? "/api/audit" : "/api/firewall" + (view === "rules" ? "?rules=1" : ""));
       statusBox(d.status);
       const modeRow = (m, title, text) => h("div.qs", h("div", d.mode === m ? h("button.isOn", { disabled: true, "aria-pressed": "true" }, "On") : h("button.quiet", { perm: "admin", onclick: () => modeAsk(m, d.status && d.status.rollback_secs) }, "Turn On")), h("div", h("b", title), h("p", text)));
-      const toggle = (key, val, title, text) => h("div.qs", h("div", h("button" + (val ? ".danger" : ""), { perm: "admin", onclick: () => change("/api/firewall", { [key]: !val }) }, val ? "Turn Off" : "Turn On")), h("div", h("b", title, " ", val ? h("span.ok", "On") : h("span.mute", "Off")), h("p", text)));
+      // ask: optional confirm before turning a toggle On (Strict Outbound).
+      // The button is the switch and shows the state: green On, plain Off.
+      const toggle = (key, val, title, text, ask) => h("div.qs", h("div", h("button.switch" + (val ? ".sw-on" : ".quiet"), { perm: "admin", "aria-pressed": val ? "true" : "false", title: val ? "On. Click to turn it off." : "Off. Click to turn it on.", onclick: () => (!val && ask) ? ask(() => change("/api/firewall", { [key]: true })) : change("/api/firewall", { [key]: !val }) }, val ? "On" : "Off")), h("div", h("b", gloss(title)), h("p", text)));
+      const strictAsk = (go) => showBox(h("h3", "Turn On Strict Outbound?"),
+        h("p", "Your devices will only be able to start new connections for:"),
+        h("ul", h("li", "DNS (looking up names)"), h("li", "the " + d.strict_ports + " port" + (d.strict_ports === 1 ? "" : "s") + " they have used in the last 30 days"), h("li", "their own Allows, the Whitelist, and Trusted devices")),
+        h("p.notice", h("b", "Anything new, such as a new app or game using a different port, is blocked until you Allow it on the Troubleshooter.")),
+        d.strict_ports === 0 ? h("p.notice", "No ports have been seen yet, so only DNS would work. Leave it Off until FoilGateway has watched your network for a while.") : null,
+        h("div.acts", h("button.quiet", { onclick: hideBox }, "Cancel"), h("button.danger", { onclick: () => { hideBox(); go(); } }, "Turn On")));
       const listPanel = (which, title, text, entries) => {
         const lp = which === "white" ? "allow_list" : "block_list";
         const input = can(lp) ? h("textarea", { placeholder: "One per line: example.com, https://site.org/page, 1.2.3.4, 10.0.0.0/8" }) : null;
         return grow(panel(title, h("span.mute", entries.length + " entries"), h("p.hint", text), input, input ? h("div.row", { style: "margin:6px 0" }, h("button", { onclick: () => input.value.trim() && change("/api/list", { list: which, add: input.value }) }, "Add")) : null,
-          scroller("list-" + which, null, entries.length ? h("ul.entries", entries.map((e) => h("li", h("span", e.entry), e.site ? h("span.mute", { style: "flex:none" }, e.addresses + " address" + (e.addresses === 1 ? "" : "es") + " seen") : null, h("button.small.quiet", { perm: lp, onclick: () => change("/api/list", { list: which, remove: e.entry }) }, "Remove")))) : h("p.empty", "Empty."))));
+          scroller("list-" + which, null, entries.length ? h("ul.entries", entries.map((e) => h("li", h("span", e.entry), e.site ? h("span.mute", { style: "flex:none" }, e.addresses + " address" + (e.addresses === 1 ? "" : "es") + " seen") : null, e.shared_with && e.shared_with.length ? h("span.warn", { style: "flex:none", title: "These sites use some of the same servers, so blocking or allowing one also blocks or allows the other on those addresses." }, "Shares addresses with " + e.shared_with.join(", ")) : null, h("button.small.quiet", { perm: lp, onclick: () => change("/api/list", { list: which, remove: e.entry }) }, "Remove"), overNote(e)))) : h("p.empty", "Empty."))));
+      };
+      // Something that wins over this entry: say what and offer the fix.
+      const overNote = (e) => {
+        const by = e.overridden_by || [];
+        if (!by.length) return null;
+        return h("div.over", by.map((o) => {
+          if (o.by === "white") return h("div.note.warn", "Also on the Whitelist, which wins, so this isn't blocked. ",
+            h("button.small.quiet", { perm: "allow_list", onclick: () => confirmRun("Remove " + e.entry + " from the Whitelist?", "It is then blocked as this Blacklist entry says.", "Remove from Whitelist", false, () => change("/api/list", { list: "white", remove: e.entry })) }, "Remove from Whitelist"));
+          const dev = h("a", { href: "/devices#" + o.mac, title: "Open " + o.label + "'s settings" }, o.label);
+          const kind = o.by === "deny" ? "deny" : "allow";
+          const text = o.by === "deny" ? [dev, "'s own Block list stops this for that device. "] : [dev, "'s own Allow list lets this through for that device. "];
+          return h("div.note.warn", text,
+            h("button.small.quiet", { perm: o.by === "deny" ? "block_list" : "allow_list", onclick: () => confirmRun("Remove " + e.entry + " from " + o.label + "'s own list?", o.label + " then follows the " + (o.by === "deny" ? "Whitelist" : "Blacklist") + " for it.", "Remove for " + o.label, false, () => change("/api/device", { mac: o.mac, [kind]: (o.list || []).filter((x) => x !== e.entry) })) }, "Use the " + (o.by === "deny" ? "Whitelist" : "Blacklist")));
+        }));
       };
       const presetCards = () => h("div.preset-grid", (d.presets || []).map((p) => h("div.preset-card" + (p.current ? ".on" : ""),
         h("div.row.same", h("b", p.label), p.current ? h("span.pill.ok", "Current") : null),
@@ -1507,6 +1647,7 @@
               modeRow("normal", "Normal", MODE_HELP.normal),
               modeRow("audit", "Audit", MODE_HELP.audit),
               modeRow("lan_only", "Local Network Only", MODE_HELP.lan_only),
+              d.dns_known === false ? h("p.notice", "No DNS server is known (no router or DNS server found on the bridge), so Local Network Only would block name lookups too. Check the gateway's network settings first.") : null,
               modeRow("block_all", "Block Everything", MODE_HELP.block_all)))),
           h("div.col", { "data-k": "fw-mode-side" },
             panel("About Modes", null,
@@ -1517,22 +1658,68 @@
             panel("Hardening", h("span.pill", d.preset_chip || "Custom"),
               toggle("telemetry_all", d.telemetry_all, "Block All Telemetry", "Stops known tracking and telemetry addresses for every device, both ways. " + d.telemetry_hosts + " names known from the lists."),
               toggle("threats", d.threats, "Threat Lists", "Stops known bad networks (Spamhaus DROP and DROPv6) and botnet servers (abuse.ch Feodo), both ways. Downloaded once a day."),
-              toggle("block_dot", d.block_dot, "Block Encrypted DNS (Port 853)", "Keeps name-based blocks from being skipped by DNS over TLS. While On, devices set to require DNS over TLS (for example Android Private DNS set to a provider name) cannot look up names."),
-              (d.threats || d.block_dot || d.doh_warning) ? h("p.notice", "Some apps use encrypted DNS on port 443. FoilGateway may not learn new names from those apps. Names already on your lists still become address blocks." + (d.block_dot ? " Encrypted DNS on port 853 is blocked while Block Encrypted DNS is On." : "")) : null,
-              toggle("strict_outbound", d.strict_outbound, "Strict Outbound", "Only allows new outbound that matches your rules. Stronger; odd apps may need Allow. On in FortNox."),
-              toggle("block_vpn", d.block_vpn, "Block VPN Ports", "Stops common VPN / WireGuard ports. Off by default, including in FortNox."),
+              toggle("block_dot", d.block_dot, "Block Encrypted DNS (Port 853)", "Keeps name-based blocks from being skipped by DNS over TLS. While On, devices set to require DNS over TLS (for example Android Private DNS set to a provider name) cannot look up names. Applies to every device, Trusted too."),
+              toggle("strict_outbound", d.strict_outbound, "Strict Outbound", "Devices can start new connections only for DNS, the ports they were already using when it was turned on, their own Allows, the Whitelist, and Trusted devices. Anything new is blocked until you add an Allow on the Troubleshooter. " + (d.strict_outbound ? "Ports kept open: " + d.strict_ports + "." : "It would keep " + d.strict_ports + " port" + (d.strict_ports === 1 ? "" : "s") + " open.") + " On in FortNox.", strictAsk),
+              toggle("block_vpn", d.block_vpn, "Block VPN Ports", "Stops VPNs on their standard ports (WireGuard, OpenVPN, IPsec). Many VPN apps use other ports and still work. Off by default, including in FortNox."),
               toggle("block_ipv6", d.block_ipv6, "Block IPv6", "On: no IPv6 traffic passes the gateway onto the LAN. Off: IPv6 is allowed, with the same hardening as IPv4. Default Off."),
-              toggle("white_expiry", d.white_expiry, "Whitelist Expiry For Auto Allows", "When On, Allows created from Audit or the Troubleshooter expire after 30 days. Allow · Permanent makes an Allow that does not expire. Default Off; On in the Normal protection level."),
-              (d.threats || d.block_dot) ? h("p.notice", "Some apps use encrypted DNS on port 443. FoilGateway may not learn new names from those apps. Names already on your lists still become address blocks." + (d.block_dot ? " Encrypted DNS on port 853 is blocked while Block Encrypted DNS is On." : "")) : null,
-              toggle("sticky_identity", d.sticky_identity, "Stronger Device Identity", "Remembers hostname and DHCP fingerprint hints when a phone rotates its private MAC. Default Off."),
+              toggle("white_expiry", d.white_expiry, "Whitelist Expiry For Auto Allows", "When On, address Allows created from Audit or the Troubleshooter expire after 30 days. Port openings and deny-list removals never expire. Allow · Permanent makes an Allow that does not expire. Default Off; On in the Normal protection level."),
+              toggle("sticky_identity", d.sticky_identity, "Stronger Device Identity", "When a phone switches to a new private MAC address, it keeps its earlier name sooner: once the old address has been quiet for 30 seconds instead of 60. It matches by the same IP address or host name. The device's setting is not copied. Default Off."),
               toggle("deep_detect", d.deep_detect, "Deeper Detection", "Checks unhandled forwarded TCP traffic for port sweeps and repeated connection failures. No alerts for blocked or already handled traffic. Default Off."),
               d.deep_detect ? h("p.hint", "Observation: " + ((d.detection || {}).state || "unavailable") + (((d.detection || {}).detail) ? ". " + d.detection.detail : "")) : null,
               h("div.qs", h("div.stack", { id: "newdev" }, ["normal", "lan_only"].map((p) => d.new_devices === p ? h("button.isOn", { disabled: true, "aria-pressed": "true" }, POLICY[p]) : h("button.quiet", { disabled: !can("admin"), onclick: () => change("/api/firewall", { new_devices: p }) }, POLICY[p]))), h("div", h("b", "New Devices"), h("p", "What a device gets the first time it shows up. It's flagged as new either way."))))),
           h("div.col", { "data-k": "fw-hard-side" },
-            panel("Lists Downloaded", null, d.feeds.length ? table(["List", "Entries#", "Fetched"], d.feeds.map((f) => h("tr", h("td", f.name, f.error ? h("div.bad", f.error) : null), h("td.num", f.entries), h("td", when(f.fetched_at)))), "") : h("p.empty.padded", "Nothing downloaded. Lists download when you turn on a feature that needs them.")),
+            panel("Lists Downloaded", null, d.feeds.length ? table(["List", "Entries#", "Fetched", ""], d.feeds.map((f) => h("tr" + (f.off ? ".off" : ""),
+              h("td", f.name, f.off ? h("div.hint", "Off. Not downloaded or used for blocking.") : f.error ? h("div.bad", f.error) : null),
+              h("td.num", f.entries),
+              h("td", when(f.fetched_at)),
+              h("td.acts",
+                !f.off && f.used ? h("button.quiet", { perm: "admin", title: "Download this list again now instead of waiting for the daily update.", onclick: () => change("/api/settings", { action: "feed_update", id: f.id }) }, "Update now") : null,
+                h("button.quiet", { perm: "admin", title: f.off ? "Use this list again." : "Stop downloading and using this list. Its file is kept.", onclick: () => change("/api/settings", { action: "feed", id: f.id, on: !!f.off }) }, f.off ? "Turn on" : "Turn off")))), "") : h("p.empty.padded", "Nothing downloaded. Lists download when you turn on a feature that needs them.")),
             panel("About Hardening", null,
-              h("p.hint", "These toggles are what Normal and FortNox set. Changing one moves you to Custom."),
-              h("p.hint", "Stronger Identity and Deeper Detection default Off. Read what each does before turning it on."))));
+              h("p.hint", "These switches are what Normal and FortNox set. Changing one moves you to Custom."),
+              h("p.hint", "Stronger Identity and Deeper Detection default Off. Read what each does before turning it on.")),
+            (d.threats || d.block_dot || d.doh_warning) ? panel("Encrypted DNS", null,
+              h("p.hint", "Some apps and browsers look up names over encrypted DNS on port 443 (DNS over HTTPS), which FoilGateway can't read. It may not learn the new names those apps use. Names already on your lists are still blocked by address."),
+              h("h4", "To close the gap"),
+              h("ul.steps-list",
+                h("li", d.block_dot ? "Encrypted DNS on port 853 is already blocked." : ["Turn on Block Encrypted DNS to stop it on port 853. ", h("button.small", { perm: "admin", onclick: () => change("/api/firewall", { block_dot: true }) }, "Turn On")]),
+                h("li", "Chrome: Settings → Privacy and security → Security → Use secure DNS, Off."),
+                h("li", "Edge: Settings → Privacy, search, and services → Security → Use secure DNS, Off."),
+                h("li", "Firefox: Settings → Privacy & Security → DNS over HTTPS, Off."),
+                h("li", "Android: Settings → Network & internet → Private DNS, Off or Automatic."),
+                h("li", "iPhone and Mac: remove any DNS profile you didn't add yourself (Settings → General → VPN & Device Management)."))) : null));
+      } else if (view === "other") {
+        const types = d.l2 || [];
+        const setBlock = (ty, on) => change("/api/firewall", { l2_block: on ? (d.l2_block || []).concat(ty) : (d.l2_block || []).filter((x) => x !== ty.type) });
+        const blockAsk = (ty) => showBox(h("h3", "Block " + ty.label + "?"),
+          h("p", "Every port drops this frame type, both ways."),
+          ty.devices.length ? h("p", "Seen from: " + ty.devices.map((x) => x.label).join(", ") + ".") : null,
+          h("p.notice", "If a device stops working after this, Allow the type again."),
+          h("div.acts", h("button.quiet", { onclick: hideBox }, "Cancel"), h("button.danger", { onclick: () => { hideBox(); setBlock(ty.type, true); } }, "Block")));
+        const who = (ty) => {
+          if (!ty.devices.length) return h("span.mute", "Not seen yet");
+          const names = ty.devices.map((x) => x.label);
+          const tip = ty.devices.map((x) => x.label + ": " + x.packets + " packets, " + bytes(x.bytes) + ", last " + when(x.last)).join("\n");
+          return h("span", { title: tip }, names.slice(0, 3).join(", ") + (names.length > 3 ? " and " + (names.length - 3) + " more" : ""));
+        };
+        const act = (ty) => ty.by_mode ? h("span.pill.block", "Blocked")
+          : ty.blocked ? h("button.danger", { perm: "admin", title: "Blocked. Click to allow it again.", onclick: () => setBlock(ty.type, false) }, "Blocked")
+          : h("button.quiet", { perm: "admin", title: "Allowed. Click to block it.", onclick: () => blockAsk(ty) }, "Allowed");
+        body = h("div.body.two",
+          h("div.col", { "data-k": "fw-other" },
+            grow(panel("Other Traffic", h("span.mute", types.length + " type" + (types.length === 1 ? "" : "s")),
+              table(["Type", "Sent By", "Packets#", "Data#", "Last Seen", ""], types.map((ty) => h("tr",
+                h("td", ty.label), h("td", who(ty)), h("td.num", ty.packets), h("td.num", bytes(ty.bytes)), h("td", ty.last ? when(ty.last) : "-"), h("td", act(ty)))),
+                "No non-IP traffic seen yet. Types appear here within a few seconds of the first frame.")))),
+          h("div.col", { "data-k": "fw-other-side" },
+            panel("About Other Traffic", null,
+              types.some((x) => x.by_mode) ? h("p.notice", "Block Everything is on, so every type is blocked.") : null,
+              h("p.hint", "Frames that aren't IP, such as LLDP, Spanning Tree or 802.1X, listed by the device that sent them. The IP rules can't look inside these, so each type is allowed or blocked as a whole."),
+              h("h4", "How to use it"),
+              h("p.hint", "The button on each row is a switch. It shows the type's state: click Allowed to block it, or click Blocked to allow it again."),
+              h("p.hint", "Everything is allowed until you block it. Blocking applies to every device and both directions."),
+              h("p.hint", "IPv4, IPv6, ARP, VLAN and PPPoE aren't listed because the IP rules already check them."),
+              h("p.hint", "The first time a device sends a new type, the Log gets a note."))));
       } else if (view === "main") {
         const st = d.status || {};
         const chip = d.preset_chip || "Custom";
@@ -1552,8 +1739,7 @@
                 statusRow("Stronger Identity", onOff(d.sticky_identity)),
                 statusRow("Deeper Detection", onOff(d.deep_detect)),
                 statusRow("Remote Desktop Outside", d.rdp_external ? h("span.warn", "Allowed") : h("span.ok", "Blocked")),
-                statusRow("Remote Desktop On LAN", d.rdp_lan_blocked ? h("span.ok", "Blocked") : h("span.mute", "Allowed"))),
-              (d.threats || d.block_dot) ? h("p.notice", { style: "margin-top:10px" }, "Some apps use encrypted DNS on port 443. FoilGateway may not learn new names from those apps. Names already on your lists still become address blocks." + (d.block_dot ? " Encrypted DNS on port 853 is blocked while Block Encrypted DNS is On." : "")) : null))),
+                statusRow("Remote Desktop On LAN", d.rdp_lan_blocked ? h("span.ok", "Blocked") : h("span.mute", "Allowed")))))),
           h("div.col", { "data-k": "fw-health" },
             panel("Network Health", null,
               h("div.stat-grid",
@@ -1594,11 +1780,19 @@
   }
 
   // ---------- Ports ----------
-  const CHOICE_NAME = { allow: "Allow", block_wan: "Block from WAN", block_lan: "Block from LAN", block_both: "Block Both" };
-  const CHOICE = [["allow", "Allow"], ["block_wan", "Block from WAN"], ["block_lan", "Block from LAN"], ["block_both", "Block Both"]];
+  // The stored keys (block_wan, block_lan) stay as they are so saved settings keep working; only the names shown changed.
+  const CHOICE_NAME = { allow: "Allow", block_wan: "Block Incoming", block_lan: "Block Outgoing", block_both: "Block Both" };
+  const CHOICE = [["allow", "Allow"], ["block_wan", "Block Incoming"], ["block_lan", "Block Outgoing"], ["block_both", "Block Both"]];
+  const CHOICE_TIP = {
+    global: "Use the setting on the Global tab for this port.",
+    allow: "Open both ways: the internet (router side) can start connections to the device on this port, and the device can start connections out.",
+    block_wan: "The internet (router side) cannot start connections to the device on this port. The device can still connect out.",
+    block_lan: "The device cannot start connections out to the internet (router side) on this port. Incoming stays open: the internet can still connect in. To block both, choose Block Both.",
+    block_both: "Blocked both ways: nothing from the internet (router side) gets in, and the device cannot connect out on this port.",
+  };
   function choiceSeg(cur, pick, withGlobal) {
     const opts = withGlobal ? [["global", "Same as Global"]].concat(CHOICE) : CHOICE;
-    return h("div.seg.choice", opts.map(([k, t]) => h("button" + (cur === k ? ".on." + k : ""), { disabled: !can("admin"), onclick: () => cur !== k && pick(k) }, t)));
+    return h("div.seg.choice", opts.map(([k, t]) => h("button" + (cur === k ? ".on." + k : ""), { disabled: !can("admin"), title: CHOICE_TIP[k], "aria-label": t + ". " + CHOICE_TIP[k], onclick: () => cur !== k && pick(k) }, t)));
   }
   function ports() {
     const perDevice = PATH === "/ports/devices";
@@ -1616,25 +1810,42 @@
       const absolute = mode !== "normal" && mode !== "audit" ? h("p.notice", h("b", MODE[mode] + " is on. "), "Nothing gets through while it is, whatever is set here.") : null;
       let body;
       if (!perDevice) {
+        // Devices with their own setting for this port: each links to that
+        // device's ports, and one that differs from the setting here (a
+        // conflict) gets Use Global to go back to it.
+        const ownNote = (p) => {
+          const own = p.own_devices || [];
+          if (!own.length) return null;
+          const glob = p.set ? p.choice : "";
+          return h("div.note", h("div", own.length === 1 ? "This device has its own setting, used instead of this one:" : "These devices have their own setting, used instead of this one:"),
+            h("ul.own-list", own.map((o) => h("li",
+              h("a", { href: "/ports/devices?" + new URLSearchParams({ q: o.mac, port: p.proto + "-" + p.port }), title: "Open " + o.label + "'s ports" }, o.label),
+              " ", h("span" + (o.choice !== glob ? ".warn" : ".mute"), CHOICE_NAME[o.choice] || o.choice),
+              can("admin") ? [" ", h("button.small.quiet", { title: "Remove " + o.label + "'s own setting so the setting here applies.", onclick: () => confirmRun("Use the global setting for " + o.label + "?", o.label + " stops using its own setting for " + p.label + " and follows the setting on this page.", "Use Global", false, () => set(p, o.mac, "global")) }, "Use Global")] : null))));
+        };
         const rows = d.ports.map((p) => h("tr",
-          h("td", h("b", p.label), p.new ? [" ", h("span.pill.new", "new")] : null, h("div.mute", p.name || (p.custom ? "added by hand" : ""))),
+          h("td", h("b", p.label), p.new ? [" ", h("span.pill.new", "new")] : null, h("div.mute", p.name || (p.custom ? "added by hand" : "")), p.group ? h("div.mute", "Discovery only: messages sent to a group get through, not ones sent to one device.") : null),
           h("td", p.direction),
           h("td", p.hits ? p.hits + " tr" + (p.hits === 1 ? "y" : "ies") + " from the router side" : h("span.mute", "no tries from the router side"), p.last_seen ? h("div.mute", "last " + when(p.last_seen) + (p.from ? " from " + p.from : "")) : null),
           h("td", p.risk ? h("div.warn", p.risk) : null,
-            p.set ? null : h("div.mute", "Not set yet, so it's blocked from WAN."),
-            p.overrides ? h("div", h("a", { href: "/ports/devices" }, p.overrides + " device" + (p.overrides === 1 ? " has" : "s have") + " its own setting"), p.set ? "; the global rule applies to it." : ".") : null),
+            p.set ? null : h("div.mute", "Not set yet, so incoming is blocked."),
+            ownNote(p)),
           h("td", choiceSeg(p.set ? p.choice : "", (c) => set(p, "", c)),
             p.custom && can("admin") ? [" ", h("button.small.quiet", { onclick: () => change("/api/ports", { action: "remove", proto: p.proto, port: p.port, mac: "" }) }, "Remove")] : null)));
-        const proto = h("select", h("option", { value: "tcp" }, "TCP"), h("option", { value: "udp" }, "UDP"));
-        const port = h("input", { type: "number", min: 1, max: 65535, placeholder: "Port", style: "width:100px" });
-        const ch = h("select", CHOICE.map(([k, t]) => h("option", { value: k }, t)));
+        const proto = h("select", { "aria-label": "Protocol" }, h("option", { value: "tcp" }, "TCP"), h("option", { value: "udp" }, "UDP"));
+        const port = h("input", { type: "number", min: 1, max: 65535, placeholder: "Port", "aria-label": "Port number", style: "width:100px" });
+        const ch = h("select", { "aria-label": "Setting for this port" }, CHOICE.map(([k, t]) => h("option", { value: k }, t)));
         const add = !can("admin") ? null : adding
           ? h("div.row", { style: "margin-top:8px" }, proto, port, ch,
-            h("button", { onclick: () => port.value && change("/api/ports", { action: "add", proto: proto.value, port: port.value, mac: "", choice: ch.value }, () => { adding = false; refresh(); }) }, "Add"),
+            h("button", { onclick: () => {
+              const n = Number(port.value);
+              if (!Number.isInteger(n) || n < 1 || n > 65535) { showBox(h("h3", "Type a port number"), h("p", "Enter a port from 1 to 65535, then press Add."), h("div.acts", h("button", { onclick: hideBox }, "OK"))); return; }
+              change("/api/ports", { action: "add", proto: proto.value, port: port.value, mac: "", choice: ch.value }, () => { adding = false; refresh(); });
+            } }, "Add"),
             h("button.quiet", { onclick: () => { adding = false; refresh(); } }, "Cancel"))
           : h("div", { style: "margin-top:8px" }, h("button.small.quiet", { onclick: () => { adding = true; refresh(); } }, "Add a Port by Hand"));
         body = h("div.body.one", grow(panel("Every device", searchBox("port-q", q, (v) => { q = v; refresh(); }, "Search ports"),
-          h("p.hint", "Allow lets the router side start connections to your devices on that port. Block From LAN stops your own devices starting them. These settings win over any device's own. Remote Desktop from outside stays blocked by default; on your home network it still works unless you (or FortNox) block it."),
+          h("p.hint", "Allow lets the router side start connections to your devices on that port. Block Outgoing stops your own devices starting them. A device's own setting wins over the one here. Remote Desktop from outside stays blocked by default; on your home network it still works unless you (or FortNox) block it."),
           scroller("ports", null, table(["Port", "Direction", "Seen", "Note", "Setting"], rows, q ? "No port matches." : "Nothing here yet.")), add)));
       } else {
         // Every device; own settings first. One opens in place with every port.
@@ -1643,7 +1854,7 @@
         const portRow = (v, p) => h("div.prow" + (p.choice !== "global" ? ".own" : "") + (hot === p.proto + "-" + p.port && v.mac === openMac ? ".picked" : ""), { "data-port": p.proto + " " + p.port },
           h("div", h("b", p.label), p.new ? [" ", h("span.pill.new", "new")] : null, h("div.mute", [p.name, p.direction, p.choice === "global" ? "global: " + CHOICE_NAME[p.global] : null].filter(Boolean).join(" · "))),
           choiceSeg(p.choice, (c) => set(p, v.mac, c), true),
-          p.alert ? h("div.note.warn", "⚠ " + p.alert) : null,
+          p.note ? h("div.note", p.note) : null,
           p.risk && (p.choice === "allow" || (p.choice === "global" && p.global === "allow")) ? h("div.note.warn", p.risk) : null);
         const addRow = (v) => {
           const other = h("input", { type: "text", placeholder: "tcp 8080", style: "width:110px" });
@@ -1663,11 +1874,11 @@
             isOpen ? [v.shut ? h("div.mute", "Set to " + POLICY[v.shut] + ", so ports stay shut for it anyway.") : null,
               v.ports && v.ports.length ? v.ports.map((p) => portRow(v, p)) : h("p.empty", "No ports seen yet."), can("admin") ? addRow(v) : null] : null);
         };
-        const sel = (val, opts, setv) => h("select", { onchange: (e) => { setv(e.target.value); limit = 100; refresh(); } }, opts.map(([k, t]) => h("option", { value: k, selected: k === val }, t)));
+        const sel = (val, opts, setv, label) => h("select", { "aria-label": label, onchange: (e) => { setv(e.target.value); limit = 100; refresh(); } }, opts.map(([k, t]) => h("option", { value: k, selected: k === val }, t)));
         body = h("div.body.one", grow(panel("Per Device", h("span.mute", d.with_own + " with their own settings"),
           h("div.tools-row", searchBox("pd-q", q, (v) => { q = v; limit = 100; refresh(); }, "Search devices"),
-            sel(show, [["", "All"], ["own", "With Own Settings"], ["none", "Same as Global"]], (v) => { show = v; }),
-            sel(sort, [["own", "Own settings first"], ["name", "By name"], ["ip", "By address"], ["seen", "Last seen"]], (v) => { sort = v; })),
+            sel(show, [["", "All"], ["own", "With Own Settings"], ["none", "Same as Global"]], (v) => { show = v; }, "Show devices"),
+            sel(sort, [["own", "Own settings first"], ["name", "By name"], ["ip", "By address"], ["seen", "Last seen"]], (v) => { sort = v; }, "Sort devices")),
           h("p.hint", "Click a device to see its ports. Where a port also has a setting for every device, the global rule applies. Changes apply at once."),
           scroller("pd", more, d.devices.length ? d.devices.map(devRow) : h("p.empty", q || show ? "No device matches." : "No devices seen yet.")),
           shownOf(d.devices.length, d.total, "devices"))));
@@ -1714,8 +1925,8 @@
     return change("/api/device", { mac, deny, allow: (v.allow || []).filter((x) => x !== entry) }, () => {});
   }
   function actPanel(r) {
-    // In the alert popup a choice applies at once; the popup closes as it starts.
-    const confirmRun = (title, text, okLabel, danger, go) => go();
+    // Changes to protection (block, allow, open a port, a device's policy) ask
+    // first, using the outer confirmRun. Mark Handled and Keep It Blocked stay one-click.
     const name = rowName(r);
     const mac = r.device || "";
     const remote = (r.remote || "").trim();
@@ -1728,7 +1939,7 @@
     const closePort = (pt) => change("/api/ports", { action: "choice", proto: pt.proto, port: pt.port, mac, choice: "block_both" }, () => {});
     const portTry = r.kind === "device" && / tried (tcp|udp) /i.test(r.text || "");
     const authIp = (r.kind === "alert" && (/Failed sign-in/.test(r.text) || /wrong API key/.test(r.text))) ? rowIp(r.text) : "";
-    const suspicious = r.kind === "alert" && mac && (r.reason === "surge" || r.reason === "port_sweep" || r.reason === "tcp_failure" || /threat list/.test(r.text || "") || /TCP (destination ports|connection failures)/.test(r.text || ""));
+    const suspicious = r.kind === "alert" && mac && (r.reason === "surge" || r.reason === "port_sweep" || r.reason === "tcp_failure" || r.reason === "possible_scan" || r.reason === "fan_out" || /threat list/.test(r.text || "") || /TCP (destination ports|connection failures)/.test(r.text || ""));
     const fgProblem = r.kind === "alert" && !authIp && !suspicious && !remote && !mac;
     if (portTry && port) {
       says = name + " tried to use " + port.proto + " " + port.port + ", which isn't open for it.";
@@ -1769,7 +1980,7 @@
       }
       buttons.push(h("button.quiet", handled, "Mark Handled"));
     } else if (fgProblem || (r.kind === "alert" && !mac && !authIp && !remote)) {
-      const update = /update|previous version failed|checksum/i.test(r.text || "");
+      const update = /update|previous version failed|checksum|signature/i.test(r.text || "");
       const cert = /certificate/i.test(r.text || "");
       says = update ? "The update was not installed. The running version is unchanged." : (r.text || "Something needs a look on the gateway.");
       if (cert) buttons.push(h("a.btn", { perm: "admin", href: "/settings/certs" }, "Open Certificates"));
@@ -1836,7 +2047,7 @@
     const box = overlay.firstChild;
     if (box) {
       box.classList.add("big");
-      // A choice in the popup closes it; the change itself carries on.
+      // A choice in the popup closes it; a change that asks first shows its question in its place.
       box.addEventListener("click", (e) => { const b = e.target.closest(".actbox button, .actbox a"); if (b) close(); }, true);
     }
   }
@@ -1869,15 +2080,19 @@
       total = d.total;
       const chip = (k, label) => h("button.chip" + (kind === k ? ".on" : ""), { onclick: () => { kind = k; limit = 200; refresh(); } }, label);
       const date = (id, v, setv) => datePicker(id, v, (x) => { setv(x); limit = 200; refresh(); });
-      const dl = "/api/log.txt?" + new URLSearchParams({ kind, from, to });
+      // The download uses every filter on screen: kind, search, dates and Today.
+      const dlq = new URLSearchParams({ kind, from, to });
+      if (q) dlq.set("q", q);
+      if (today) dlq.set("today", "1");
+      const dl = "/api/log.txt?" + dlq;
+      const dlSize = d.download_bytes ? " (" + bytes(d.download_bytes) + ")" : "";
       render(
         header("Capture Log", d.status), pendingNote(d.status),
         h("div.body.one", grow(panel("Events",
-          h("div.row", h("button" + (kind === "look" ? ".isOn" : ""), { onclick: () => { kind = "look"; limit = 200; refresh(); } }, "Needs a Look"), h("button.quiet" + (kind === "" ? ".isOn" : ""), { onclick: () => { kind = ""; limit = 200; refresh(); } }, "Everything")),
           h("div.tools-row", searchBox("log-q", q, (v) => { q = v; limit = 200; refresh(); }), "From", date("log-from", from, (v) => { from = v; }), "to", date("log-to", to, (v) => { to = v; }),
-            h("select", { onchange: (e) => { sort = e.target.value; refresh(); } }, [["new", "Newest First"], ["old", "Oldest First"], ["count", "Most Often"]].map(([k, t]) => h("option", { value: k, selected: k === sort }, t))),
+            h("select", { "aria-label": "Sort events", onchange: (e) => { sort = e.target.value; refresh(); } }, [["new", "Newest First"], ["old", "Oldest First"], ["count", "Most Often"]].map(([k, t]) => h("option", { value: k, selected: k === sort }, t))),
             h("label.check", h("input", { type: "checkbox", checked: today, onchange: (e) => { today = e.target.checked; refresh(); } }), "Today Only"),
-            h("a.btn.quiet", { id: "log-dl", href: dl }, from || to || kind ? "Download These" : ("Download All" + (d.download_bytes ? " (" + bytes(d.download_bytes) + ")" : "")))),
+            h("a.btn.quiet", { id: "log-dl", href: dl }, (from || to || kind || q || today ? "Download These" : "Download All") + dlSize)),
           h("div.legend.key",
             h("span", h("b", "block"), " · stopped"),
             h("span", h("b", "audit"), " · would be stopped"),
@@ -1928,7 +2143,9 @@
         g.loaded ? h("p.ok", "Loaded: " + g.month + (g.fetched_at ? " (fetched " + when(g.fetched_at) + ")" : "")) : null,
         g.on && g.error ? geoFailed(g) : null,
         g.on && g.error && !g.loaded ? geoRetry() : null, " ",
-        h("button" + (g.on ? ".danger" : ""), { onclick: () => change("/api/settings", { action: "geo", on: !g.on }) }, g.on ? "Turn off" : "Turn on and download")];
+        h("div.row.same",
+          g.on && g.loaded ? h("button.quiet", { perm: "admin", title: "Download the latest database now instead of waiting for the monthly update.", onclick: () => change("/api/settings", { action: "geo_update" }) }, "Update now") : null,
+          h("button" + (g.on ? ".danger" : ""), { onclick: () => change("/api/settings", { action: "geo", on: !g.on }) }, g.on ? "Turn off" : "Turn on and download"))];
     }
     return panel("Location database", null, body, h("div.attr", "Source ", g.source));
   }
@@ -1946,8 +2163,10 @@
   function mdToHtml(md) {
     const lines = String(md || "").replace(/\r\n/g, "\n").split("\n");
     const out = [];
-    let i = 0, inCode = false, code = [], inUl = false, inOl = false, table = [];
-    const closeLists = () => { if (inUl) { out.push("</ul>"); inUl = false; } if (inOl) { out.push("</ol>"); inOl = false; } };
+    let i = 0, inCode = false, code = [], inUl = false, inOl = false, inSub = false, table = [];
+    // One level of indented items nests inside the item above it.
+    const closeSub = () => { if (inSub) { out.push("</ul></li>"); inSub = false; } };
+    const closeLists = () => { closeSub(); if (inUl) { out.push("</ul>"); inUl = false; } if (inOl) { out.push("</ol>"); inOl = false; } };
     const flushTable = () => {
       if (!table.length) return;
       out.push('<table class="help-table">');
@@ -1978,6 +2197,12 @@
       if (line.startsWith("# ")) { closeLists(); out.push("<h1>" + mdInline(line.slice(2).trim()) + "</h1>"); i++; continue; }
       if (line.startsWith("## ")) { closeLists(); out.push("<h2>" + mdInline(line.slice(3).trim()) + "</h2>"); i++; continue; }
       if (line.startsWith("### ")) { closeLists(); out.push("<h3>" + mdInline(line.slice(4).trim()) + "</h3>"); i++; continue; }
+      const sub = line.match(/^\s{2,}[-*]\s+(.*)$/);
+      if (sub && (inUl || inOl)) {
+        if (!inSub) { const last = out.pop(); out.push(last.replace(/<\/li>$/, "")); out.push("<ul>"); inSub = true; }
+        out.push("<li>" + mdInline(sub[1]) + "</li>"); i++; continue;
+      }
+      closeSub();
       const om = line.match(/^(\d+)\.\s+(.*)$/);
       if (om) { if (inUl) { out.push("</ul>"); inUl = false; } if (!inOl) { out.push("<ol>"); inOl = true; } out.push("<li>" + mdInline(om[2]) + "</li>"); i++; continue; }
       if (/^[-*]\s+/.test(line)) { if (inOl) { out.push("</ol>"); inOl = false; } if (!inUl) { out.push("<ul>"); inUl = true; } out.push("<li>" + mdInline(line.replace(/^[-*]\s+/, "")) + "</li>"); i++; continue; }
@@ -2060,14 +2285,14 @@
                 u.previous ? h("div.kv-row", h("span.mute", "Previous Version"), h("span", u.previous)) : null),
               err ? h("p.notice", err) : null,
               prog.phase && prog.phase !== "Idle" ? h("p.hint", h("b", prog.phase + (prog.detail ? " — " : "")), prog.detail || "") : null,
-              u.pending ? h("p.notice", "This update is waiting to be kept. Stay on this page so FoilGateway knows it came back; otherwise it rolls back within the undo timer.") : null,
+              u.pending ? h("p.notice", "This update is waiting to be kept. Stay on this page so FoilGateway knows it came back; if nobody signs in within 10 minutes of the update, the previous version comes back.") : null,
               h("div.row.same", { style: "margin-top:12px;gap:8px;flex-wrap:wrap" }, checkBtn, installBtn, rollBtn))),
           h("div.col", { "data-k": "upd-notes" },
             grow(panel("Release Notes", u.latest ? h("span.mute", u.latest) : null,
               notes ? h("pre.help-pre", { style: "white-space:pre-wrap;max-height:none" }, notes)
                 : h("p.empty", "Check Now to load the latest release notes."))),
             panel("About Updates", null,
-              h("p.hint", "FoilGateway checks GitHub Releases shortly after it starts, every hour after that, and when you tap Check Now. If a check fails it tries again sooner. Installs only when you ask. After Install Update, the previous version is kept for Roll Back To Previous Version. If this page does not come back after a restart, the previous version is restored automatically.")))));
+              h("p.hint", "FoilGateway checks GitHub Releases shortly after it starts, every hour after that, and when you tap Check Now. If a check fails it tries again sooner. Installs only when you ask. After Install Update, the previous version is kept for Roll Back To Previous Version. If nobody signs in within 10 minutes after the restart (for example because the new version can't start), the previous version is put back automatically.")))));
     });
   }
   function updateInstallAsk(u) {
@@ -2090,7 +2315,10 @@
             showBox(h("h3", "Update Failed"), h("p", err.textContent), h("div.acts", h("button", { onclick: hideBox }, "Close")));
             return;
           }
-          if (p.phase === "Restarting" || Date.now() - t0 > 5000) {
+          // Keep showing download progress and errors however long it takes; hand
+          // off only when it restarts (or the gateway stops answering, above).
+          // After 30 minutes without either, wait for the restart anyway.
+          if (p.phase === "Restarting" || Date.now() - t0 > 30 * 60 * 1000) {
             restartWait("Updating to " + u.latest);
             return;
           }
@@ -2106,7 +2334,7 @@
         h("li", "Every device behind the gateway loses the internet for a few seconds."),
         h("li", "Everyone signed in to this page has to sign in again."),
         h("li", "The current version is kept so you can roll back."),
-        h("li", "If this page does not come back, FoilGateway restores the previous version within the undo timer.")),
+        h("li", h("b", "Sign in again within 10 minutes after the restart. "), "If nobody does (for example because the new version can't start), FoilGateway puts the previous version back.")),
       err,
       h("div.acts", h("button.quiet", { onclick: hideBox }, "Cancel"), go));
   }
@@ -2245,14 +2473,13 @@
     input.focus(); input.select();
   }
   function keyBox(key) {
-    copyNowBox("Copy the Key Now", "This is the only time the whole key is shown. Paste it where the API will be used, such as Jarvis.", key);
+    copyNowBox("Copy the Key Now", "This is the only time the whole key is shown. Paste it where the API will be used, such as Home Assistant or your own script.", key);
   }
   function usersPage() {
     const err = h("p.err");
     every(5000, async () => {
       const [st, d] = await Promise.all([api("/api/status"), api("/api/users")]);
       statusBox(st);
-      const pw = h("input", { id: "my-pw", type: "password", placeholder: "New password", autocomplete: "new-password", style: "flex:1 1 auto" });
       const users = d.users.map((u) => h("tr", { "data-key": u.name },
         h("td", u.name, u.name === d.me ? [" ", h("span.mute", "(you)")] : null),
         h("td", h("span.pill." + (u.role === "admin" ? "trusted" : "normal"), u.role === "admin" ? "Admin" : "Custom")),
@@ -2273,13 +2500,13 @@
               table(["Name", "Type", "Web", "API", "#"], users, "No users."),
               h("p.hint", "Admins can do everything. Custom users can only do what you tick for them. Each user can sign in on this page, use the API with a key, or both.")),
             grow(panel("Your Password", null,
-              h("label", { for: "my-pw" }, "New password (10 or more characters)"),
-              h("div.row", pw, h("button", { onclick: async () => { if (await userPost({ action: "password", password: pw.value })) { pw.value = ""; showBox(h("h3", "Password Changed"), h("p", "Use the new password next time you sign in."), h("div.acts", h("button", { onclick: hideBox }, "OK"))); } } }, "Change"))))),
+              h("p.hint", "Changing it asks for your current password and the new one twice, and signs you out everywhere else."),
+              h("div.row", h("button", { onclick: () => passwordBox() }, "Change Your Password"))))),
           h("div.col", { "data-k": "users-r" },
             panel("Signed In", null, table(["User", "From", "Since", "#"], sessions, "Nobody is signed in.")),
             grow(panel("API Keys", null,
               table(["User", "Key", "Last used", "From", "#"], keys, "No API keys yet. Edit a user and turn on Use the API with a key."),
-              h("p.hint", "A key works until it's revoked or its user is removed. The whole key is shown once, when it's made. Send it in the Authorization header as ", h("b", "Bearer fgk_…")),
+              h("p.hint", "Every key has the same access: it can read everything and change protection settings, but never users, keys, passwords, certificates, backups, updates, restart or setup. A key works until it's revoked or its user is removed. Send it in the Authorization header as ", h("b", "Bearer fgk_…")),
               h("div.row", { style: "margin-top:8px" }, h("a.btn.quiet", { href: "/settings/api" }, "Open the API Reference")))))));
       async function userPost(body) {
         err.textContent = "";
@@ -2324,15 +2551,18 @@
     lockViews();
     const keyLine = isNew ? h("div.row", h("span.mute", "A key is made when you save."))
       : h("div.row", h("span.mute", u.has_key ? u.key_hint + ", made " + dayOf(u.key_made) : "No key yet"));
-    const keyBtns = isNew ? null : h("div.row", { style: "margin-top:6px" },
-      h("button.small.quiet", { type: "button", onclick: async () => {
-        err.textContent = "";
-        try { const r = await api("/api/users", { action: "new_key", name: u.name }); keyBox(r.key); } catch (e) { err.textContent = e.message; }
-      } }, "New Key"),
-      u.has_key ? h("button.small.danger", { type: "button", onclick: async () => {
-        err.textContent = "";
-        try { await api("/api/users", { action: "revoke_key", name: u.name }); hideBox(); refresh(); } catch (e) { err.textContent = e.message; }
-      } }, "Revoke") : null);
+    // New Key and Revoke ask first, inside this dialog, so typed changes stay.
+    const keyAsk = (text, label, go) => {
+      const back = () => keyBtns.replaceChildren(...keyBtnKids());
+      keyBtns.replaceChildren(h("span.notice", text), h("button.small.quiet", { type: "button", onclick: back }, "Cancel"),
+        h("button.small.danger", { type: "button", onclick: async () => { err.textContent = ""; try { await go(); } catch (e) { err.textContent = e.message; back(); } } }, label));
+    };
+    const keyBtnKids = () => [
+      h("button.small.quiet", { type: "button", onclick: () => keyAsk(u.has_key ? "Replace " + u.name + "'s key? Anything using the old key stops working now." : "Make a key for " + u.name + "?", u.has_key ? "Replace Key" : "Make Key",
+        async () => { const r = await api("/api/users", { action: "new_key", name: u.name }); keyBox(r.key); }) }, "New Key"),
+      u.has_key ? h("button.small.danger", { type: "button", onclick: () => keyAsk("Revoke the key for " + u.name + "? Anything using this key stops working at once.", "Revoke",
+        async () => { await api("/api/users", { action: "revoke_key", name: u.name }); hideBox(); refresh(); }) }, "Revoke") : null].filter(Boolean);
+    const keyBtns = isNew ? null : h("div.row", { style: "margin-top:6px" }, keyBtnKids());
     const save = h("button", { onclick: async () => {
       err.textContent = "";
       const perms = [...permBox.querySelectorAll("input:checked")].map((i) => i.value);
@@ -2369,44 +2599,114 @@
     settings: ["Settings changed", "Who changed what, and whether it was kept."],
     update: ["Update available", ""],
     started: ["Gateway started", "After a restart or power loss."],
+    signins: ["Sign-ins", "Each successful sign-in on the settings page, with who and from where. Off unless ticked."],
   };
+  // True for http:// to a host that isn't on a home network: a public IP
+  // or a name that isn't .local, .lan, .home.arpa, .internal or one word.
+  function plainOverInternet(u) {
+    const m = /^http:\/\/(\[[^\]]*\]|[^/:?#]*)/i.exec((u || "").trim());
+    if (!m || !m[1]) return false;
+    const host = m[1].replace(/^\[|\]$/g, "").toLowerCase().replace(/\.$/, "");
+    const v4 = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(host);
+    if (v4) {
+      const [a, b] = [+v4[1], +v4[2]];
+      return !(a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127));
+    }
+    if (host.includes(":")) return !(/^(fc|fd|fe8|fe9|fea|feb)/.test(host) || host === "::1");
+    if (!host.includes(".")) return false;
+    return !/\.(local|lan|home\.arpa|internal|localhost)$/.test(host);
+  }
   const shortWhen = (t) => {
     if (!t) return "never";
     const today = local(Math.floor(Date.now() / 1000)).toISOString().slice(0, 10);
     return local(t).toISOString().slice(0, 10) === today ? fmtTime(local(t)) : when(t);
   };
   const hostOf = (u) => { try { return new URL(u).host; } catch (e) { return u; } };
+  // The result word never breaks; an error reason goes on its own line.
   function sendResult(r) {
-    if (r.result === "delivered") return r.tries > 1 ? h("td.warn", "Retried, delivered " + shortWhen(r.done_at)) : h("td.ok", "Delivered");
-    if (r.result === "retrying") return h("td.warn", "Retrying", r.error ? ": " + r.error : "");
-    if (r.result === "failed") return h("td.bad", "Not delivered", r.error ? ": " + r.error : "");
-    return h("td.bad", "Dropped", r.error ? ": " + r.error : "");
+    const cell = (cls, word) => h("span.s-res." + cls, word);
+    if (r.result === "delivered") return r.tries > 1 ? cell("warn", "Retried, delivered " + shortWhen(r.done_at)) : cell("ok", "Delivered");
+    if (r.result === "retrying") return cell("warn", "Retrying", r.error);
+    if (r.result === "failed") return cell("bad", "Not delivered", r.error);
+    return cell("bad", "Dropped", r.error);
+  }
+  // Splits a sent message into its two lines: what happened (the event
+  // and the device) and the details, worded short enough to fit. The full
+  // original text stays in the hover.
+  function sendLines(what, events) {
+    const full = shortIp6(what);
+    const ev = (events || []).find((e) => full.startsWith(e.title + ": ")) || null;
+    if (!ev) return [full, "", full];
+    let rest = full.slice(ev.title.length + 2), sum = ev.title, more = "";
+    const grouped = rest.match(/^(\d+) more like this in 5 minutes\. Latest: ([\s\S]*)$/);
+    if (grouped) { more = (Number(grouped[1]) + 1) + " in 5 min"; rest = grouped[2]; }
+    let who = "", det = rest;
+    const blocked = ev.id === "blocked" && rest.match(/^(.+?) to (.+): ([^:]+)$/);
+    const look = !blocked && rest.match(/^([^:]+): ([\s\S]+)$/);
+    if (blocked) { who = blocked[1]; det = "To " + blocked[2] + ": " + blocked[3]; }
+    else if (look && (ev.id === "look" || ev.id === "new_device")) { who = look[1]; det = look[2]; }
+    det = det
+      .replace(/^TCP attempts (to|from) (\d+) different addresses on port (\d+) were refused or unanswered within 60 seconds \(.*\)\.?$/, (m, dir, n, port) => dir === "to" ? "Tried port " + port + " on " + n + " addresses in 60 seconds; none answered" : n + " addresses tried port " + port + " in 60 seconds; none answered")
+      .replace(/^too many new connections (to|from) (.+) to check one by one \((\d+) at once, possibly a scan\)\.?$/, (m, dir, remote, n) => n + " new connections " + dir + " " + remote + " at once, possibly a scan")
+      .replace(/^(\d+) distinct TCP destination ports (to|from) (.+) in 60 seconds\.?$/, (m, n, dir, remote) => n + " different TCP ports " + dir + " " + remote + " in 60 seconds")
+      .replace(/^(\d+) TCP attempts (to|from) (.+) were refused or had no SYN-ACK within 10 seconds\.?$/, (m, n, dir, remote) => n + " TCP attempts " + dir + " " + remote + " got no answer in 10 seconds");
+    // Names like Presence-Sensor-FP2 never split at a hyphen.
+    const nb = (t) => t.replace(/-/g, "\u2011");
+    return [nb(sum + (who ? ": " + who : "")), nb(det), full, more];
+  }
+  // Long IPv6 addresses written out in full (ff02:0000:...:00fb) shown the
+  // short standard way (ff02::fb), so a message fits on fewer lines.
+  function shortIp6(text) {
+    return String(text || "").replace(/\b[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){7}\b/gi, (a) => {
+      const g = a.split(":").map((x) => x.replace(/^0+(?=.)/, "").toLowerCase());
+      let best = -1, len = 0;
+      for (let i = 0; i < 8; i++) { let j = i; while (j < 8 && g[j] === "0") j++; if (j - i > len && j - i > 1) { best = i; len = j - i; } }
+      if (best < 0) return g.join(":");
+      return g.slice(0, best).join(":") + "::" + g.slice(best + len).join(":");
+    });
   }
   function notifyPage() {
     const err = h("p.err");
-    let sel = null, draft = null;
+    let sel = null, draft = null, showEditor = false;
     every(5000, async () => {
       const [st, d] = await Promise.all([api("/api/status"), api("/api/notify")]);
       statusBox(st);
       if (sel !== "new" && !d.dests.some((x) => x.id === sel)) { sel = d.dests.length ? d.dests[0].id : "new"; draft = null; }
       const saved = d.dests.find((x) => x.id === sel) || { id: "", name: "", url: "", events: ["new_device", "look", "settings", "update", "started"], secret_made: 0 };
-      if (!draft) draft = { name: saved.name, url: saved.url, pin: saved.pin || "", events: saved.events.slice() };
-      const pick = (id) => { sel = id; draft = null; err.textContent = ""; refresh(); };
+      if (!draft) draft = { name: saved.name, url: saved.url, pin: saved.pin || "", events: saved.events.slice(), local_ok: !!saved.local_ok };
+      const pick = (id) => { sel = id; draft = null; err.textContent = ""; showEditor = true; refresh(); };
       const post = async (body) => {
         err.textContent = "";
         try { const r = await api("/api/notify", body); return r; } catch (e) { err.textContent = e.message; refresh(); return null; }
       };
-      const secretBox = (sec) => copyNowBox("Copy the Signing Secret Now", "This is the only time the secret is shown. Paste it into the receiver, such as Jarvis, so it can check each message.", sec);
+      const secretBox = (sec) => copyNowBox("Copy the Signing Secret Now", "This is the only time the secret is shown. Paste it into the receiver, such as Home Assistant or your own script, so it can check each message.", sec);
       const dests = d.dests.map((x) => h("tr" + (x.id === sel ? ".on" : ""), { "data-key": x.id },
-        h("td", x.name), h("td.nowrap", hostOf(x.url)),
+        h("td.nowrap", x.name), h("td.nowrap", hostOf(x.url)),
         h("td.nowrap" + (x.last_result === "delivered" ? ".ok" : x.last_result === "retrying" ? ".warn" : x.last_result ? ".bad" : ""),
           x.last_sent ? shortWhen(x.last_sent) + ", " + (x.last_result === "failed" ? "not delivered" : x.last_result) : "never"),
         h("td.num", h("button.small.quiet", { onclick: () => pick(x.id) }, "Edit"), " ",
           h("button.small.quiet", { onclick: async () => { if (await post({ action: "test", id: x.id })) refresh(); } }, "Send Test"))));
-      const recent = d.recent.map((r) => h("tr", { "data-key": "r" + r.seq },
-        h("td.nowrap", shortWhen(r.at)), h("td.nowrap", r.to), h("td", r.what), sendResult(r)));
+      // Two lines per send: line 1 is the time, what happened and the
+      // result; line 2 is where it went and the details.
+      const recent = d.recent.map((r) => {
+        const [sum, det, full, count] = sendLines(r.what, d.events);
+        const failed = r.error && r.result !== "delivered";
+        // The right of line 2 holds why a send failed, or else how many
+        // alerts this one message stands for.
+        const note = failed ? r.error : count;
+        return h("div.send", { "data-key": "r" + r.seq },
+          h("span.s-when", shortWhen(r.at)), h("span.s-sum", { title: full }, sum), sendResult(r),
+          h("span.s-to", r.to), h("span.s-det" + (note ? ".short" : ""), { title: full }, det + (failed && count ? " (" + count + ")" : "")),
+          note ? h("span.s-err", note) : null);
+      });
       const name = h("input", { id: "nd-name", value: draft.name, style: "width:100%", oninput: (e) => { draft.name = e.target.value; } });
-      const url = h("input", { id: "nd-url", value: draft.url, placeholder: "http://192.168.1.40:8797/foilgateway", style: "width:100%", oninput: (e) => { draft.url = e.target.value; } });
+      // A-30/D-37: plain http:// to an address outside the home network is
+      // readable on the way; say so under the field while typing.
+      const urlNote = h("div.hint.warn");
+      const noteUrl = () => { urlNote.textContent = plainOverInternet(draft.url) ? "This address uses plain http:// and isn't on your home network. Anyone along the way can read these messages (device names and addresses). Use https:// if the receiver supports it." : ""; };
+      const url = h("input", { id: "nd-url", value: draft.url, placeholder: "http://192.168.1.40:8797/foilgateway", style: "width:100%", oninput: (e) => { draft.url = e.target.value; noteUrl(); } });
+      noteUrl();
+      const localOk = h("label.check", h("input", { type: "checkbox", checked: draft.local_ok, onchange: (e) => { draft.local_ok = e.target.checked; } }), " Send to an address on this gateway or link-local (127.x, localhost, 169.254.x, fe80::)");
       const pin = h("input", { id: "nd-pin", value: draft.pin, placeholder: "Optional", spellcheck: "false", style: "width:100%", oninput: (e) => { draft.pin = e.target.value; } });
       const evs = d.events.map((ev) => {
         const [label, hint] = EVENT_TEXT[ev.id] || [ev.title, ""];
@@ -2418,7 +2718,7 @@
       });
       const isNew = sel === "new";
       const save = async () => {
-        const r = await post({ action: "save", id: saved.id, name: draft.name, url: draft.url, pin: draft.pin, events: draft.events });
+        const r = await post({ action: "save", id: saved.id, name: draft.name, url: draft.url, pin: draft.pin, events: draft.events, local_ok: draft.local_ok });
         if (!r) return;
         if (isNew) { sel = (r.dests.find((x) => x.name.toLowerCase() === draft.name.trim().toLowerCase()) || {}).id || null; draft = null; secretBox(r.secret); }
         else { draft = null; refresh(); }
@@ -2429,14 +2729,14 @@
           h("div.col", { "data-k": "notify-l" },
             panel("Where Notifications Go", h("button", { onclick: () => pick("new") }, "Add Destination"),
               table(["Name", "Address", "Last sent", "#"], dests, "No destinations yet."),
-              h("p.hint", "When something happens, the gateway sends it to each address straight away as a short JSON message. New devices, needs-a-look and blocked messages go once per device every 5 minutes; the rest of those 5 minutes arrive as one message with a count. Sign-ins aren't sent. If an address can't be reached, the gateway tries again for 10 minutes. Email comes in a later version.")),
-            grow(panel("Recent Sends", null, table(["When", "To", "What", "Result"], recent, "Nothing sent yet.")))),
+              h("p.hint", "When something happens, the gateway sends it to each address straight away as a short JSON message. New devices, needs-a-look and blocked messages go once per device every 5 minutes; the rest of those 5 minutes arrive as one message with a count. Sign-ins are sent only when you tick Sign-ins. If an address can't be reached, the gateway tries again for 10 minutes. Email comes in a later version.")),
+            grow(panel("Recent Sends", null, recent.length ? h("div.sends", recent) : h("p.empty", "Nothing sent yet.")))),
           h("div.col", { "data-k": "notify-r" },
             grow(panel(isNew ? "New Destination" : "Destination: " + saved.name, null,
               h("label", { for: "nd-name" }, "Name"), name,
-              h("label", { for: "nd-url" }, "Address"), url,
+              h("label", { for: "nd-url" }, "Address"), url, urlNote, localOk,
               h("label", { for: "nd-pin" }, "Certificate fingerprint"), pin,
-              h("p.hint", "Only for an https:// address whose receiver uses its own certificate, such as Jarvis. Paste the SHA-256 fingerprint the receiver shows, with or without colons. The gateway then sends only to that certificate. Leave empty to use the usual public certificates."),
+              h("p.hint", "Only for an https:// address whose receiver uses its own self-made certificate, such as a home server. Paste the SHA-256 fingerprint the receiver shows, with or without colons. The gateway then sends only to that certificate. Leave empty to use the usual public certificates."),
               h("label", "Signing secret"),
               h("div.row", isNew ? h("span.mute", "Made when you save") : [h("span.mute", "Set " + dayOf(saved.secret_made)),
                 h("button.small.quiet", { onclick: () => ask("Make a New Secret?", "The old secret stops working at once. Messages are rejected until the receiver has the new one.", "Make New Secret", async () => { const r = await post({ action: "new_secret", id: saved.id }); if (r) secretBox(r.secret); }) }, "New Secret")]),
@@ -2446,6 +2746,8 @@
                 isNew ? null : h("button.danger", { onclick: () => ask("Remove " + saved.name + "?", "Nothing more is sent to this address.", "Remove", async () => { if (await post({ action: "remove", id: saved.id })) { sel = null; draft = null; refresh(); } }) }, "Remove"),
                 h("button.quiet", { onclick: () => { if (isNew) sel = null; draft = null; err.textContent = ""; refresh(); } }, "Cancel"),
                 h("button", { onclick: save }, "Save")))))));
+      // On narrower screens the editor sits under the lists: bring it into view after Edit or Add.
+      if (showEditor) { showEditor = false; const ed = document.querySelector('[data-k="notify-r"]'); if (ed && ed.getBoundingClientRect().top > window.innerHeight - 80) ed.scrollIntoView({ behavior: "smooth", block: "start" }); }
     });
   }
   // ---------- API Reference ----------
@@ -2505,11 +2807,18 @@
       addr = addr || Object.assign({ mode: c.ip_mode || "dhcp" }, c.fixed || { ip: "", mask: "255.255.255.0", gateway: "", dns: "" });
       const errBox = h("div.err", { "data-ref": "" });
       const run = (body) => change("/api/settings", body).catch((e) => { errBox.textContent = e.message; });
+      // Fewer days deletes old lines for good, so the gateway asks first (C-4).
+      const saveDays = (confirm) => change("/api/settings", { action: "log_days", days: Number(keep.value), confirm }, (res) => {
+        if (!res.confirm_delete) return refresh();
+        showBox(h("h3", "Delete old log lines?"),
+          h("p", "This permanently deletes " + res.confirm_delete + (res.confirm_delete === 1 ? " line" : " lines") + " older than " + res.days + (res.days === 1 ? " day" : " days") + ". It can't be undone."),
+          h("div.acts", h("button.quiet", { onclick: hideBox }, "Cancel"), h("button.danger", { onclick: () => { hideBox(); saveDays(true); } }, "Delete")));
+      }).catch((e) => { errBox.textContent = e.message; });
       const hosts = h("input", { value: (c.safety_hosts || []).join(", "), style: "min-width:0;flex:1 1 220px" });
       const safeOn = h("input", { type: "checkbox", checked: c.safety });
       const sure = h("input", { type: "checkbox" });
       const port = h("input", { type: "number", min: 1, max: 65535, value: c.admin_port, style: "width:110px" });
-      const tz = h("select", d.timezones.map((z) => h("option", { value: z, selected: z === d.timezone }, z)));
+      const tz = h("select", { "aria-label": "Time zone" }, d.timezones.map((z) => h("option", { value: z, selected: z === d.timezone }, z)));
       const file = h("input", { type: "file", accept: ".json,application/json" });
       const savePorts = () => {
         const moved = picked.wan !== c.wan;
@@ -2552,7 +2861,7 @@
       // Panels by topic: [left column, right column] for each sub-menu.
       const P = {
         speed: () => speedTestPanel(),
-        ports: () => panel("Ports", wanLock, h("p.hint", gloss("WAN"), " is the cable to your router; ", gloss("LAN"), " goes to your switch or devices. You can have more than one LAN port. The WAN port is locked until you unlock it. ", gloss("SSH"), " answers from both sides" + (c.admin_from === "lan" ? "; this page only from the LAN." : ", and so does this page.")),
+        ports: () => panel("Ports", wanLock, h("p.hint", gloss("WAN"), " is the cable to your router; ", gloss("LAN"), " goes to your switch or devices. You can have more than one LAN port. The WAN port is locked until you unlock it. ", gloss("SSH"), (c.admin_from === "lan" && c.placement === "internet_switch") ? " and this page answer only from the LAN." : " answers from both sides" + (c.admin_from === "lan" ? "; this page only from the LAN." : ", and so does this page.")),
               portPicker(d.ports, picked.lan, picked.wan, (n, r) => { pickRole(picked, n, r); refresh(); }, null, !unlocked),
               h("div.row", { style: "margin-top:10px" }, h("button", { onclick: savePorts }, "Save Ports"))),
         address: () => panel("Gateway address", null, h("p.hint", "The gateway's own address on your network. Now: " + ((d.bridge_ips || []).join(", ") || "none") + ". A fixed address goes in with the same countdown as other changes and comes back if this page can't reach it."),
@@ -2561,12 +2870,22 @@
               h("div.fixed", fld("ip", "Address", "10.10.10.5"), fld("mask", "Mask", "255.255.255.0"), fld("gateway", "Gateway", "10.10.10.1"), fld("dns", "DNS servers", "10.10.10.1, 9.9.9.9")),
               h("div.row", { style: "margin-top:10px" }, h("button", { onclick: saveAddr }, "Save address"))),
         safety: () => panel("Management safety", null, h("p.hint", "Add at least the computer you’re using now. It can always open this page and SSH, whatever else you change later  -  but it does not get a free pass to the internet. Ports: " + (c.safety_ports || []).join(", ") + "."),
-              h("label.check", safeOn, "Safety on"), h("label", "Always-allowed computers (IPv4, comma separated)"), h("div.row", hosts),
+              h("label.check", safeOn, "Safety on"), h("label", "Always-allowed computers (IPv4 or IPv6 addresses, comma separated)"), h("div.row", hosts),
               h("label.check", sure, "I understand turning safety off can lock everyone out"),
               h("div.row", { style: "margin-top:8px" }, h("button", { onclick: () => run({ action: "safety", safety: safeOn.checked, safety_hosts: hosts.value, confirm_off: sure.checked }) }, "Save safety"))),
-        who: () => panel("Who Can Open This Page", null, h("p.hint", "Anyone on the home network or the router side is the default. Only devices behind the gateway is safer: a stranger on your home network (router side) can't even see the sign-in page. SSH still answers both sides, and the safety computers always get in."),
-              h("label.check", h("input", { type: "radio", name: "af", checked: c.admin_from !== "lan", onchange: () => run({ action: "admin_from", admin_from: "both" }) }), "Anyone on the Home Network or the Router Side"),
-              h("label.check", h("input", { type: "radio", name: "af", checked: c.admin_from === "lan", onchange: () => run({ action: "admin_from", admin_from: "lan" }) }), "Only Devices Behind the Gateway (Safer)")),
+        who: () => panel("Who Can Open This Page", null, c.placement === "internet_switch"
+              ? h("p.hint", "Your WAN port faces the internet. With Only Devices Behind the Gateway, this page and SSH answer only your own devices. The safety computers always get in.")
+              : h("p.hint", "Anyone on the home network or the router side is the default. Only devices behind the gateway is safer: a stranger on your home network (router side) can't reach the sign-in page or SSH. The safety computers always get in."),
+              c.placement === "internet_switch" && c.admin_from !== "lan" ? h("p.notice", "Anyone on the internet can reach this sign-in page and SSH. Pick Only Devices Behind the Gateway unless you really need them from outside.") : null,
+              // Picking a choice does nothing until Save; going LAN-only asks first.
+              h("label.check", h("input", { type: "radio", name: "af", value: "both", checked: c.admin_from !== "lan" }), "Anyone on the Home Network or the Router Side"),
+              h("label.check", h("input", { type: "radio", name: "af", value: "lan", checked: c.admin_from === "lan" }), "Only Devices Behind the Gateway (Safer)"),
+              h("div.row", { style: "margin-top:8px" }, h("button", { onclick: () => {
+                const pick = (document.querySelector('input[name="af"]:checked') || {}).value || "both";
+                if (pick === (c.admin_from === "lan" ? "lan" : "both")) return;
+                if (pick === "lan") ask("Only devices behind the gateway?", "Devices on the home network or router side can no longer open this page. If this browser is on that side it loses the page too, and the change undoes itself when the countdown ends. " + undoHint(c.rollback_secs), "Change", () => run({ action: "admin_from", admin_from: "lan" }), true);
+                else run({ action: "admin_from", admin_from: "both" });
+              } }, "Save"))),
         adminport: () => panel("Settings port", null, h("p.hint", "The HTTPS port for this page. It’s kept open for the safety computers. After a change, open the new address within the countdown  -  " + undoHint(c.rollback_secs)), h("div.row", port, h("button", { onclick: () => run({ action: "admin_port", admin_port: Number(port.value) }) }, "Change Port"))),
         geo: () => h("div", { id: "geo" }, geoPanel(d.geo)),
         tz: () => panel("Time and Formats", null,
@@ -2581,7 +2900,7 @@
               h("p.hint", dualUp(d.status))),
         log: () => panel("Capture Log", h("a.btn.quiet", { href: "/log" }, "View"),
               h("p.hint", d.log_count + " lines kept" + (d.log_oldest ? ", the oldest from " + when(d.log_oldest) : "") + "."),
-              h("label", "Keep lines for (days)"), h("div.row", keep, h("button", { onclick: () => run({ action: "log_days", days: Number(keep.value) }) }, "Save")),
+              h("label", "Keep lines for (days)"), h("div.row", keep, h("button", { onclick: () => saveDays(false) }, "Save")),
               h("label", "Download"), h("div.row", h("a.btn.quiet", { href: "/api/log.txt" }, "Everything"), "or from", lf, "to", lt,
                 h("button.quiet", { onclick: () => { location.href = "/api/log.txt?" + new URLSearchParams({ from: lfv, to: ltv }); } }, "Download range"))),
         backup: () => panel("Backup and Restore", null, h("p.hint", "Ports, safety, firewall settings, lists and devices in one file. Admins and passwords aren’t in it."),
@@ -2615,32 +2934,41 @@
           });
           return [
             panel("This gateway's certificate authority", null,
-              h("p.hint", "The gateway makes its own certificates. Its private key stays on the gateway and is never downloaded. Install the certificate below on a computer once, and that computer trusts this page without a warning, at any of the gateway's addresses."),
+              h("p.hint", "The gateway makes its own certificates. Its private key stays on the gateway and is never downloaded."),
               info("Certificate authority", cd.ca, cd.ca_thumbprint ? [h("span.mute", "Windows thumbprint"), h("code.fp", cd.ca_thumbprint)] : null),
               h("div.row", { style: "margin-top:10px" },
                 // No download attribute: on a page whose certificate the browser doesn't trust yet,
                 // Edge/Chrome cancel <a download> ("Couldn't download - Network issue"); the
                 // server's Content-Disposition: attachment saves the file instead.
                 h("a.btn", { href: "/api/certs/foilgateway-ca.crt" }, "Download certificate (.crt)"),
-                h("a.btn.quiet", { href: "/api/certs/foilgateway-ca.cer" }, "Download certificate (.cer)")),
-              h("p", "Do this once per computer to stop the browser’s security warning."),
-              h("div.sect.howto", h("h4", "Install It on Windows"),
-                h("ol.howto-steps",
-                  h("li", "Open the downloaded ", h("b", "foilgateway-ca.crt"), "."),
-                  h("li", "Choose ", h("b", "Install Certificate…"), "."),
-                  h("li", "Store Location: ", h("b", "Current User"), ", then ", h("b", "Next"), "."),
-                  h("li", "Choose ", h("b", "Place all certificates in the following store"), ", then ", h("b", "Browse…"), "."),
-                  h("li", "Pick ", h("b", "Trusted Root Certification Authorities"), ", ", h("b", "OK"), ", ", h("b", "Next"), ", ", h("b", "Finish"), "."),
-                  h("li", "Windows warns that you are about to install a certificate. Check that the Thumbprint it shows matches the Windows thumbprint above, then choose ", h("b", "Yes"), "."),
-                  h("li", "Close every browser window and open this page again.")),
-                h("h4", "Mac"),
-                h("p.hint", "Open the .crt (it goes into Keychain Access), double-click FoilGateway local CA, open Trust and set When using this certificate to Always Trust."),
-                h("h4", "Phones and tablets"),
-                h("p.hint", "iPhone/iPad: open the .crt, install the profile in Settings, then turn it on under General > About > Certificate Trust Settings. Android: Settings > Security > Encryption & credentials > Install a certificate > CA certificate, and pick the .crt."))),
+                h("a.btn.quiet", { href: "/api/certs/foilgateway-ca.cer" }, "Download certificate (.cer)"))),
             panel("This page's certificate", null,
               info("Page certificate", cd.server),
               h("div.row", { style: "margin-top:10px" }, h("button.quiet", { onclick: renew }, "Make a new certificate"))),
           ];
+        },
+        // Notes and install steps sit on the right, like the other pages.
+        // The "Replaced" note shows only while the page still uses a
+        // certificate from the old authority; once a new one is made it goes.
+        certs_side: () => {
+          const day = (t) => t ? new Date(t * 1000).toLocaleDateString() : "no end date";
+          return panel("About Certificates", null,
+            cd.ca_replaced && cd.served_by_old_ca ? h("p.notice", h("b", "Replaced " + day(cd.ca_replaced) + ". "), "The old certificate authority could vouch for any website, so it was replaced by this limited one. Install the new one on your computers, remove the old one (Windows: certmgr, Trusted Root Certification Authorities; Mac: Keychain Access), then press Make a New Certificate.") : null,
+            h("p.hint", "Install the certificate authority on a computer once, and that computer trusts this page without a warning, at the gateway's local names and private addresses."),
+            h("p.notice", h("b", "Only install it on your own computers. "), "It is limited to local names (like foilgateway.local) and private addresses, so it can't vouch for banks, mail or any other website, even if someone copied the gateway's files. You can also skip it and accept the browser's warning for this page."),
+            h("div.sect.howto", h("h4", "Install It on Windows"),
+              h("ol.howto-steps",
+                h("li", "Open the downloaded ", h("b", "foilgateway-ca.crt"), "."),
+                h("li", "Choose ", h("b", "Install Certificate…"), "."),
+                h("li", "Store Location: ", h("b", "Current User"), ", then ", h("b", "Next"), "."),
+                h("li", "Choose ", h("b", "Place all certificates in the following store"), ", then ", h("b", "Browse…"), "."),
+                h("li", "Pick ", h("b", "Trusted Root Certification Authorities"), ", ", h("b", "OK"), ", ", h("b", "Next"), ", ", h("b", "Finish"), "."),
+                h("li", "Windows warns that you are about to install a certificate. Check that the Thumbprint it shows matches the Windows thumbprint on the left, then choose ", h("b", "Yes"), "."),
+                h("li", "Close every browser window and open this page again.")),
+              h("h4", "Mac"),
+              h("p.hint", "Open the .crt (it goes into Keychain Access), double-click FoilGateway local CA, open Trust and set When using this certificate to Always Trust."),
+              h("h4", "Phones and tablets"),
+              h("p.hint", "iPhone/iPad: open the .crt, install the profile in Settings, then turn it on under General > About > Certificate Trust Settings. Android: Settings > Security > Encryption & credentials > Install a certificate > CA certificate, and pick the .crt.")));
         },
         view: () => panel("Dashboard cards", null, h("p.hint", "Pick which cards show along the top of the dashboard. This is saved on the gateway, so it's the same in every browser. Turning a card off also stops any measuring only that card needs."),
               table(["Card", ""], CARDS.map((c) => {
@@ -2658,7 +2986,7 @@
       const TOPICS = {
         // Primary left, secondary/detail right  -  same pattern as Devices.
         "/settings": [["ports", "address", "speed"], ["who", "adminport", "safety"]],
-        "/settings/certs": [["certs"], []],
+        "/settings/certs": [["certs"], ["certs_side"]],
         "/settings/general": [["tz"], ["geo"]],
         "/settings/log": [["log"], []],
         "/settings/setup": [["setup"], ["backup"]],
@@ -2667,7 +2995,6 @@
       const [left, right] = TOPICS[PATH] || TOPICS["/settings"];
       const title = (SUBS.settings.find(([u]) => u === PATH) || SUBS.settings[0])[1];
       const tips = {
-        "/settings/certs": panel("About Certificates", null, h("p.hint", "Install the gateway's certificate authority on each computer once so the browser trusts this page without a warning.")),
         "/settings/log": panel("About Capture Log", null, h("p.hint", "Download or trim kept lines here. Open the full log from Capture Log in the sidebar.")),
         "/settings/view": panel("About View", null, h("p.hint", "Cards you turn off stop measuring work the dashboard no longer shows. Saved on the gateway for every browser.")),
       };
@@ -2686,13 +3013,18 @@
   // ---------- Sign in ----------
   function login() {
     document.title = "Sign in - FoilGateway";
-    const u = h("input", { autocomplete: "username", placeholder: "Name" }), p = h("input", { type: "password", autocomplete: "current-password", placeholder: "Password" });
+    const u = h("input", { id: "login-name", autocomplete: "username", placeholder: "Name" }), p = h("input", { id: "login-pass", type: "password", autocomplete: "current-password", placeholder: "Password" });
     const err = h("div.err", { "data-ref": "" });
     const next = sameSitePath(new URLSearchParams(location.search).get("next") || "") || "/";
     const go = async (e) => { e.preventDefault(); err.textContent = ""; try { await api("/api/login", { user: u.value, password: p.value }); location.href = next; } catch (x) { err.textContent = x.message; } };
+    const upd = h("div");
     $("#app").replaceChildren(h("div.solo", h("form.login", { onsubmit: go },
       h("div.brand", h("img", { src: "/s/icon.svg", alt: "" }), h("div", h("b", "FoilGateway"), h("small", "Network edition"))),
-      h("section.panel", h("h2", "Sign in"), h("label", "Name"), u, h("label", "Password"), p, err, h("div", { style: "margin-top:12px" }, h("button", { type: "submit" }, "Sign in"))))));
+      h("section.panel", h("h2", "Sign in"), upd, h("label", { for: "login-name" }, "Name"), u, h("label", { for: "login-pass" }, "Password"), p, err, h("div", { style: "margin-top:12px" }, h("button", { type: "submit" }, "Sign in"))))));
+    // A just-installed update is kept by the next sign-in; say so plainly.
+    fetch("/api/update-pending", { cache: "no-store" }).then((r) => r.ok ? r.json() : null).then((d) => {
+      if (d && d.pending) upd.replaceChildren(h("p.notice", h("b", "FoilGateway was just updated. Sign in within " + Math.max(1, Math.ceil((d.left || 0) / 60)) + " minutes to keep the new version, or the previous version comes back.")));
+    }).catch(() => {});
     u.focus();
   }
 
@@ -2775,14 +3107,14 @@
               "Pick this when the modem or ONT feeds FoilGateway directly, then your switch and access points.",
               ["WAN faces the modem / ONT", "LAN faces your switch and Wi-Fi", "Devices behind the LAN port are protected"],
               ["Place the cables correctly; a WAN/LAN swap means no path through", "Anything still upstream of the WAN port is not filtered"],
-              "Everything downstream of the LAN port: switches, Wi-Fi, and all devices behind FoilGateway.",
+              "Traffic between devices behind FoilGateway and the rest of the network. Not traffic between two devices on the same switch or Wi-Fi.",
               "Anything upstream of the WAN port."),
             card("router_switch", "Between Router And Switch",
               "Modem / ONT → existing router → FoilGateway → switch / Wi-Fi.",
               "Pick this when you already have a home router for Wi-Fi, DHCP, and NAT.",
               ["WAN faces your existing router", "LAN faces your switch and Wi-Fi", "Devices behind the LAN port are protected"],
               ["Anything upstream of the WAN port (including the router and its upstream) is not filtered", "Devices that stay only on the router's own Wi-Fi never reach the LAN port"],
-              "Everything downstream of the LAN port: switches, Wi-Fi, and all devices behind FoilGateway.",
+              "Traffic between devices behind FoilGateway and the rest of the network. Not traffic between two devices on the same switch or Wi-Fi.",
               "Anything upstream of the WAN port (including the router and its own upstream).")),
           h("p.mute", "You can change cables later; re-run Setup if ports move.")];
       }
@@ -2790,7 +3122,7 @@
         const guess = I.wan_guess ? h("p.hint", I.wan_guess + " got its address from another router, so it's picked as WAN. Change it if that's wrong.") : null;
         return [h("h2", "Which port is which"),
           h("p", h("b", "WAN"), " is the cable to your router. ", h("b", "LAN"), " is the cable to your switch, Wi-Fi access point, or a single computer. You can pick more than one LAN port. Use Blink to see which socket is which."),
-          h("p.hint", "Your devices keep the addresses your router gives them. Settings and SSH answer from both sides."),
+          h("p.hint", W.placement === "internet_switch" ? "Your WAN port faces the internet, so settings and SSH answer only from your own devices." : "Your devices keep the addresses your router gives them. Settings and SSH answer from both sides."),
           h("div", { id: "portlist" }, portPicker(I.ports, W.lan, W.wan, (n, r) => { const sel = { lan: W.lan.slice(), wan: W.wan }; pickRole(sel, n, r); save(sel); }, blink)),
           guess,
           W.wan && !(I.ports.find((p) => p.name === W.wan) || {}).link ? h("p.hint", "No cable in " + W.wan + " yet. That's fine; plug it in whenever you like.") : null,
@@ -2802,11 +3134,11 @@
           h("p.hint", "The certificate is made on the gateway itself, so the browser warns about it once for each address. That's expected.")];
       }
       if (name === "Safety") {
-        return [h("h2", "Management safety"), h("p", "The computers listed here always reach the gateway (SSH and these pages) and the internet, whatever rules you set later. Their rules come first and can't be overridden from these pages."),
+        return [h("h2", "Management safety"), h("p", "The computers listed here can always open these pages and SSH, whatever rules you set later. They do not get extra internet access. Their rules come first and can't be overridden from these pages."),
           h("p.notice", "Add at least the computer you’re using now. It can always get back in, whatever you change later. Safety computers can open the settings pages and connect over SSH. Both require signing in."),
           h("label.check", h("input", { type: "checkbox", checked: W.safety, onchange: (e) => save({ safety: e.target.checked, safety_hosts: $("#sh").value }) }), "Keep Management Safety On (Recommended)"),
           h("label", "Always-Allowed Computers"), h("input", { value: W.safety_hosts || (I.client_ip.includes(".") ? I.client_ip : ""), id: "sh", style: "width:100%" }),
-          h("p.hint", "Filled in with this computer (" + I.client_ip + "). Add more separated by commas. SSH to the gateway stays open either way."),
+          h("p.hint", "Filled in with this computer (" + I.client_ip + "). Add more separated by commas."),
           h("label", "New devices get"), h("div.seg", ["normal", "lan_only"].map((p) => h("button" + ((W.new_devices || "normal") === p ? ".on." + p : ""), { onclick: () => save({ new_devices: p, safety_hosts: $("#sh").value }) }, POLICY[p])))];
       }
       if (name === "Review") {
@@ -2826,7 +3158,7 @@
       }
       if (done) {
         return [h("h2", "Done"), h("p.notice.ok", "The bridge stays. " + done.wan + " goes to your router, " + done.lan.join(", ") + " to your devices."),
-          h("p", "The temporary setup addresses are gone" + (done.kept_setup_addr ? ", except the one this browser is using, so this page keeps working" : "") + ". Find the gateway at https://" + I.name + ":" + W.admin_port + " or the address your router lists for it. SSH works from both sides."),
+          h("p", "The temporary setup addresses are gone" + (done.kept_setup_addr ? ", except the one this browser is using, so this page keeps working" : "") + ". Find the gateway at https://" + I.name + ":" + W.admin_port + " or the address your router lists for it." + (W.placement === "internet_switch" ? " This page and SSH answer only from your own devices." : " SSH works from both sides.")),
           h("p", "Remote Desktop from outside (port 3389) stays blocked by default. Devices on your home network can still use it; FortNox blocks that too. Open it for one device on Ports only if you need it."),
           h("p", "You start in Audit. When you leave Audit, FoilGateway applies the Normal protection level. ", h("a", { href: "/firewall/coach" }, "Best Practices"), " can walk you through the rest."),
           h("p", h("a.btn", { href: W.first ? "/login" : "/" }, W.first ? "Sign in" : "Open the dashboard"))];

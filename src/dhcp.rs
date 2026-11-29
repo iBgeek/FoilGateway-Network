@@ -21,6 +21,14 @@ const COOKIE: [u8; 4] = [99, 130, 83, 99];
 
 /// Our own fallback server's address. The client never takes a lease from it.
 pub const FALLBACK: Ipv4Addr = Ipv4Addr::new(192, 168, 30, 1);
+/// Setup addresses tried in order when no router hands out addresses: the
+/// first one whose /24 nobody on the port is using (see anyport.rs).
+pub const FALLBACKS: [Ipv4Addr; 3] = [FALLBACK, Ipv4Addr::new(172, 31, 250, 1), Ipv4Addr::new(10, 250, 30, 1)];
+
+/// One of our own setup DHCP servers' addresses.
+pub fn is_fallback(ip: Ipv4Addr) -> bool {
+    FALLBACKS.contains(&ip)
+}
 
 fn socket_on(iface: &str) -> Result<UdpSocket, String> {
     socket_port(iface, 68)
@@ -115,7 +123,7 @@ fn wait(sock: &UdpSocket, xid: u32, want: &[u8], until: Instant) -> Option<(u8, 
     while Instant::now() < until {
         sock.set_read_timeout(Some(until.saturating_duration_since(Instant::now()).max(Duration::from_millis(10)))).ok();
         let Ok((n, _)) = sock.recv_from(&mut buf) else { continue };
-        if let Some(got) = parse(&buf[..n], xid).filter(|g| want.contains(&g.0) && g.1.server != FALLBACK) {
+        if let Some(got) = parse(&buf[..n], xid).filter(|g| want.contains(&g.0) && !is_fallback(g.1.server)) {
             return Some(got);
         }
     }
@@ -143,10 +151,10 @@ pub fn obtain(iface: &str, mac: &[u8; 6], secs: u64) -> Result<Lease, String> {
 }
 
 /// A tiny DHCP server for setup on a network with no router handing out
-/// addresses: 192.168.30.100-199, no gateway, no DNS. It stops as soon as
+/// addresses: .100-.199 in `server`'s /24, no gateway, no DNS. It stops as soon as
 /// `stop` is set, or by itself when another server's answer shows up on
 /// the port (then it returns true).
-pub fn serve(iface: &str, own_mac: &[u8; 6], stop: &std::sync::atomic::AtomicBool) -> Result<bool, String> {
+pub fn serve(iface: &str, own_mac: &[u8; 6], server: Ipv4Addr, stop: &std::sync::atomic::AtomicBool) -> Result<bool, String> {
     use std::sync::atomic::Ordering;
     let sock = socket_port(iface, 67)?;
     // Answers from other servers go to port 68; watch for them there.
@@ -161,14 +169,14 @@ pub fn serve(iface: &str, own_mac: &[u8; 6], stop: &std::sync::atomic::AtomicBoo
         if let Some(w) = &watch {
             while let Ok((n, _)) = w.recv_from(&mut buf) {
                 if let Some((k, l)) = parse_any(&buf[..n]) {
-                    if (k == 2 || k == 5) && l.server != FALLBACK && !l.server.is_unspecified() {
+                    if (k == 2 || k == 5) && !is_fallback(l.server) && !l.server.is_unspecified() {
                         return Ok(true);
                     }
                 }
             }
         }
         let Ok((n, _)) = sock.recv_from(&mut buf) else { continue };
-        let Some(reply) = answer(&buf[..n], own_mac, &mut given) else { continue };
+        let Some(reply) = answer(&buf[..n], own_mac, server, &mut given) else { continue };
         let _ = sock.send_to(&reply, SocketAddrV4::new(Ipv4Addr::BROADCAST, 68));
     }
     Ok(false)
@@ -182,7 +190,7 @@ fn parse_any(buf: &[u8]) -> Option<(u8, Lease)> {
 }
 
 /// Our answer to one client packet, if it gets one.
-pub fn answer(req: &[u8], own_mac: &[u8; 6], given: &mut Vec<[u8; 6]>) -> Option<Vec<u8>> {
+pub fn answer(req: &[u8], own_mac: &[u8; 6], us: Ipv4Addr, given: &mut Vec<[u8; 6]>) -> Option<Vec<u8>> {
     if req.len() < 240 || req[0] != 1 || req[236..240] != COOKIE || req[28..34] == own_mac[..] {
         return None;
     }
@@ -212,10 +220,11 @@ pub fn answer(req: &[u8], own_mac: &[u8; 6], given: &mut Vec<[u8; 6]>) -> Option
         }
         None => return None,
     };
-    let ip = Ipv4Addr::new(192, 168, 30, 100 + slot as u8);
+    let [a, b, c, _] = us.octets();
+    let ip = Ipv4Addr::new(a, b, c, 100 + slot as u8);
     let reply = match kind {
         1 => 2,
-        3 if server.is_some_and(|s| s != FALLBACK) => return None, // took another server's offer
+        3 if server.is_some_and(|s| s != us) => return None, // took another server's offer
         3 => {
             let ci = Ipv4Addr::new(req[12], req[13], req[14], req[15]);
             if asked.unwrap_or(ci) == ip { 5 } else { 6 }
@@ -227,7 +236,7 @@ pub fn answer(req: &[u8], own_mac: &[u8; 6], given: &mut Vec<[u8; 6]>) -> Option
     p[16..20].copy_from_slice(&if reply == 6 { [0; 4] } else { ip.octets() });
     p.extend_from_slice(&COOKIE);
     p.extend_from_slice(&[53, 1, reply, 54, 4]);
-    p.extend_from_slice(&FALLBACK.octets());
+    p.extend_from_slice(&us.octets());
     if reply != 6 {
         p.extend_from_slice(&[1, 4, 255, 255, 255, 0, 51, 4]);
         // Short, so computers move to the real router soon after setup.
@@ -266,15 +275,22 @@ mod tests {
         let us = [2, 0, 0, 0, 0, 9];
         let them = [2, 0, 0, 0, 0, 1];
         let mut given = Vec::new();
-        let offer = answer(&packet(1, 5, &them, None), &us, &mut given).unwrap();
+        let offer = answer(&packet(1, 5, &them, None), &us, FALLBACK, &mut given).unwrap();
         let (k, l) = parse(&offer, 5).unwrap();
         assert_eq!((k, l.ip, l.server, l.router), (2, Ipv4Addr::new(192, 168, 30, 100), FALLBACK, None));
-        let ack = answer(&packet(3, 5, &them, Some((l.ip, FALLBACK))), &us, &mut given).unwrap();
+        let ack = answer(&packet(3, 5, &them, Some((l.ip, FALLBACK))), &us, FALLBACK, &mut given).unwrap();
         assert_eq!(parse(&ack, 5).unwrap().0, 5);
-        let nak = answer(&packet(3, 6, &them, Some((Ipv4Addr::new(192, 168, 30, 150), FALLBACK))), &us, &mut given).unwrap();
+        let nak = answer(&packet(3, 6, &them, Some((Ipv4Addr::new(192, 168, 30, 150), FALLBACK))), &us, FALLBACK, &mut given).unwrap();
         assert_eq!(parse(&nak, 6).unwrap().0, 6);
         // Our own client and requests meant for another server get nothing.
-        assert!(answer(&packet(1, 7, &us, None), &us, &mut given).is_none());
-        assert!(answer(&packet(3, 8, &them, Some((l.ip, Ipv4Addr::new(10, 0, 0, 1)))), &us, &mut given).is_none());
+        assert!(answer(&packet(1, 7, &us, None), &us, FALLBACK, &mut given).is_none());
+        assert!(answer(&packet(3, 8, &them, Some((l.ip, Ipv4Addr::new(10, 0, 0, 1)))), &us, FALLBACK, &mut given).is_none());
+        // On another setup address the pool follows it.
+        let mut given = Vec::new();
+        let alt = FALLBACKS[1];
+        let offer = answer(&packet(1, 9, &them, None), &us, alt, &mut given).unwrap();
+        let (_, l) = parse(&offer, 9).unwrap();
+        assert_eq!((l.ip, l.server), (Ipv4Addr::new(172, 31, 250, 100), alt));
+        assert!(FALLBACKS.iter().all(|f| is_fallback(*f)) && !is_fallback(Ipv4Addr::new(192, 168, 1, 1)));
     }
 }

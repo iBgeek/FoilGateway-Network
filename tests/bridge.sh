@@ -36,7 +36,7 @@ sysctl -qw net.netfilter.nf_log_all_netns=1 2>/dev/null
 rtr python3 -u "$HERE/router.py" r-lan 10.10.10.1 >$ST/router.log 2>&1 &
 rtr python3 -m http.server 80 --bind 0.0.0.0 </dev/null >/dev/null 2>&1 &
 # Ports on the router side, to try Block from LAN against.
-for p in 445 5000; do rtr python3 -m http.server $p --bind 0.0.0.0 </dev/null >/dev/null 2>&1 & done
+for p in 445 5000 853; do rtr python3 -m http.server $p --bind 0.0.0.0 </dev/null >/dev/null 2>&1 & done
 safe python3 -m http.server 80 --bind 0.0.0.0 </dev/null >/dev/null 2>&1 &
 for p in 80 3389 445 5000; do cli python3 -m http.server $p --bind 0.0.0.0 </dev/null >/dev/null 2>&1 & done
 # Stand-ins for the settings page and SSH on the gateway.
@@ -104,6 +104,16 @@ policy <<J
 J
 check "Black list stops nine.test" blocked cli 9.9.9.9
 check "safety host does not bypass Black list" blocked safe 9.9.9.9
+# C-3: every drop is counted by the kernel, even past the log limit.
+N=$(gw nft -j list counter inet foilgateway blocked | python3 -c "import json,sys;print(next(e['counter']['packets'] for e in json.load(sys.stdin)['nftables'] if 'counter' in e))" 2>/dev/null || echo 0)
+res "drops are counted (C-3)" yes "$([ "${N:-0}" -gt 0 ] && echo yes || echo no)"
+echo "Black list, with a device address (D-1)"
+policy <<J
+{"mode":"normal","black":["$CIP"]}
+J
+check "Black-listed device can't open the settings page" blocked cli $GWIP:8443
+check "Black-listed device can't reach SSH" blocked cli $GWIP:22
+check "safety computer still opens the settings page" ok safe $GWIP:8443
 echo "Telemetry"
 policy <<J
 {"mode":"normal","devices":{$(dev normal ',"telemetry":true')}}
@@ -116,6 +126,9 @@ policy <<J
 J
 check "blocked device stopped" blocked cli 1.1.1.1
 check "safety host unaffected" ok safe 1.1.1.1
+check "blocked device can't open the settings page (B-7)" blocked cli $GWIP:8443
+check "blocked device can't open SSH (B-7)" blocked cli $GWIP:22
+check "safety host still reaches the settings page" ok safe $GWIP:8443
 echo "Device LAN only"
 policy <<J
 {"mode":"normal","devices":{$(dev lan_only)}}
@@ -141,8 +154,11 @@ check "trusted stopped" blocked cli 8.8.8.8
 check "safety host has no internet in Block Everything" blocked safe 8.8.8.8
 check "safety host still reaches FoilGateway" ok safe $GWIP:8443
 check "RDP from the router side blocked" blocked rtr $CIP:3389
-check "settings page from the router side" ok rtr $GWIP:8443
-check "SSH from the LAN" ok cli $GWIP:22
+# B-7: only the safety computers reach the settings page and SSH.
+check "settings page from the router side blocked" blocked rtr $GWIP:8443
+check "SSH from a LAN device blocked" blocked cli $GWIP:22
+check "settings page from a LAN device blocked" blocked cli $GWIP:8443
+check "SSH from the safety computer" ok safe $GWIP:22
 
 echo "From the router side"
 policy <<J
@@ -158,15 +174,38 @@ check "RDP open when switched on" ok rtr $CIP:3389
 check "listed port 445 open when switched on" ok rtr $CIP:445
 check "custom port 5000 open" ok rtr $CIP:5000
 check "port 80 still shut" blocked rtr $CIP:80
+# B-13: discovery a device profile opened lets multicast through, not
+# packets sent straight to one device.
+policy <<J
+{"mode":"normal","inbound":[{"proto":"udp","port":5353,"on":true,"custom":true,"group":true}],"devices":{$(dev normal)}}
+J
+cli python3 -c "
+import socket,struct,sys
+s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind(('',5353))
+s.setsockopt(socket.IPPROTO_IP,socket.IP_ADD_MEMBERSHIP,socket.inet_aton('224.0.0.251')+socket.inet_aton('$CIP'))
+s.settimeout(6)
+try:
+  while True:
+    d,_=s.recvfrom(64);open('$ST/udp.log','a').write(d.decode()+'\n')
+except Exception: pass" </dev/null >/dev/null 2>&1 &
+sleep 0.5
+rtr python3 -c "
+import socket
+s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+s.setsockopt(socket.IPPROTO_IP,socket.IP_MULTICAST_IF,socket.inet_aton('10.10.10.1'))
+s.sendto(b'group',('224.0.0.251',5353));s.sendto(b'unicast',('$CIP',5353))"
+sleep 1
+res "profile discovery: multicast gets through (B-13)" yes "$(grep -qx group $ST/udp.log 2>/dev/null && echo yes || echo no)"
+res "profile discovery: unicast to one device stopped (B-13)" no "$(grep -qx unicast $ST/udp.log 2>/dev/null && echo yes || echo no)"
 policy <<J
 {"mode":"normal","inbound":[{"proto":"tcp","port":3389,"on":true},{"proto":"tcp","port":3389,"mac":"$CMAC","on":false,"own":true}],"devices":{$(dev normal)}}
 J
-check "global Allow beats the device's Block from WAN" ok rtr $CIP:3389
+check "device's own Block Incoming beats the global Allow" blocked rtr $CIP:3389
 policy <<J
 {"mode":"normal","inbound":[{"proto":"tcp","port":445,"on":false,"lan_off":true},{"proto":"tcp","port":445,"mac":"$CMAC","on":true,"own":true}],"devices":{$(dev normal)}}
 J
-check "global Block both beats the device's Allow (WAN)" blocked rtr $CIP:445
-check "global Block both beats the device's Allow (LAN)" blocked cli 1.1.1.1:445
+check "device's own Allow beats the global Block Both (WAN)" ok rtr $CIP:445
+check "device's own Allow beats the global Block Both (LAN)" ok cli 1.1.1.1:445
 
 echo "Block from WAN, from LAN, both"
 policy <<J
@@ -200,7 +239,7 @@ check "device Block from LAN stops it going out" blocked cli 1.1.1.1
 policy <<J
 {"mode":"normal","inbound":[{"proto":"tcp","port":5000,"on":true},{"proto":"tcp","port":5000,"mac":"$CMAC","on":false,"own":true}],"devices":{$(dev normal)}}
 J
-check "device Block from WAN under a global Allow stays open" ok rtr $CIP:5000
+check "device Block Incoming under a global Allow is blocked" blocked rtr $CIP:5000
 policy <<J
 {"mode":"block_all","inbound":[{"proto":"tcp","port":3389,"on":true}],"devices":{$(dev normal)}}
 J
@@ -209,6 +248,27 @@ policy <<J
 {"mode":"lan_only","inbound":[{"proto":"tcp","port":3389,"on":true}],"devices":{$(dev normal)}}
 J
 check "LAN only beats a port Allow" blocked rtr $CIP:3389
+# Strict Outbound (B-2): DNS and the ports devices already used stay open.
+policy <<J
+{"mode":"normal","strict_outbound":true,"strict_ports":["tcp 445"],"devices":{$(dev normal)}}
+J
+res "Strict keeps DNS working" 1.1.1.1 "$(resolve cli one.test)"
+check "Strict keeps a port the device already used" ok cli 1.1.1.1:445
+check "Strict stops a port the device never used" blocked cli 1.1.1.1:5000
+check "Strict stops a never-used port (80)" blocked cli 1.1.1.1
+policy <<J
+{"mode":"normal","strict_outbound":true,"strict_ports":["tcp 445"],"devices":{$(dev normal ',"allow":["1.1.1.1"]')}}
+J
+check "Strict: an Allow This Address lets it through" ok cli 1.1.1.1:5000
+policy <<J
+{"mode":"normal","strict_outbound":true,"out_seen":{"tcp 5000":1},"devices":{$(dev normal)}}
+J
+check "Strict saved On before this version takes the seen ports" ok cli 1.1.1.1:5000
+check "...and still stops the rest" blocked cli 1.1.1.1:445
+policy <<J
+{"mode":"normal","strict_outbound":true,"strict_ports":["tcp 445"],"black":["1.1.1.1"],"devices":{$(dev normal)}}
+J
+check "Black list still beats a kept port" blocked cli 1.1.1.1:445
 policy <<J
 {"mode":"normal","inbound":[{"proto":"tcp","port":3389,"on":false},{"proto":"tcp","port":80,"mac":"$CMAC","on":true}],"devices":{$(dev normal)}}
 J
@@ -222,6 +282,16 @@ policy <<J
 J
 check "device LAN only beats RDP on" blocked rtr $CIP:3389
 
+echo "Encrypted DNS block is absolute (B-9)"
+policy <<J
+{"mode":"normal","block_dot":true,"devices":{$(dev normal)}}
+J
+check "port 853 blocked" blocked cli 1.1.1.1:853
+policy <<J
+{"mode":"normal","block_dot":true,"white":["1.1.1.1"],"devices":{$(dev trusted)}}
+J
+check "port 853 still blocked for a Trusted device to a White list address" blocked cli 1.1.1.1:853
+check "the Trusted device still reaches it on port 80" ok cli 1.1.1.1
 echo "Audit"
 dmesg -C 2>/dev/null
 policy <<J
@@ -230,6 +300,11 @@ J
 check "whole-network audit lets a Black list address through" ok cli 9.9.9.9
 sleep 1
 res "the would-be block is logged as audit" yes "$(dmesg 2>/dev/null | grep -q 'fgw:audit:black .*DST=9.9.9.9' && echo yes || echo no)"
+# B-6: Audit never changes traffic; a new router-side connection is let in
+# and written down as one that would have been blocked.
+check "audit lets a new router-side connection in" ok rtr $CIP:3389
+sleep 1
+res "it is logged as a would-be router-side block" yes "$(dmesg 2>/dev/null | grep -q "fgw:audit:wan .*DST=$CIP .*DPT=3389" && echo yes || echo no)"
 policy <<J
 {"mode":"normal","black":["9.9.9.9"],"devices":{$(dev normal ',"audit_until":9223372036854775807')}}
 J
@@ -269,8 +344,10 @@ sed -i 's/^admin_from.*//' $ST/gateway.conf; echo admin_from=lan >> $ST/gateway.
 policy <<<'{"mode":"normal"}'
 check "settings page from the LAN" ok cli $GWIP:8443
 check "settings page from the router side shut" blocked rtr $GWIP:8443
-check "SSH from the router side still open" ok rtr $GWIP:22
+check "SSH from the router side shut too (D-2)" blocked rtr $GWIP:22
+check "SSH from the LAN (D-2)" ok cli $GWIP:22
 check "safety host still gets the page" ok safe $GWIP:8443
+check "safety host still gets SSH (D-2)" ok safe $GWIP:22
 sed -i 's/^admin_from.*//' $ST/gateway.conf
 policy <<<'{"mode":"normal"}'
 check "both sides again" ok rtr $GWIP:8443
@@ -285,6 +362,37 @@ wait $W
 grep -qi "$CMAC looked up one.test: 1.1.1.1 ttl 60" $ST/dnsw && res "answer seen for the device that asked" y y || res "answer seen for the device that asked" y "n: $(head -3 $ST/dnsw)"
 grep -qi "looked up eight.test: 8.8.8.8" $ST/dnsw && res "second answer seen" y y || res "second answer seen" y n
 res "only answers reach the watcher" 2 "$(grep -c 'looked up' $ST/dnsw)"
+
+echo "Traffic that isn't IP (B-1)"
+# Sends N frames of a type from the LAN device; prints how many the router side got.
+l2send() { rtr timeout 4 python3 -c "
+import socket,time
+s=socket.socket(socket.AF_PACKET,socket.SOCK_RAW,socket.htons(3));s.bind(('r-lan',0));s.settimeout(0.3);n=0;end=time.time()+3
+while time.time()<end:
+    try:
+        f=s.recv(2000)
+        if f[12:14]==bytes.fromhex('$1') and f[14:18]==b'fgw1': n+=1
+    except socket.timeout: pass
+print(n)" > $ST/l2got &
+  sleep 0.5
+  cli python3 -c "
+import socket
+s=socket.socket(socket.AF_PACKET,socket.SOCK_RAW);s.bind(('c-lan',0))
+src=open('/sys/class/net/c-lan/address').read().strip()
+for _ in range($2): s.send(bytes.fromhex('ffffffffffff'+src.replace(':','')+'$1')+b'fgw1'+bytes(42))"
+  wait; cat $ST/l2got; }
+policy <<<'{"mode":"normal"}'
+res "LLDP passes in Normal" 3 "$(l2send 88cc 3)"
+gw nft -j list set netdev foilgateway l2_seen > $ST/l2set
+res "LLDP counted for the device" yes "$(python3 -c "
+import json;d=json.load(open('$ST/l2set'))
+s=[x['set'] for x in d['nftables'] if 'set' in x][0]
+print('yes' if any(e['elem']['val']['concat'][1]==0x88cc and e['elem']['val']['concat'][0].lower()=='${CMAC,,}' and e['elem']['counter']['packets']>=3 for e in s.get('elem',[])) else 'no')")"
+policy <<<'{"mode":"normal","l2_block":[35020]}'
+res "blocked LLDP is dropped" 0 "$(l2send 88cc 3)"
+res "other types still pass" 2 "$(l2send 88b5 2)"
+policy <<<'{"mode":"normal"}'
+res "allowed again" 2 "$(l2send 88cc 2)"
 
 echo "Safety and logging"
 gw nft list chain inet foilgateway input | grep -v hook | grep -m1 -E 'accept|drop|jump' | grep -q foilgw-safety && res "first input rule is safety" y y || res "first input rule is safety" y n

@@ -17,6 +17,7 @@ pub const EVENTS: &[(&str, &str)] = &[
     ("settings", "Settings changed"),
     ("update", "Update available"),
     ("started", "Gateway started"),
+    ("signins", "Sign-ins"),
 ];
 
 const QUEUE_MAX: usize = 200;
@@ -50,6 +51,9 @@ pub struct Dest {
     /// self-signed certificate can be used.
     #[serde(default)]
     pub pin: String,
+    /// The owner ticked "send to an address on this gateway or link-local".
+    #[serde(default)]
+    pub local_ok: bool,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -153,8 +157,8 @@ pub fn classify(kind: &str, text: &str) -> Option<&'static str> {
         "block" => Some("blocked"),
         "audit" => Some("audit"),
         "setting" if text.starts_with("FoilGateway ") && text.contains(" started,") => Some("started"),
-        // Sign-ins stay in the Capture Log but aren't sent.
-        "setting" if text.contains(" signed in from ") => None,
+        // Sign-ins are their own event, off unless a destination ticks it.
+        "setting" if text.contains(" signed in from ") => Some("signins"),
         "setting" => Some("settings"),
         _ => None,
     }
@@ -279,7 +283,7 @@ fn event_link(ev: &str, device: &str, id: Option<i64>) -> String {
         "look" => "look",
         "blocked" => "block",
         "audit" => "audit",
-        "settings" | "started" => "setting",
+        "settings" | "started" | "signins" => "setting",
         _ => "",
     };
     let mut q = Vec::new();
@@ -593,13 +597,33 @@ fn random_hex(n: usize) -> Result<String, String> {
     Ok(raw.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-pub fn check_url(url: &str) -> Result<(), String> {
+pub fn check_url(url: &str, local_ok: bool) -> Result<(), String> {
     let rest = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://")).ok_or("The address must start with http:// or https://.")?;
     let host = rest.split(['/', '?', '#']).next().unwrap_or("");
     if host.is_empty() || host.contains('@') || url.len() > 300 || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err("That address isn't valid.".into());
     }
+    if !local_ok && is_local_only(host) {
+        return Err("That address is on the gateway itself or only works on one cable (link-local). Tick \"Send to an address on this gateway\" if you mean it.".into());
+    }
     Ok(())
+}
+
+/// The gateway itself (localhost, 127.x, ::1, 0.0.0.0) or link-local
+/// (169.254.x, fe80::). `host` may carry a port and IPv6 brackets.
+fn is_local_only(host: &str) -> bool {
+    let name = if let Some(r) = host.strip_prefix('[') { r.split(']').next().unwrap_or("") } else { host.rsplit_once(':').map(|(h, _)| h).unwrap_or(host) };
+    let name = name.trim_end_matches('.').to_ascii_lowercase();
+    if name == "localhost" || name.ends_with(".localhost") {
+        return true;
+    }
+    match name.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(a)) => a.is_loopback() || a.is_link_local() || a.is_unspecified(),
+        Ok(std::net::IpAddr::V6(a)) => {
+            a.is_loopback() || a.is_unspecified() || (a.segments()[0] & 0xffc0) == 0xfe80 || a.to_ipv4_mapped().is_some_and(|m| m.is_loopback() || m.is_link_local())
+        }
+        Err(_) => false,
+    }
 }
 
 fn check_name(name: &str) -> Result<(), String> {
@@ -616,7 +640,7 @@ pub fn view() -> Value {
     let dests: Vec<Value> = lock(&h.saved)
         .dests
         .iter()
-        .map(|d| json!({"id": d.id, "name": d.name, "url": d.url, "events": d.events, "secret_made": d.secret_made, "last_sent": d.last_sent, "last_result": d.last_result, "pin": d.pin}))
+        .map(|d| json!({"id": d.id, "name": d.name, "url": d.url, "events": d.events, "secret_made": d.secret_made, "last_sent": d.last_sent, "last_result": d.last_result, "pin": d.pin, "local_ok": d.local_ok}))
         .collect();
     let recent: Vec<Sent> = lock(&h.recent).iter().cloned().collect();
     json!({"dests": dests, "recent": recent, "events": events_json()})
@@ -639,7 +663,11 @@ pub fn change(b: &Value) -> Result<(Value, String), String> {
             let name = s("name");
             let url = s("url");
             check_name(&name)?;
-            check_url(&url)?;
+            // An address saved before this check came in keeps working when
+            // edited without changing it.
+            let unchanged = !id.is_empty() && lock(&h.saved).dests.iter().any(|d| d.id == id && d.url == url);
+            let local_ok = b["local_ok"].as_bool().unwrap_or(false) || (unchanged && is_local_only(url.split("://").nth(1).unwrap_or("").split(['/', '?', '#']).next().unwrap_or("")));
+            check_url(&url, local_ok)?;
             let pin = check_pin(&url, &s("pin"))?;
             let mut events: Vec<String> = Vec::new();
             for e in b["events"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
@@ -660,12 +688,12 @@ pub fn change(b: &Value) -> Result<(Value, String), String> {
                     return Err(format!("You can have up to {MAX_DESTS} destinations."));
                 }
                 let new_secret = random_hex(32)?;
-                st.dests.push(Dest { id: random_hex(8)?, name: name.clone(), url, secret: new_secret.clone(), secret_made: now(), events, pin, ..Default::default() });
+                st.dests.push(Dest { id: random_hex(8)?, name: name.clone(), url, secret: new_secret.clone(), secret_made: now(), events, pin, local_ok, ..Default::default() });
                 secret = Some(new_secret);
                 line = format!("added notification destination {name}");
             } else {
                 let d = st.dests.iter_mut().find(|d| d.id == id).ok_or("No such destination.")?;
-                (d.name, d.url, d.events, d.pin) = (name.clone(), url, events, pin);
+                (d.name, d.url, d.events, d.pin, d.local_ok) = (name.clone(), url, events, pin, local_ok);
                 line = format!("changed notification destination {name}");
             }
             save(&h.path, &st)?;
@@ -738,8 +766,8 @@ mod tests {
     }
 
     #[test]
-    fn sign_ins_are_not_sent() {
-        assert_eq!(classify("setting", "admin signed in from 10.0.0.2."), None);
+    fn sign_ins_are_their_own_event() {
+        assert_eq!(classify("setting", "admin signed in from 10.0.0.2."), Some("signins"));
         assert_eq!(classify("setting", "Changed: added 1.2.3.4 to the Black list."), Some("settings"));
     }
 
@@ -758,12 +786,18 @@ mod tests {
 
     #[test]
     fn only_web_addresses_are_accepted() {
-        assert!(check_url("http://192.168.1.40:8797/foilgateway").is_ok());
-        assert!(check_url("https://example.com/hook").is_ok());
-        assert!(check_url("file:///etc/passwd").is_err());
-        assert!(check_url("http://").is_err());
-        assert!(check_url("http://user@host/").is_err());
-        assert!(check_url("http://a b/").is_err());
+        assert!(check_url("http://192.168.1.40:8797/foilgateway", false).is_ok());
+        assert!(check_url("https://example.com/hook", false).is_ok());
+        assert!(check_url("file:///etc/passwd", false).is_err());
+        assert!(check_url("http://", false).is_err());
+        assert!(check_url("http://user@host/", false).is_err());
+        assert!(check_url("http://a b/", false).is_err());
+        // The gateway itself and link-local only when ticked (A-30).
+        for u in ["http://127.0.0.1:8080/x", "http://localhost/x", "http://[::1]:9/x", "http://169.254.1.1/x", "https://[fe80::1]/x", "http://0.0.0.0/"] {
+            assert!(check_url(u, false).is_err(), "{u}");
+            assert!(check_url(u, true).is_ok(), "{u}");
+        }
+        assert!(check_url("http://[2001:db8::1]:8080/x", false).is_ok());
     }
 
     /// Reads one HTTP request from a listener and answers 200.
@@ -808,11 +842,14 @@ mod tests {
         start(dir.to_str().unwrap());
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
-        let (v, _) = change(&json!({"action": "save", "name": "Jarvis", "url": format!("http://127.0.0.1:{port}/hook"), "events": ["new_device", "settings"]})).unwrap();
+        let (v, _) = change(&json!({"action": "save", "name": "Jarvis", "url": format!("http://127.0.0.1:{port}/hook"), "local_ok": true, "events": ["new_device", "settings"]})).unwrap();
         let secret = v["secret"].as_str().unwrap().to_string();
         assert_eq!(secret.len(), 64);
         let id = v["dests"][0]["id"].as_str().unwrap().to_string();
         assert!(v["dests"][0].get("secret").is_none(), "the secret is only returned once");
+        // Editing without changing a local address keeps it; a new local one needs the tick.
+        assert!(change(&json!({"action": "save", "id": id, "name": "Jarvis", "url": format!("http://127.0.0.1:{port}/hook"), "events": ["new_device", "settings"]})).is_ok());
+        assert!(change(&json!({"action": "save", "id": id, "name": "Jarvis", "url": "http://127.0.0.1:1/other", "events": ["new_device", "settings"]})).is_err());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

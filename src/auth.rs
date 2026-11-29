@@ -190,6 +190,18 @@ pub struct Auth {
     /// When key use times were last written, so a busy API client
     /// doesn't write the users file on every request.
     use_saved: Mutex<Option<Instant>>,
+    /// Set when users.json is there but can't be read and there is no good
+    /// copy: nobody can sign in, setup stays closed, and nothing is saved
+    /// over the file, so a damaged file never hands the gateway to whoever
+    /// connects first.
+    damaged: bool,
+    /// What happened when users.json was read, for the Capture Log.
+    note: Option<String>,
+}
+
+/// The users in a users file, or None when the text isn't one.
+fn parse_users(text: &str) -> Option<Vec<User>> {
+    serde_json::from_str(text).ok().map(from_disk)
 }
 
 pub fn hash(password: &str) -> Result<String, String> {
@@ -199,8 +211,36 @@ pub fn hash(password: &str) -> Result<String, String> {
     Argon2::default().hash_password(password.as_bytes(), &salt).map(|h| h.to_string()).map_err(|e| e.to_string())
 }
 
+/// At most this many password checks run at once. Each one uses about
+/// 19 MiB, so many parallel sign-ins can't eat the gateway's memory (A-9).
+const VERIFY_AT_ONCE: usize = 2;
+static VERIFYING: (Mutex<usize>, std::sync::Condvar) = (Mutex::new(0), std::sync::Condvar::new());
+
 fn verify(password: &str, hash: &str) -> bool {
+    let (n, cv) = &VERIFYING;
+    {
+        let mut busy = cv.wait_while(n.lock().unwrap_or_else(|e| e.into_inner()), |b| *b >= VERIFY_AT_ONCE).unwrap_or_else(|e| e.into_inner());
+        *busy += 1;
+    }
+    // Free the slot even if the check panics.
+    struct Slot;
+    impl Drop for Slot {
+        fn drop(&mut self) {
+            let (n, cv) = &VERIFYING;
+            *n.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+            cv.notify_one();
+        }
+    }
+    let _slot = Slot;
     PasswordHash::new(hash).map(|h| Argon2::default().verify_password(password.as_bytes(), &h).is_ok()).unwrap_or(false)
+}
+
+/// A real hash with the same settings as users' hashes, checked for names
+/// that don't exist so a wrong name takes as long as a wrong password (A-8).
+/// The old fixed string wasn't a valid hash, so it failed at once.
+fn decoy() -> &'static str {
+    static DECOY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    DECOY.get_or_init(|| hash(&token()).expect("no random numbers from the system"))
 }
 
 pub fn check_password(p: &str) -> Result<(), String> {
@@ -217,6 +257,14 @@ pub fn check_name(n: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The user name as it may appear in the Capture Log after a failed
+/// sign-in: only a name that could be a real user name (at most 32 letters,
+/// numbers, dots, dashes or underscores), else empty. Anything else typed in
+/// the box never reaches the log, so it can't fill the disk or forge a line.
+pub fn log_name(n: &str) -> String {
+    if check_name(n).is_ok() { n.to_string() } else { String::new() }
+}
+
 pub fn token() -> String {
     let mut b = [0u8; 32];
     getrandom::getrandom(&mut b).expect("no random numbers from the system");
@@ -229,12 +277,37 @@ fn new_admin(name: &str, hash: String) -> User {
 
 impl Auth {
     pub fn load(path: &str) -> Auth {
-        let users = std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).map(from_disk).unwrap_or_default();
-        Auth { path: path.into(), users: Mutex::new(users), sessions: Mutex::new(HashMap::new()), fails: Mutex::new(HashMap::new()), use_saved: Mutex::new(None) }
+        let prev = format!("{path}.prev");
+        let (users, damaged, note) = match std::fs::read_to_string(path) {
+            // Only a missing file (and no saved copy) is a true first run.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !std::path::Path::new(&prev).exists() => (Vec::new(), false, None),
+            r => match r.ok().as_deref().and_then(parse_users) {
+                Some(u) => (u, false, None),
+                None => match std::fs::read_to_string(&prev).ok().as_deref().and_then(parse_users).filter(|u| !u.is_empty()) {
+                    Some(u) => {
+                        let bad = format!("{path}.bad-{}", crate::caplog::now());
+                        let _ = std::fs::rename(path, &bad);
+                        let _ = std::fs::copy(&prev, path);
+                        let bad_name = std::path::Path::new(&bad).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        (u, false, Some(format!("The users file (users.json) was damaged or missing. The accounts were put back from the last good copy (users.json.prev). The damaged file is kept as {bad_name}.")))
+                    }
+                    None => (Vec::new(), true, Some(format!("The users file ({path}) is damaged and there is no good copy, so nobody can sign in and setup stays closed. Fix or restore that file over SSH, or delete it to start setup again, then restart FoilGateway."))),
+                },
+            },
+        };
+        Auth { path: path.into(), users: Mutex::new(users), sessions: Mutex::new(HashMap::new()), fails: Mutex::new(HashMap::new()), use_saved: Mutex::new(None), damaged, note }
+    }
+
+    /// What had to be done when users.json was read, if anything.
+    pub fn load_note(&self) -> Option<String> {
+        self.note.clone()
     }
 
     fn save(&self, users: &[User]) -> Result<(), String> {
         use std::io::Write;
+        if self.damaged {
+            return Err("The users file is damaged. Fix it over SSH first (see the Capture Log).".into());
+        }
         let tmp = format!("{}.new", self.path);
         let text = serde_json::to_string_pretty(&to_disk(users)).map_err(|e| e.to_string())?;
         let mut o = std::fs::OpenOptions::new();
@@ -250,11 +323,24 @@ impl Auth {
         f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
         f.sync_all().map_err(|e| e.to_string())?;
         drop(f);
+        // Keep the last good file, so a damaged one can be put back.
+        if std::fs::read_to_string(&self.path).ok().as_deref().and_then(parse_users).is_some() {
+            let prev = format!("{}.prev", self.path);
+            if std::fs::copy(&self.path, &prev).is_ok() {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&prev, std::fs::Permissions::from_mode(0o600));
+                }
+            }
+        }
         std::fs::rename(&tmp, &self.path).map_err(|e| e.to_string())
     }
 
+    /// Whether accounts exist, so first-run setup must stay closed. A
+    /// damaged users file counts as having accounts.
     pub fn has_users(&self) -> bool {
-        !self.users.lock().unwrap().is_empty()
+        self.damaged || !self.users.lock().unwrap().is_empty()
     }
 
     pub fn names(&self) -> Vec<(String, String)> {
@@ -454,7 +540,10 @@ impl Auth {
         let u = &mut users[i];
         u.key_used = crate::caplog::now();
         u.key_from = ip.into();
-        let who = Who { name: u.name.clone(), admin: u.role == "admin", perms: if u.role == "admin" { vec![] } else { u.perms.clone() }, via_key: true };
+        // A-17: every key gets the same fixed access, whatever its user's
+        // role: every view and action permission, plus the protection
+        // settings web.rs::key_may names. Never accounts or the system.
+        let who = Who { name: u.name.clone(), admin: false, perms: PERMS.iter().map(|(id, ..)| id.to_string()).collect(), via_key: true };
         let mut saved = self.use_saved.lock().unwrap();
         if saved.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
             let _ = self.save(&users);
@@ -476,19 +565,53 @@ impl Auth {
     }
 
     pub fn login(&self, name: &str, password: &str, ip: &str) -> Result<String, String> {
+        self.check(name, password, ip)?;
+        Ok(self.start(name, ip))
+    }
+
+    /// A-18/D-9: a user changes their own password. It needs the current
+    /// one (same tries limit as sign-in), and then that user is signed out
+    /// everywhere except the session `keep` that made the change.
+    pub fn change_own_password(&self, name: &str, current: &str, new: &str, ip: &str, keep: &str) -> Result<(), String> {
+        check_password(new)?;
+        self.check(name, current, ip).map_err(|e| if e.starts_with("Wrong") { "Your current password is wrong.".to_string() } else { e })?;
+        self.set_password(name, new)?;
+        self.end_sessions(name, keep);
+        Ok(())
+    }
+
+    /// Signs `name` out everywhere except the session `keep` (may be empty).
+    pub fn end_sessions(&self, name: &str, keep: &str) {
+        self.sessions.lock().unwrap().retain(|t, s| s.user != name || (!keep.is_empty() && t == keep));
+    }
+
+    /// Checks a name and password for a sign-in, counting the try.
+    fn check(&self, name: &str, password: &str, ip: &str) -> Result<(), String> {
+        if self.damaged {
+            return Err("Sign-in is off because the users file is damaged. Fix it over SSH (see the Capture Log).".into());
+        }
         if self.locked(ip) {
             return Err("Too many wrong tries. Wait 5 minutes.".into());
+        }
+        // Count this try before the slow password check, so parallel tries
+        // from one address can't all get past the limit (A-9).
+        {
+            let mut f = self.fails.lock().unwrap();
+            let l = f.entry(ip.into()).or_default();
+            if l.len() >= TRIES {
+                return Err("Too many wrong tries. Wait 5 minutes.".into());
+            }
+            l.push(Instant::now());
         }
         // Users who can't sign in on the page check like an unknown name.
         let hash = self.users.lock().unwrap().iter().find(|u| u.name == name && u.web && !u.hash.is_empty()).map(|u| u.hash.clone());
         // Check something even for unknown names so timing doesn't tell.
-        let ok = verify(password, hash.as_deref().unwrap_or("$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHQ$Zm9v")) && hash.is_some();
+        let ok = verify(password, hash.as_deref().unwrap_or_else(|| decoy())) && hash.is_some();
         if !ok {
-            self.fails.lock().unwrap().entry(ip.into()).or_default().push(Instant::now());
             return Err("Wrong name or password.".into());
         }
         self.fails.lock().unwrap().remove(ip);
-        Ok(self.start(name, ip))
+        Ok(())
     }
 
     pub fn start(&self, name: &str, ip: &str) -> String {
@@ -526,6 +649,62 @@ impl Auth {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn log_name_keeps_only_real_looking_names() {
+        assert_eq!(log_name("admin"), "admin");
+        assert_eq!(log_name("admin from 10.0.0.5"), "");
+        assert_eq!(log_name(&"a".repeat(33)), "");
+        assert_eq!(log_name(""), "");
+    }
+
+    #[test]
+    fn the_decoy_is_a_real_hash_so_unknown_names_take_as_long() {
+        assert!(PasswordHash::new(decoy()).is_ok());
+        assert!(!verify("anything", decoy()));
+        let real = hash("correct horse battery").unwrap();
+        let (d, r) = (PasswordHash::new(decoy()).unwrap(), PasswordHash::new(&real).unwrap());
+        assert_eq!(d.algorithm, r.algorithm);
+        assert_eq!(d.version, r.version);
+        assert_eq!(d.params, r.params);
+        assert_eq!(d.hash.map(|h| h.len()), r.hash.map(|h| h.len()));
+    }
+
+    #[test]
+    fn only_a_few_password_checks_run_at_once() {
+        let real = hash("correct horse battery").unwrap();
+        let peak = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hs: Vec<_> = (0..6).map(|_| {
+            let (real, peak) = (real.clone(), peak.clone());
+            std::thread::spawn(move || {
+                let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let (s2, p2) = (stop.clone(), peak.clone());
+                let watch = std::thread::spawn(move || while !s2.load(std::sync::atomic::Ordering::Relaxed) {
+                    p2.fetch_max(*VERIFYING.0.lock().unwrap_or_else(|e| e.into_inner()), std::sync::atomic::Ordering::Relaxed);
+                    std::thread::yield_now();
+                });
+                verify("nope nope nope", &real);
+                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                watch.join().unwrap();
+            })
+        }).collect();
+        for h in hs { h.join().unwrap(); }
+        let p = peak.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(p >= 1 && p <= VERIFY_AT_ONCE, "peak {p}");
+    }
+
+    #[test]
+    fn parallel_wrong_tries_cant_pass_the_limit() {
+        let path = std::env::temp_dir().join(format!("fgw-race-{}.json", token()));
+        let a = std::sync::Arc::new(Auth::load(path.to_str().unwrap()));
+        a.add("tony", "longenoughpassword1").unwrap();
+        let hs: Vec<_> = (0..12).map(|_| { let a = a.clone(); std::thread::spawn(move || a.login("tony", "wrong-password-x", "10.9.9.9")) }).collect();
+        let wrong = hs.into_iter().map(|h| h.join().unwrap()).filter(|r| r.as_ref().err().is_some_and(|e| e.starts_with("Wrong"))).count();
+        assert!(wrong <= TRIES, "{wrong} tries reached the password check");
+        assert!(a.login("tony", "longenoughpassword1", "10.9.9.9").is_err(), "locked now");
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}.prev", path.display()));
+    }
 
     #[test]
     fn users_and_rate_limit() {
@@ -572,5 +751,54 @@ mod tests {
         assert_eq!(Auth::load(p).who("runner").unwrap().perms, ["firewall_view", "block_list"]);
         assert!(Auth::load(p).who("boss").unwrap().admin);
         let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod damaged_file_tests {
+    use super::*;
+
+    fn dir() -> String {
+        let d = std::env::temp_dir().join(format!("fg-auth-{}", token()));
+        std::fs::create_dir_all(&d).unwrap();
+        d.display().to_string()
+    }
+
+    #[test]
+    fn damaged_users_file_never_reopens_setup() {
+        let d = dir();
+        let p = format!("{d}/users.json");
+        std::fs::write(&p, "[{\"name\":\"tony\",\"ha").unwrap();
+        let a = Auth::load(&p);
+        assert!(a.has_users(), "setup must stay closed");
+        assert!(a.add("intruder", "longenoughpassword1").is_err());
+        assert!(a.login("intruder", "longenoughpassword1", "10.0.0.9").is_err());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "[{\"name\":\"tony\",\"ha", "damaged file left alone");
+        assert!(a.load_note().unwrap().contains("damaged"));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn missing_users_file_is_first_run() {
+        let d = dir();
+        let a = Auth::load(&format!("{d}/users.json"));
+        assert!(!a.has_users());
+        assert!(a.load_note().is_none());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn damaged_users_file_restores_last_good_copy() {
+        let d = dir();
+        let p = format!("{d}/users.json");
+        let a = Auth::load(&p);
+        a.add("tony", "longenoughpassword1").unwrap();
+        a.add("second", "longenoughpassword2").unwrap(); // first save kept as .prev
+        std::fs::write(&p, "garbage").unwrap();
+        let b = Auth::load(&p);
+        assert!(b.has_users());
+        assert!(b.login("tony", "longenoughpassword1", "10.0.0.9").is_ok());
+        assert!(b.load_note().unwrap().contains("last good copy"));
+        let _ = std::fs::remove_dir_all(d);
     }
 }

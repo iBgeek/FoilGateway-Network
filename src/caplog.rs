@@ -8,7 +8,16 @@ use std::sync::Mutex;
 
 pub struct Log {
     db: Mutex<Connection>,
+    /// Calls since the size ceiling was last checked (C-9).
+    added: std::sync::atomic::AtomicU32,
 }
+
+/// The most lines the Capture Log keeps, whatever the retention days say,
+/// so a flood of new lines (fake DHCP clients, sign-in tries) can't fill
+/// the disk that also holds the settings (C-9). About 100-200 MB at most.
+pub const MAX_ROWS: i64 = 500_000;
+/// The ceiling is checked every this many new lines, and at every prune.
+const CHECK_EVERY: u32 = 5_000;
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Row {
@@ -205,7 +214,9 @@ impl Log {
     pub fn open(path: &str) -> Result<Log, String> {
         let db = Connection::open(path).map_err(|e| format!("can't open the log: {e}"))?;
         db.execute_batch(
-            "PRAGMA journal_mode=WAL;
+            "PRAGMA auto_vacuum=INCREMENTAL;
+             PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;
              PRAGMA wal_autocheckpoint=200;
              PRAGMA journal_size_limit=1048576;
              CREATE TABLE IF NOT EXISTS events (
@@ -232,6 +243,9 @@ impl Log {
         db.execute_batch("CREATE INDEX IF NOT EXISTS ev_flow ON events(device, remote, kind);").map_err(|e|e.to_string())?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS pattern_support(alert_id INTEGER, port INTEGER, dir TEXT, handled INTEGER DEFAULT 0, PRIMARY KEY(alert_id,port,dir)); UPDATE events SET outcome='dropped' WHERE kind='block'; UPDATE events SET outcome='audit_allowed' WHERE kind='audit';").map_err(|e|e.to_string())?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS pattern_flows(alert_id INTEGER, flow TEXT, port INTEGER, dir TEXT, handled INTEGER DEFAULT 0, PRIMARY KEY(alert_id,flow)); CREATE INDEX IF NOT EXISTS pattern_flow_key ON pattern_flows(flow,handled);").map_err(|e|e.to_string())?;
+        // Today's true block count from the kernel counter (C-3): `n` drops
+        // counted on `day`, `last` the counter's value when last read.
+        db.execute_batch("CREATE TABLE IF NOT EXISTS block_tally(day INTEGER PRIMARY KEY, n INTEGER, last INTEGER);").map_err(|e|e.to_string())?;
         // Lasting "don't tell me again" rules: one row per device, address, port and direction.
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS quiet (
@@ -247,7 +261,7 @@ impl Log {
              CREATE INDEX IF NOT EXISTS quiet_lookup ON quiet(device, remote, proto, port);",
         )
         .map_err(|e| e.to_string())?;
-        let log=Log { db: Mutex::new(db) };log.reconcile_stopped_ports();Ok(log)
+        let log=Log { db: Mutex::new(db), added: Default::default() };log.reconcile_stopped_ports();Ok(log)
     }
 
     fn reconcile_stopped_ports(&self) {
@@ -274,7 +288,11 @@ impl Log {
         let by_address = kind == "block" || kind == "audit";
         let key = if by_address { format!("{kind}|{device}|{}|{}|{}", m.reason, m.remote, m.dir) } else { format!("{kind}|{device}|{text}") };
         let item = if by_address { port_item(&m.proto, m.port) } else { String::new() };
-        let db = self.db();
+        let conn = self.db();
+        // One commit for the whole line, not one per statement (C-5).
+        let Ok(tx) = conn.unchecked_transaction() else { return };
+        let db = &*tx;
+        let outcome=if kind=="block"{"dropped"}else if kind=="audit"{"audit_allowed"}else{match m.outcome.as_str(){"forwarded"=>"forwarded","audit_allowed"=>"audit_allowed","dropped"=>"dropped",_=>"unknown"}};
         let found: Option<(i64, String, String)> = db.query_row("SELECT id, COALESCE(ports,''), COALESCE(domain,'') FROM events WHERE day = ?1 AND key = ?2", params![day, key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok();
         if let Some((id, ports, domain)) = &found {
             let _ = db.execute("UPDATE events SET count = count + 1, last = ?1 WHERE id = ?2", params![at, id]);
@@ -287,22 +305,22 @@ impl Log {
         }
         if found.is_none() {
             let _ = db.execute(
-                "INSERT INTO events (first, last, day, kind, device, text, key, count, reason, remote, proto, port, dir, ports, domain) VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-                params![at, day, kind, device, text, key, m.reason, m.remote, m.proto, m.port, m.dir, item, m.domain],
+                "INSERT INTO events (first, last, day, kind, device, text, key, count, reason, remote, proto, port, dir, ports, domain, outcome) VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                params![at, day, kind, device, text, key, m.reason, m.remote, m.proto, m.port, m.dir, item, m.domain, outcome],
             );
+        } else {
+            let _=db.execute("UPDATE events SET outcome=?1 WHERE day=?2 AND key=?3",params![outcome,day,key]);
         }
-        let outcome=if kind=="block"{"dropped"}else if kind=="audit"{"audit_allowed"}else{match m.outcome.as_str(){"forwarded"=>"forwarded","audit_allowed"=>"audit_allowed","dropped"=>"dropped",_=>"unknown"}};
-        let _=db.execute("UPDATE events SET outcome=?1 WHERE day=?2 AND key=?3",params![outcome,day,key]);
         if kind=="block" && m.dir=="in" && matches!(m.proto.as_str(),"tcp"|"udp") && m.port>0 {
             let prefix=format!("{} on the router side tried {} {} on %",m.remote,m.proto,m.port);
             let _=db.execute("UPDATE events SET handled=1 WHERE kind='device' AND handled=0 AND device=?1 AND COALESCE(reason,'')='' AND text LIKE ?2 AND last<=?3",params![device,prefix,at]);
         }
         let id = found.as_ref().map(|(id, _, _)| *id).unwrap_or_else(|| db.last_insert_rowid());
-        let quiet_this = quiet_exists(&db, device, &m.remote, &m.proto, m.port, &m.dir, "");
-        let all_quiet = match get_row(&db, id) {
+        let quiet_this = quiet_exists(db, device, &m.remote, &m.proto, m.port, &m.dir, "");
+        let all_quiet = match get_row(db, id) {
             Some(row) => {
                 let keys = row_quiet_keys(&row);
-                !keys.is_empty() && keys.iter().all(|(dev, rem, proto, port, dir, extra)| quiet_exists(&db, dev, rem, proto, *port, dir, extra))
+                !keys.is_empty() && keys.iter().all(|(dev, rem, proto, port, dir, extra)| quiet_exists(db, dev, rem, proto, *port, dir, extra))
             }
             None => quiet_this,
         };
@@ -312,7 +330,11 @@ impl Log {
             // A repeat is worth a look again only when this exact tuple was not marked quiet.
             let _ = db.execute("UPDATE events SET handled = 0 WHERE id = ?1 AND kind IN ('audit','alert','block')", params![id]);
         }
-        drop(db);
+        let _ = tx.commit();
+        drop(conn);
+        if found.is_none() {
+            self.added_one();
+        }
         // Stopped alerts, port sightings and quiet tuples stay off the dashboard and out of notifications.
         if !quiet_this && !(kind == "alert" && outcome == "dropped") && !(kind == "device" && m.reason == "port_observed") {
             crate::notify::event_at(kind, device, text, Some(id));
@@ -399,7 +421,7 @@ impl Log {
         let tx=db.transaction().map_err(|e|e.to_string())?;
         // Persist the subject cooldown across observer/process restarts. Scope
         // includes direction and service; another remote/port remains visible.
-        let recent: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM events WHERE kind='alert' AND device=?1 AND remote=?2 AND reason=?3 AND dir=?4 AND port=?5 AND last>?6 AND last<=?7)", params![a.mac, a.remote, a.reason, dir, port, at.saturating_sub(300), at], |r| r.get(0)).map_err(|e|e.to_string())?;
+        let recent: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM events WHERE kind='alert' AND device=?1 AND remote=?2 AND reason=?3 AND dir=?4 AND port=?5 AND last>?6 AND last<=?7)", params![a.mac, a.remote, a.reason, dir, port, at.saturating_sub(if a.reason == "possible_scan" { 3600 } else { 300 }), at], |r| r.get(0)).map_err(|e|e.to_string())?;
         if recent { return Ok(false) }
         let key = format!("pattern|{}|{}|{}|{dir}|{port}|{at}", a.mac, a.remote, a.reason);
         tx.execute("INSERT INTO events(first,last,day,kind,device,text,key,count,reason,remote,proto,port,dir,ports,outcome) VALUES(?1,?1,?2,'alert',?3,?4,?5,?6,?7,?8,'tcp',?9,?10,?11,?12)", params![at, (at/86400).to_string(), a.mac, text, key, a.count as i64, a.reason, a.remote, port, dir, ports, if a.audit { "audit_allowed" } else { "forwarded" }]).map_err(|e|e.to_string())?;
@@ -537,7 +559,41 @@ impl Log {
         self.db().execute("DELETE FROM quiet WHERE remote = ?1", params![remote]).unwrap_or(0)
     }
 
+    /// A try refused because its address is locked out after too many wrong
+    /// ones. These skip the password check, so they come fast: they only bump
+    /// one line per address per day, whatever name was typed, and only that
+    /// line's first try is sent on as a notification.
+    pub fn auth_locked(&self, ip: &str) {
+        if ip.is_empty() {
+            return;
+        }
+        let at = now();
+        let day = (at / 86400).to_string();
+        let key = format!("alert||auth||{ip}|locked");
+        let db = self.db();
+        let bumped = db.execute("UPDATE events SET count = count + 1, last = ?1 WHERE day = ?2 AND key = ?3", params![at, day, key]).unwrap_or(0);
+        if bumped > 0 {
+            return;
+        }
+        let text = format!("Sign-in tries from {ip} were refused: too many wrong tries, so that address is locked out for a while.");
+        let _ = db.execute(
+            "INSERT INTO events (first, last, day, kind, device, text, key, count, reason, remote, domain) VALUES (?1, ?1, ?2, 'alert', '', ?3, ?4, 1, 'auth', ?5, '')",
+            params![at, day, text, key, ip],
+        );
+        let id: i64 = db.query_row("SELECT id FROM events WHERE day = ?1 AND key = ?2", params![day, key], |r| r.get(0)).unwrap_or(0);
+        let quiet = quiet_exists(&db, "", ip, "", 0, "", "");
+        if quiet {
+            let _ = db.execute("UPDATE events SET handled = 1 WHERE id = ?1", params![id]);
+        }
+        drop(db);
+        if !quiet {
+            crate::notify::event_at("alert", "", &text, (id > 0).then_some(id));
+        }
+    }
+
     /// A failed sign-in or wrong API key, with the source address (and user, when known) kept apart so a quiet rule can target them.
+    /// Callers pass only a checked user name (see `auth::log_name`), so the
+    /// typed text can't grow the log or forge the line.
     pub fn auth_alert(&self, user: &str, ip: &str, text: &str) {
         if ip.is_empty() {
             self.note("alert", text);
@@ -562,6 +618,9 @@ impl Log {
             let _ = db.execute("UPDATE events SET handled = 0 WHERE id = ?1", params![id]);
         }
         drop(db);
+        if bumped == 0 {
+            self.added_one();
+        }
         if !quiet {
             crate::notify::event_at("alert", "", text, (id > 0).then_some(id));
         }
@@ -587,6 +646,9 @@ impl Log {
         }
         let id: i64 = db.query_row("SELECT id FROM events WHERE day = ?1 AND key = ?2", params![day, key], |r| r.get(0)).unwrap_or(0);
         drop(db);
+        if bumped == 0 {
+            self.added_one();
+        }
         crate::notify::event_at(kind, device, text, (id > 0).then_some(id));
     }
 
@@ -725,6 +787,7 @@ impl Log {
     }
 
     /// Total blocked packets logged since `since`, the number shown on every page.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn blocked_between(&self, from: i64, to: i64) -> i64 {
         self.db().query_row(
             "SELECT COALESCE(SUM(count),0) FROM events WHERE kind='block' AND last >= ?1 AND last < ?2",
@@ -732,14 +795,53 @@ impl Log {
             |r| r.get(0),
         ).unwrap_or(0)
     }
+    /// Adds the drops the kernel counted since the last read to `day`'s
+    /// total. The counter starts again at 0 whenever the rules are loaded
+    /// again, so a value below the last one means everything in it is new.
+    pub fn tally_blocks(&self, day: i64, counter: u64) {
+        let counter = counter.min(i64::MAX as u64) as i64;
+        let db = self.db();
+        let last: Option<i64> = db.query_row("SELECT last FROM block_tally ORDER BY day DESC LIMIT 1", [], |r| r.get(0)).ok();
+        if last == Some(counter) {
+            return;
+        }
+        let delta = match last { Some(l) if counter >= l => counter - l, _ => counter };
+        let _ = db.execute("INSERT INTO block_tally(day, n, last) VALUES (?1, ?2, ?3) ON CONFLICT(day) DO UPDATE SET n = n + ?2, last = ?3", params![day, delta, counter]);
+        let _ = db.execute("DELETE FROM block_tally WHERE day < ?1", params![day - 31 * 86400]);
+    }
+
+    /// Drops counted by the kernel on `day`, if any were tallied.
+    pub fn blocks_counted(&self, day: i64) -> Option<i64> {
+        self.db().query_row("SELECT n FROM block_tally WHERE day = ?1", params![day], |r| r.get(0)).ok()
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn blocked_since(&self, since: i64) -> i64 {
         self.db().query_row("SELECT COALESCE(SUM(count),0) FROM events WHERE kind='block' AND last >= ?1", params![since], |r| r.get(0)).unwrap_or(0)
     }
 
-    /// Block counts used for the "Likely attack" / higher-than-usual card.
+    /// Logged blocks today, yesterday, and the same two without expected
+    /// policy noise (see `blocked_alarm_between`), in one pass (C-21).
+    pub fn blocked_sums(&self, midnight: i64) -> (i64, i64, i64, i64) {
+        self.db()
+            .query_row(
+                "SELECT COALESCE(SUM(CASE WHEN last >= ?1 THEN count END),0),
+                        COALESCE(SUM(CASE WHEN last < ?1 THEN count END),0),
+                        COALESCE(SUM(CASE WHEN last >= ?1 AND reason NOT IN ('telemetry','devlan','devblock') THEN count END),0),
+                        COALESCE(SUM(CASE WHEN last < ?1 AND reason NOT IN ('telemetry','devlan','devblock') THEN count END),0)
+                 FROM events WHERE kind='block' AND last >= ?2",
+                params![midnight, midnight.saturating_sub(86400)],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap_or((0, 0, 0, 0))
+    }
+
+    /// Block counts kept for API users (the dashboard no longer has a
+    /// "Likely attack" card; see 02-daily-use.md, Blocked Today).
     /// Skips expected policy noise: telemetry retries and devices set to
     /// Local Network Only / Block All hammering outbound (devlan/devblock).
     /// Inbound and list/country blocks still count.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn blocked_alarm_between(&self, from: i64, to: i64) -> i64 {
         self.db().query_row(
             "SELECT COALESCE(SUM(count),0) FROM events WHERE kind='block' AND last >= ?1 AND last < ?2              AND reason NOT IN ('telemetry','devlan','devblock')",
@@ -747,6 +849,7 @@ impl Log {
             |r| r.get(0),
         ).unwrap_or(0)
     }
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn blocked_alarm_since(&self, since: i64) -> i64 {
         self.db().query_row(
             "SELECT COALESCE(SUM(count),0) FROM events WHERE kind='block' AND last >= ?1              AND reason NOT IN ('telemetry','devlan','devblock')",
@@ -767,10 +870,65 @@ impl Log {
         total.saturating_mul(120)
     }
 
+    /// How many lines keeping only `keep_days` days would delete.
+    pub fn count_older(&self, keep_days: i64) -> i64 {
+        self.db().query_row("SELECT COUNT(*) FROM events WHERE last < ?1", params![now() - keep_days * 86400], |r| r.get(0)).unwrap_or(0)
+    }
+
+    /// Counts a new line; every `CHECK_EVERY` lines, holds the log under
+    /// its size ceiling.
+    fn added_one(&self) {
+        use std::sync::atomic::Ordering;
+        if self.added.fetch_add(1, Ordering::Relaxed) + 1 >= CHECK_EVERY {
+            self.added.store(0, Ordering::Relaxed);
+            self.cap_rows(MAX_ROWS);
+        }
+    }
+
+    /// Keeps at most `max` lines. Over that, the oldest DHCP lines go first,
+    /// then the oldest of any kind, down to nine tenths of `max`, and one
+    /// alert a day says so. Returns how many lines were removed.
+    pub fn cap_rows(&self, max: i64) -> i64 {
+        let db = self.db();
+        let total: i64 = db.query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0)).unwrap_or(0);
+        if total <= max {
+            return 0;
+        }
+        let mut excess = total - max * 9 / 10;
+        let mut removed = 0;
+        for q in [
+            "DELETE FROM events WHERE id IN (SELECT id FROM events WHERE kind = 'dhcp' ORDER BY last LIMIT ?1)",
+            "DELETE FROM events WHERE id IN (SELECT id FROM events ORDER BY last LIMIT ?1)",
+        ] {
+            if excess <= 0 {
+                break;
+            }
+            let n = db.execute(q, params![excess]).unwrap_or(0) as i64;
+            excess -= n;
+            removed += n;
+        }
+        let _ = db.execute_batch("DELETE FROM pattern_flows WHERE alert_id NOT IN (SELECT id FROM events); DELETE FROM pattern_support WHERE alert_id NOT IN (SELECT id FROM events);");
+        drop(db);
+        if removed > 0 {
+            self.note("alert", &format!("The Capture Log reached its limit of {max} lines, so the oldest lines were removed early. Something on the network may be sending a flood of new log lines; check the newest lines."));
+        }
+        removed
+    }
+
     pub fn prune(&self, keep_days: i64) {
+        self.cap_rows(MAX_ROWS);
         let db = self.db();
         let _ = db.execute("DELETE FROM events WHERE last < ?1", params![now() - keep_days * 86400]);
         let _=db.execute_batch("DELETE FROM pattern_flows WHERE alert_id NOT IN (SELECT id FROM events); DELETE FROM pattern_support WHERE alert_id NOT IN (SELECT id FROM events);");
+        // Give freed space back to the disk (C-4). A log made before this
+        // build has no incremental vacuum until one full VACUUM, done only
+        // once at least half the file is free space.
+        let n = |q: &str| db.query_row(q, [], |r| r.get::<_, i64>(0)).unwrap_or(0);
+        if n("PRAGMA auto_vacuum") == 2 {
+            let _ = db.execute_batch("PRAGMA incremental_vacuum;");
+        } else if n("PRAGMA freelist_count") * 2 > n("PRAGMA page_count") {
+            let _ = db.execute_batch("VACUUM;");
+        }
         // Hand the WAL back to the main file and cut it to nothing, so it
         // can't creep up on a small flash disk.
         let _ = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
@@ -780,6 +938,141 @@ impl Log {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn block_sums_in_one_pass_match_the_separate_ones() {
+        let log = Log::open(":memory:").unwrap();
+        let mid = 100 * 86400;
+        for (at, reason) in [(mid - 500, "wan"), (mid - 400, "telemetry"), (mid + 5, "wan"), (mid + 6, "devlan"), (mid - 90000, "wan")] {
+            let m = Meta { reason: reason.into(), remote: format!("1.1.1.{}", at % 200), proto: "tcp".into(), port: 80, dir: "in".into(), ..Default::default() };
+            log.add_block("block", "aa:bb", "x", at, 0, &m);
+        }
+        let want = (log.blocked_since(mid), log.blocked_between(mid - 86400, mid), log.blocked_alarm_since(mid), log.blocked_alarm_between(mid - 86400, mid));
+        assert_eq!(log.blocked_sums(mid), want);
+        assert_eq!(want, (2, 2, 1, 1));
+    }
+
+    #[test]
+    fn kernel_block_count_survives_reloads_and_days() {
+        let dir = std::env::temp_dir().join(format!("fgw-tally-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("t.db");
+        let _ = std::fs::remove_file(&path);
+        let log = Log::open(path.to_str().unwrap()).unwrap();
+        assert_eq!(log.blocks_counted(86400), None);
+        log.tally_blocks(86400, 500);
+        log.tally_blocks(86400, 800);
+        log.tally_blocks(86400, 800);
+        assert_eq!(log.blocks_counted(86400), Some(800));
+        log.tally_blocks(86400, 30); // rules loaded again: counter restarted
+        assert_eq!(log.blocks_counted(86400), Some(830));
+        log.tally_blocks(2 * 86400, 100); // next day gets only what is new
+        assert_eq!((log.blocks_counted(86400), log.blocks_counted(2 * 86400)), (Some(830), Some(70)));
+        drop(log);
+        let log = Log::open(path.to_str().unwrap()).unwrap();
+        assert_eq!(log.blocks_counted(2 * 86400), Some(70), "kept across a restart");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_log_is_held_under_its_line_ceiling() {
+        let log = Log::open(":memory:").unwrap();
+        for i in 0..120 {
+            log.add("dhcp", &format!("02:00:00:00:00:{i:02x}"), "DHCP DISCOVER", 1000 + i, 0);
+        }
+        for i in 0..40 {
+            log.add("setting", "", &format!("change {i}"), 2000 + i, 0);
+        }
+        assert_eq!(log.cap_rows(200), 0, "under the ceiling nothing goes");
+        let removed = log.cap_rows(100);
+        // 160 lines -> 90 kept: DHCP lines go first; plus one alert saying so.
+        assert_eq!(removed, 70);
+        assert_eq!(log.rows("setting", "", 0, 100).len(), 40, "other kinds kept while DHCP lines remain");
+        assert_eq!(log.rows("alert", "", 0, 100).len(), 1);
+        let removed = log.cap_rows(30);
+        assert!(removed > 0);
+        assert_eq!(log.rows("dhcp", "", 0, 1000).len(), 0);
+        assert!(log.db().query_row("SELECT COUNT(*) FROM events", [], |r| r.get::<_, i64>(0)).unwrap() <= 30);
+        log.cap_rows(30);
+        log.add("setting", "", "x", 5000, 0);
+        log.add("setting", "", "y", 5001, 0);
+        log.add("setting", "", "z", 5002, 0);
+        log.add("setting", "", "w", 5003, 0);
+        log.cap_rows(30);
+        assert_eq!(log.rows("alert", "", 0, 100).iter().filter(|r| r.text.contains("limit of 30")).count(), 1, "the same alert line, counted");
+    }
+
+    #[test]
+    fn pruning_gives_the_space_back() {
+        let dir = std::env::temp_dir().join(format!("caplog-vac-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("c.db");
+        let size = || std::fs::metadata(&path).unwrap().len();
+        {
+            // A log from before this build: no incremental vacuum.
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch("PRAGMA auto_vacuum=NONE; CREATE TABLE t(x);").unwrap();
+        }
+        let log = Log::open(path.to_str().unwrap()).unwrap();
+        for i in 0..3000 {
+            let m = Meta { reason: "wan".into(), remote: format!("10.{}.{}.1", i / 250, i % 250), proto: "tcp".into(), port: 80, dir: "in".into(), ..Default::default() };
+            log.add_block("block", "aa:bb", &"x".repeat(200), 1000 + i, 0, &m);
+        }
+        log.db().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
+        let big = size();
+        assert_eq!(log.count_older(1), 3000);
+        log.prune(1);
+        assert_eq!(log.count_older(1), 0);
+        let small = size();
+        assert!(small * 4 < big, "{big} -> {small}");
+        assert_eq!(log.db().query_row("PRAGMA auto_vacuum", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
+        drop(log);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_block_flood() {
+        let dir = std::env::temp_dir().join(format!("caplog-bench-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = Log::open(dir.join("c.db").to_str().unwrap()).unwrap();
+        let t = std::time::Instant::now();
+        for i in 0..2000u32 {
+            let m = Meta { reason: "wan".into(), remote: format!("1.2.{}.{}", i % 7, i % 13), proto: "tcp".into(), port: (i % 50) as u16 + 1, dir: "in".into(), ..Default::default() };
+            log.add_block("block", "aa:bb", "x", 1000 + i as i64, 0, &m);
+        }
+        println!("BENCH 2000 blocks: {:?}", t.elapsed());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn locked_out_sign_in_tries_bump_one_line_per_address() {
+        let log = Log::open(":memory:").unwrap();
+        for _ in 0..500 {
+            log.auth_locked("10.0.0.9");
+        }
+        log.auth_locked("10.0.0.8");
+        let rows = log.rows("alert", "", 0, 100);
+        assert_eq!(rows.len(), 2);
+        let r = rows.iter().find(|r| r.remote == "10.0.0.9").unwrap();
+        assert_eq!(r.count, 500);
+        assert_eq!(r.reason, "auth");
+        assert!(r.text.len() < 200);
+    }
+
+    #[test]
+    fn failed_sign_ins_with_unusable_names_share_one_line() {
+        let log = Log::open(":memory:").unwrap();
+        for i in 0..300 {
+            let typed = format!("{}{i}", "x".repeat(10_000));
+            let name = crate::auth::log_name(&typed);
+            assert!(name.is_empty());
+            log.auth_alert(&name, "10.0.0.5", "Failed sign-in for a name that can't be a user name from 10.0.0.5.");
+        }
+        let rows = log.rows("alert", "", 0, 100);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].count, 300);
+    }
 
     #[test]fn handled_port_is_removed_from_alert_presentation_not_raw_history(){let log=Log::open(":memory:").unwrap();let a=pattern_alert("8.8.8.8");log.pattern(&a,1000,"unresolved sweep").unwrap();log.handle_stopped_alerts(&a.mac,&Meta{remote:a.remote.clone(),proto:"tcp".into(),port:80,dir:"out".into(),..Default::default()});assert_eq!(log.rows("alert","",0,10)[0].ports,"tcp 443");assert_eq!(log.rows("","",0,10)[0].ports,"tcp 80,tcp 443");}
     #[test]fn pruning_old_events_removes_orphan_pattern_support(){let log=Log::open(":memory:").unwrap();log.pattern(&pattern_alert("8.8.8.8"),1,"old").unwrap();log.prune(1);assert_eq!(log.db().query_row("SELECT COUNT(*) FROM pattern_support",[],|r|r.get::<_,i64>(0)).unwrap(),0);assert_eq!(log.db().query_row("SELECT COUNT(*) FROM pattern_flows",[],|r|r.get::<_,i64>(0)).unwrap(),0);}

@@ -20,6 +20,8 @@ pub struct Tracker {
     last: HashMap<Key, u64>,
     current: Vec<Traffic>,
     at: Option<Instant>,
+    /// Seconds between the last two samples: `bytes` covers this long (C-13).
+    secs: f64,
 }
 
 pub fn public_ip(ip: IpAddr) -> bool {
@@ -64,12 +66,18 @@ impl Tracker {
             })
             .collect();
         self.last = counters;
+        self.secs = self.at.map_or(0.0, |t| at.saturating_duration_since(t).as_secs_f64());
         self.at = Some(at);
+    }
+    /// How many seconds the current byte counts cover (0 when unknown).
+    pub fn secs(&self) -> f64 {
+        self.secs
     }
     pub fn invalidate(&mut self) {
         self.last.clear();
         self.current.clear();
         self.at = None;
+        self.secs = 0.0;
     }
     pub fn current(&self, at: Instant) -> Vec<Traffic> {
         if self
@@ -140,6 +148,18 @@ mod tests {
             remote: "8.8.8.8".into(),
             inbound: false,
         }
+    }
+    #[test]
+    fn the_sample_interval_is_known_for_rates() {
+        let mut t = Tracker::default();
+        let at = Instant::now();
+        assert_eq!(t.secs(), 0.0);
+        t.sample(HashMap::from([(key(), 100)]), at);
+        t.sample(HashMap::from([(key(), 400)]), at + Duration::from_millis(2500));
+        assert!((t.secs() - 2.5).abs() < 1e-9);
+        assert_eq!(t.current(at + Duration::from_millis(2500))[0].bytes, 300);
+        t.invalidate();
+        assert_eq!(t.secs(), 0.0);
     }
     #[test]
     fn delta_reset_quiet_and_expiry() {

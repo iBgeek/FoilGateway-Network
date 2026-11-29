@@ -57,17 +57,17 @@ When Threat Lists or Block Encrypted DNS (Port 853) are On, a notice about encry
 - **On** - threat list addresses are blocked.
 - **Off** - connections to threat-list addresses pass unless another rule stops them.
 
-**Block Encrypted DNS (Port 853)** - stops DNS over TLS on port 853. Off by default and in the Normal protection level. On in FortNox.
+**Block Encrypted DNS (Port 853)** - stops DNS over TLS on port 853. Off by default and in the Normal protection level. On in FortNox. It applies to every device, including Trusted devices, Whitelist addresses and Allows.
 
 - **On** - port 853 is blocked through the gateway. Devices set to require DNS over TLS (for example Android Private DNS set to a provider name) cannot look up names.
 - **Off** - port 853 passes through the gateway.
 
-**Strict Outbound** - allows only new outbound traffic that matches your rules.
+**Strict Outbound** - devices can start new connections only for DNS, the ports they were already using when it was turned on (the last 30 days), their own Allows, the Whitelist, and Trusted devices. Anything new, such as a new app using a different port, is blocked until you add an Allow on the Troubleshooter (Allow This Address). Black, Threat, Country, VPN and DoT blocks still apply to the ports kept open. Turning it on shows how many ports stay open and asks first. Turning it off and on again takes a fresh list.
 
 - **On** - new outbound that matches no rule is blocked. Blocked apps can be allowed from Devices → Troubleshooter.
 - **Off** - new outbound follows Whitelist, Blacklist, threat lists, geo, Ports, and the other Hardening settings only.
 
-**Block VPN Ports** - stops common VPN / WireGuard ports (51820, 1194, 500, 4500).
+**Block VPN Ports** - stops VPNs that use their standard ports: WireGuard (UDP 51820), OpenVPN (UDP 1194) and IPsec (UDP 500 and 4500). It does not stop every VPN: many VPN apps use other ports, such as 443, and still work. It applies to every device, including Trusted devices, Whitelist addresses and Allows.
 
 - **On** - those ports are blocked through the gateway.
 - **Off** - those ports pass through the gateway.
@@ -79,21 +79,21 @@ When Threat Lists or Block Encrypted DNS (Port 853) are On, a notice about encry
 
 **Whitelist Expiry For Auto Allows** - time limit for Allows created from Audit or the Troubleshooter. Default Off.
 
-- **On** - those Allows expire after 30 days.
+- **On** - Allows for an address expire after 30 days. Opening a port for a device, or taking an entry off its deny list, never expires, so those show a single Allow button.
 - **Off** - those Allows stay until you remove them.
 
 **Allow · Permanent** - creates an Allow that stays until you remove it, whether Whitelist Expiry is On or Off.
 
-**Stronger Device Identity** - remembers hostname and DHCP fingerprint hints when a phone rotates its private MAC. Default Off.
+**Stronger Device Identity** - when a phone switches to a new private MAC address, it keeps its earlier name sooner: once the old address has been quiet for 30 seconds instead of 60. It matches by the same IP address or host name. The device's setting is not copied. Default Off.
 
 - **On** - those hints are used for returning devices.
 
 **Deeper Detection** - looks for port sweeps and repeated TCP connection failures in traffic passing through the gateway. Default Off.
 
-- **On** - checks forwarded TCP connections for port sweeps and repeated connection failures.
+- **On** - checks forwarded TCP connections for port sweeps, repeated connection failures and fan-outs (one port tried across many addresses).
 - **Off** - stops new checks and clears pending attempts. Capture Log history stays.
 
-A port sweep is twelve different ports tried on one remote address within sixty seconds. Repeated connection failures are eight refused or unanswered attempts to one service within sixty seconds. An unanswered attempt has had no observed connection reply for ten seconds while observation is healthy. Retransmissions count as the same attempt.
+A port sweep is twelve different ports tried on one remote address within sixty seconds. Repeated connection failures are eight refused or unanswered attempts to one service within sixty seconds. A fan-out is one port tried on twenty or more different addresses within sixty seconds, with every attempt refused or unanswered: the way worms and network scans spread. An unanswered attempt has had no observed connection reply for ten seconds while observation is healthy. Retransmissions count as the same attempt. Detection checks up to about 500 new connections at a time. A burst bigger than that, such as a fast scan, is too much to check one by one: alerts already found stay, and one possible-scan alert names the device and remote address that sent the most (at most one per source per hour).
 
 Already blocked traffic and traffic covered by an Allow, Trusted, Whitelist, infrastructure or open-port rule are excluded. Traffic allowed by Audit is still checked.
 
@@ -108,6 +108,17 @@ New warnings for the same subject have a five-minute cooldown. A later successfu
 - **Normal** - the device starts with the Normal device policy.
 - **Local Network Only** - the device starts with the Local Network Only device policy.
 
+## Other Traffic
+
+**Other Traffic** - frames that aren't IP, such as LLDP, Spanning Tree, 802.1X or Wake-on-LAN. The page lists each type seen, which devices sent it, how many packets and how much data, and when it was last seen. Hover over Sent By to see each device's own counts.
+
+- **Allowed** - the default for every type. Click to block it; a confirmation lists the devices that use it.
+- **Blocked** - every port drops the type, both ways. Click to allow it again.
+
+IPv4, IPv6, ARP, VLAN and PPPoE aren't listed because the IP rules already check them. Block Everything blocks every type. The first time a device sends a new type, the Log gets a note.
+
+**Opening it:** Firewall → Other Traffic.
+
 ## Best Practices
 
 **Best Practices** - Firewall → Best Practices. You will be presented with several questions. After which you will be given a list of best practices that match your answers and an opportunity to instate those changes or ignore the recommendations.
@@ -120,7 +131,7 @@ New warnings for the same subject have a five-minute cooldown. A later successfu
 
 ## Whitelist and Blacklist
 
-**Whitelist** - always lets the listed hosts, URLs, or addresses through. Whitelist beats telemetry blocks, Blacklist, threat lists, and countries. Local Network Only and Block Everything still apply when a Whitelist entry is present. Names are looked up again every few minutes. Every address a name ever had stays in. When Whitelist Expiry is On, Allows created from Audit or the Troubleshooter expire after 30 days unless you used Allow · Permanent.
+**Whitelist** - always lets the listed hosts, URLs, or addresses through. Whitelist beats telemetry blocks, Blacklist, threat lists, and countries. Local Network Only and Block Everything still apply when a Whitelist entry is present. Names are looked up again every few minutes. A name becomes the addresses it resolves to, and an address not seen for 30 days is dropped. Sites on shared servers (big hosting and CDN companies) can share addresses, so listing one can also block or allow another site on the same servers; the list says when two listed sites share addresses. When Whitelist Expiry is On, Allows created from Audit or the Troubleshooter expire after 30 days unless you used Allow · Permanent.
 
 **Blacklist** - always stops the listed hosts, URLs, or addresses, both ways. Trusted devices skip the Blacklist.
 
@@ -133,7 +144,7 @@ New warnings for the same subject have a five-minute cooldown. A later successfu
 **Buttons on each row:**
 
 - **Allow · Permanent** - keeps that destination allowed. The Allow stays until you remove it.
-- **Keep Blocking** - the destination stays blocked once Audit is off.
+- **Mark Handled** - marks those lines as looked at without allowing anything. When Audit is off, the normal rules block that destination again.
 
 **Leave Audit · Apply Normal** applies the Normal protection level. A list of the settings that will change is shown with OK or Cancel.
 

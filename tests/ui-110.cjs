@@ -2,11 +2,11 @@
 const fs=require('fs'),path=require('path'),http=require('http'),{spawn}=require('child_process'),assert=require('assert'),puppeteer=require('puppeteer-core');
 const ROOT=path.resolve(__dirname,'..'),OUT=path.resolve(process.env.OUT||path.join(ROOT,'versions/1.1.0/verification/ui'));
 const ASSETS=path.resolve(process.env.ASSET_ROOT||path.join(ROOT,'assets')),marketing=process.env.MARKETING==='1';fs.mkdirSync(OUT,{recursive:true});let stressSpeedResults=false;
-const fixture=spawn('node',['-e',`const f=require(${JSON.stringify(path.join(ROOT,'_notes/marketing-1.0.0/fixtures.js'))});
+const fixture=spawn('node',['-e',`const f=require(${JSON.stringify(path.join(ROOT,'tests/fixtures/marketing/fixtures.js'))});
 if(!${marketing}){f.status.wan_bps=[8*9999.99e9,8*999999.99];f.status.lan_bps=[8*999999999.99,0];}
 f.status.version='1.1.0';f.status.blocked_alarm_today=500;f.status.blocked_alarm_usual=20;f.status.alarm_quiet=false;
 f.alerts.splice(0,f.alerts.length,...f.alerts.filter(a=>a.kind==='device'));
-require(${JSON.stringify(path.join(ROOT,'_notes/marketing-1.0.0/server.js'))})`],{env:{...process.env,PORT:'18771'},stdio:'ignore'});
+require(${JSON.stringify(path.join(ROOT,'tests/fixtures/marketing/server.js'))})`],{env:{...process.env,PORT:'18771'},stdio:'ignore'});
 const proxy=http.createServer((req,res)=>{
  if(req.url==='/settings'){res.setHeader('content-type','text/html');return res.end(fs.readFileSync(path.join(ASSETS,'page.html'),'utf8').replace('{title}','Network & Access').replace('{name}','settings').replace('{extra}',''));}
  const staticFiles={'/s/app.js':['app.js','application/javascript'],'/s/style.css':['style.css','text/css'],'/s/land.js':['land.js','application/javascript']};
@@ -16,7 +16,7 @@ const proxy=http.createServer((req,res)=>{
  http.get('http://127.0.0.1:18771'+req.url,r=>{res.writeHead(r.statusCode,r.headers);r.pipe(res)}).on('error',()=>{res.statusCode=503;res.end('fixture starting')});
 });
 (async()=>{
- await new Promise(r=>proxy.listen(18772,'127.0.0.1',r));const browser=await puppeteer.launch({executablePath:'/usr/bin/google-chrome',headless:true,args:['--no-sandbox','--disable-background-networking']});const page=await browser.newPage(),errors=[],report=[];page.on('pageerror',e=>errors.push(e.message));
+ await new Promise(r=>proxy.listen(18772,'127.0.0.1',r));const browser=await puppeteer.launch({executablePath:process.env.CHROME||'/usr/bin/google-chrome',headless:true,args:['--no-sandbox','--disable-background-networking']});const page=await browser.newPage(),errors=[],report=[];page.on('pageerror',e=>errors.push(e.message));
  try{
  for(const width of [2880,1920,1440,1024,768,390]){
   await page.setViewport({width,height:1200,deviceScaleFactor:1});await page.goto('http://127.0.0.1:18772/',{waitUntil:'networkidle0'});await page.waitForSelector('.cards.stats');assert.equal(await page.$('#internet-speed-test'),null,'No speed test on dashboard');

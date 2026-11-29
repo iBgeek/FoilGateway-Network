@@ -184,6 +184,8 @@ pub struct Inbound {
     pub mac: Option<String>,
     pub on: bool,
     pub lan_off: bool,
+    /// Only multicast from the router side (profile discovery, B-13).
+    pub group: bool,
 }
 
 /// Everything the rules are built from, with names already turned into
@@ -209,6 +211,8 @@ pub struct Plan {
     pub audit: Vec<String>,
     /// Fail-closed new outbound from the LAN side.
     pub strict_outbound: bool,
+    /// With strict: ports devices already used before it was turned on.
+    pub strict_ports: Vec<(String, u16)>,
     /// When false, block all IPv6 forwarding across the bridge.
     pub ipv6_enabled: bool,
     /// Block WireGuard / common VPN UDP ports.
@@ -220,6 +224,8 @@ pub struct Plan {
     /// on 443 is still not solved by this flag alone.
     pub dns_proxy: bool,
     pub deep_detect: bool,
+    /// Ethernet types that aren't IP, blocked on every port (l2.rs; 0 = 802.3 LLC).
+    pub l2_block: Vec<u16>,
 }
 
 impl Default for Plan {
@@ -239,11 +245,13 @@ impl Default for Plan {
             inbound: vec![],
             audit: vec![],
             strict_outbound: false,
+            strict_ports: vec![],
             ipv6_enabled: true,
             block_vpn: false,
             block_dot: false,
             dns_proxy: false,
             deep_detect: false,
+            l2_block: vec![],
         }
     }
 }
@@ -253,6 +261,7 @@ impl Default for Plan {
 pub const REASONS: &[(&str, &str)] = &[
     ("mode", "Block everything is on"),
     ("lanonly", "LAN only is on"),
+    ("ipv6", "Block IPv6 is on"),
     ("devblock", "device is set to Block all"),
     ("devlan", "device is set to LAN only"),
     ("devdeny", "on this device's deny list"),
@@ -265,10 +274,13 @@ pub const REASONS: &[(&str, &str)] = &[
     ("dot", "encrypted DNS on port 853"),
     ("vpn", "VPN / WireGuard port"),
     ("strict", "strict outbound"),
+    ("l2", "a frame the gateway can't check (extra VLAN tag or not plain IP)"),
 ];
 pub const LOG_PREFIX: &str = "fgw:";
+/// Named counter every drop chain bumps (C-3).
+pub const BLOCK_COUNTER: &str = "blocked";
 /// Reasons that are never audited: the whole-network modes are absolute.
-const NOT_AUDITED: &[&str] = &["mode", "lanonly"];
+const NOT_AUDITED: &[&str] = &["mode", "lanonly", "ipv6"];
 
 /// In audit, a block jumps to chk_<reason> instead of drop_<reason>: the
 /// device (or everybody, in whole-network Audit) goes to audit_<reason>,
@@ -415,20 +427,22 @@ fn lan_only(who_s: &str, who_d: &str, verdict: &str) -> Vec<String> {
     ]
 }
 
-/// New connections to a port, from either side. A port with an entry for
-/// everybody goes by that entry alone; devices' own entries only count for
-/// ports without one. From the router side only open ports get in, and
+/// New connections to a port, from either side. A device's own entry wins
+/// over the entry for everybody; devices without one go by the entry for
+/// everybody. From the router side only open ports get in, and
 /// devices set to Block all or LAN only never get any (their own rules
 /// come later, and an accept here would skip them). From the LAN side
 /// everything passes unless a port says otherwise.
 fn inbound_rules(plan: &Plan) -> Vec<String> {
     use crate::policy::DevicePolicy as P;
     let shut: Vec<&str> = plan.devices.iter().filter(|d| matches!(d.policy, P::Block | P::LanOnly)).map(|d| d.mac.as_str()).collect();
-    let global = |proto: &str, port: u16| plan.inbound.iter().any(|g| g.mac.is_none() && g.proto == proto && g.port == port);
+    // A device's own entry wins over the entry for every device (D-1): its
+    // rules go first, and the every-device LAN-side stop skips devices whose
+    // own entry leaves that port open.
     let new = format!("{FROM_WAN} ct state new");
     let lan = format!("{FROM_LAN} ct state new");
     let mut r = Vec::new();
-    for i in plan.inbound.iter().filter(|i| i.mac.is_some() && !global(i.proto, i.port)) {
+    for i in plan.inbound.iter().filter(|i| i.mac.is_some()) {
         let mac = i.mac.as_deref().unwrap();
         if i.lan_off {
             r.push(format!("{lan} ether saddr {mac} {} dport {} jump drop_lanport", i.proto, i.port));
@@ -443,15 +457,28 @@ fn inbound_rules(plan: &Plan) -> Vec<String> {
     for proto in ["tcp", "udp"] {
         let mine = |f: fn(&Inbound) -> bool| plan.inbound.iter().filter(|i| i.mac.is_none() && i.proto == proto && f(i)).map(|i| i.port.to_string()).collect::<Vec<_>>();
         let off = mine(|i| i.lan_off);
-        if !off.is_empty() {
-            r.push(format!("{lan} {proto} dport {} jump drop_lanport", set(off)));
+        // Devices whose own entry keeps this port open from the LAN side.
+        let keep = |port: &str| -> Vec<String> {
+            plan.inbound.iter().filter(|d| d.proto == proto && d.port.to_string() == port && !d.lan_off).filter_map(|d| d.mac.clone()).collect()
+        };
+        let (plain, kept): (Vec<String>, Vec<String>) = off.into_iter().partition(|p| keep(p).is_empty());
+        if !plain.is_empty() {
+            r.push(format!("{lan} {proto} dport {} jump drop_lanport", set(plain)));
         }
-        let ports = mine(|i| i.on);
-        if ports.is_empty() {
-            continue;
+        for port in kept {
+            let macs = set(keep(&port));
+            r.push(format!("{lan} ether saddr != {macs} ether daddr != {macs} {proto} dport {port} jump drop_lanport"));
         }
         let not = if shut.is_empty() { String::new() } else { format!(" ether daddr != {}", set(shut.iter().map(|m| m.to_string()))) };
-        r.push(format!("{new}{not} {proto} dport {} accept", set(ports)));
+        let ports = mine(|i| i.on && !i.group);
+        if !ports.is_empty() {
+            r.push(format!("{new}{not} {proto} dport {} accept", set(ports)));
+        }
+        // Discovery a profile opened: group messages only, never unicast.
+        let group = mine(|i| i.on && i.group);
+        if !group.is_empty() {
+            r.push(format!("{new}{not} meta pkttype multicast {proto} dport {} accept", set(group)));
+        }
     }
     // Broadcasts and multicast from the router side stay there, quietly.
     r.push(format!("{new} meta pkttype {{ broadcast, multicast }} drop"));
@@ -467,11 +494,13 @@ fn inbound_rules(plan: &Plan) -> Vec<String> {
 /// countries.
 pub fn forward_rules(_cfg: &Config, plan: &Plan) -> Vec<String> {
     use crate::policy::DevicePolicy as P;
-    // The router's DHCP passes untouched, and IPv6 can't find anybody
-    // without neighbour discovery when IPv6 forwarding is enabled.
+    // Block IPv6 drops every forwarded IPv6 packet, neighbour discovery
+    // and DHCPv6 included, under its own reason (B-18). Otherwise the
+    // router's DHCP passes untouched, and so does neighbour discovery,
+    // which IPv6 can't work without.
     let mut r = Vec::new();
     if !plan.ipv6_enabled {
-        r.push("meta nfproto ipv6 jump drop_mode".to_string());
+        r.push("meta nfproto ipv6 jump drop_ipv6".to_string());
     }
     r.push("udp sport { 67, 68 } udp dport { 67, 68 } accept".to_string());
     r.extend([
@@ -488,6 +517,17 @@ pub fn forward_rules(_cfg: &Config, plan: &Plan) -> Vec<String> {
         for m in &d.deny {
             r.extend(match_rules(&d.mac, m, "jump drop_devdeny"));
         }
+    }
+    // B-9: Block Encrypted DNS and Block VPN Ports are absolute: they come
+    // before port openings, device Allows, the White list and Trusted.
+    if plan.block_dot {
+        r.push(format!("{FROM_LAN} meta l4proto {{ tcp, udp }} th dport 853 jump drop_dot"));
+        r.push(format!("{FROM_WAN} meta l4proto {{ tcp, udp }} th sport 853 jump drop_dot"));
+    }
+    if plan.block_vpn {
+        // WireGuard default and a few common VPN UDP ports.
+        r.push(format!("{FROM_LAN} udp dport {{ 51820, 1194, 500, 4500 }} jump drop_vpn"));
+        r.push(format!("{FROM_WAN} udp sport {{ 51820, 1194, 500, 4500 }} jump drop_vpn"));
     }
     r.extend(inbound_rules(plan));
     for d in devs {
@@ -523,10 +563,6 @@ pub fn forward_rules(_cfg: &Config, plan: &Plan) -> Vec<String> {
     r.extend(both_ways("black", "jump drop_black", ""));
     r.extend(both_ways("threat", "jump drop_threat", ""));
     r.extend(both_ways("country", "jump drop_country", ""));
-    if plan.block_dot {
-        r.push(format!("{FROM_LAN} meta l4proto {{ tcp, udp }} th dport 853 jump drop_dot"));
-        r.push(format!("{FROM_WAN} meta l4proto {{ tcp, udp }} th sport 853 jump drop_dot"));
-    }
     // Wave D: when DNS Proxy is On, mark ordinary DNS from the LAN so a
     // local forwarder (or a later redirect) can hold name lists. Packets
     // still pass today — DoH on 443 is not claimed solved.
@@ -534,31 +570,88 @@ pub fn forward_rules(_cfg: &Config, plan: &Plan) -> Vec<String> {
         r.push(format!("{FROM_LAN} meta l4proto {{ tcp, udp }} th dport 53 jump dns_proxy"));
     }
 
-    if plan.block_vpn {
-        // WireGuard default and a few common VPN UDP ports.
-        r.push(format!("{FROM_LAN} udp dport {{ 51820, 1194, 500, 4500 }} jump drop_vpn"));
-        r.push(format!("{FROM_WAN} udp sport {{ 51820, 1194, 500, 4500 }} jump drop_vpn"));
-    }
     if plan.strict_outbound {
-        // Fail-closed: new outbound from the LAN side that nothing above accepted.
-        r.push(format!("{FROM_LAN} ct state new jump drop_strict"));
+        // B-2: DNS always works (to the servers the router names, and to the
+        // router), and so do the ports devices were already using when Strict
+        // was turned on. Black, Threat, Country, VPN and DoT drops above still
+        // win; Allows, the White list and Trusted still skip Strict.
+        // Everything else new from the LAN side is dropped.
+        let new = format!("{FROM_LAN} ct state new");
+        r.push(format!("{new} ip daddr @dns4 meta l4proto {{ tcp, udp }} th dport 53 accept"));
+        r.push(format!("{new} ip6 daddr @dns6 meta l4proto {{ tcp, udp }} th dport 53 accept"));
+        r.push(format!("{new} ip daddr @router4 meta l4proto {{ tcp, udp }} th dport 53 accept"));
+        r.push(format!("{new} ip6 daddr @router6 meta l4proto {{ tcp, udp }} th dport 53 accept"));
+        for proto in ["tcp", "udp"] {
+            let mut ports: Vec<u16> = plan.strict_ports.iter().filter(|(p, _)| p == proto).map(|(_, n)| *n).collect();
+            ports.sort_unstable();
+            ports.dedup();
+            if !ports.is_empty() {
+                let list = ports.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ");
+                r.push(format!("{new} {proto} dport {{ {list} }} accept"));
+            }
+        }
+        r.push(format!("{new} jump drop_strict"));
     }
     r
 }
 
-/// Input rules after the safety ones: traffic to the gateway itself. SSH
-/// and the settings page answer from both sides in every mode, as do
-/// DHCP, mDNS and ping. Nothing else new comes in from the router side.
-/// With admin_from = lan the page only answers your devices; SSH still
-/// answers both sides. Safety computers reach the gateway via the input rules above.
+/// Input rules after the safety ones: traffic to the gateway itself.
+/// DHCP, mDNS and ping answer from both sides. Nothing else new comes in
+/// from the router side. SSH follows the page's choice (D-2): with
+/// admin_from = lan both only answer your devices. Safety computers reach
+/// both via the safety rules above, whatever this says.
+/// Between Internet And Switch, the WAN side is the internet: mDNS and
+/// DHCP answer only your devices too (B-9).
 pub fn input_rules(cfg: &Config, plan: &Plan) -> Vec<String> {
-    let admin = if cfg.admin_from_wan { format!("tcp dport {{ 22, {} }} accept", cfg.admin_port) } else { format!("tcp dport 22 accept\n{FROM_LAN} tcp dport {} accept", cfg.admin_port) };
-    let mut r = vec![
-        admin,
-        "udp dport { 67, 68 } accept".into(),
-        "udp dport 5353 accept".into(),
-        "icmp type echo-request accept".into(),
-    ];
+    let internet = cfg.placement == crate::presets::Placement::InternetSwitch;
+    let admin = if cfg.admin_from_wan {
+        format!("tcp dport {{ 22, {} }} accept", cfg.admin_port)
+    } else {
+        format!("{FROM_LAN} tcp dport {{ 22, {} }} accept", cfg.admin_port)
+    };
+    // D-1: an address on the Black list can't reach the gateway itself
+    // either (sign-in page, SSH, anything else). The safety rules come
+    // before this, so a safety computer is never shut out. Audit logs
+    // instead, as it does for traffic through the gateway.
+    let mut r = audited(vec!["ip saddr @black4 jump drop_black".to_string(), "ip6 saddr @black6 jump drop_black".to_string()], plan);
+    // B-7: in Block Everything, and for devices set to Block All, only the
+    // safety computers may open the settings page or SSH. Only while safety
+    // is on, so there is always someone who can get back in.
+    if cfg.safety {
+        let ports = format!("tcp dport {{ 22, {} }} ct state new", cfg.admin_port);
+        let v4: Vec<String> = cfg.safety_hosts.iter().filter(|h| h.is_ipv4()).map(|h| h.to_string()).collect();
+        let v6: Vec<String> = cfg.safety_hosts.iter().filter(|h| h.is_ipv6()).map(|h| h.to_string()).collect();
+        let not_safe = |only: &str| -> Vec<String> {
+            vec![
+                if v4.is_empty() { format!("{only}meta nfproto ipv4 {ports}") } else { format!("{only}ip saddr != {} {ports}", set(v4.iter().cloned())) },
+                if v6.is_empty() { format!("{only}meta nfproto ipv6 {ports}") } else { format!("{only}ip6 saddr != {} {ports}", set(v6.iter().cloned())) },
+            ]
+        };
+        if plan.mode == Mode::BlockAll {
+            r.extend(not_safe("").into_iter().map(|m| format!("{m} jump drop_mode")));
+        }
+        let blocked: Vec<String> = plan.devices.iter().filter(|d| d.policy == crate::policy::DevicePolicy::Block).map(|d| d.mac.clone()).collect();
+        if !blocked.is_empty() {
+            r.extend(not_safe(&format!("ether saddr {} ", set(blocked))).into_iter().map(|m| format!("{m} jump drop_devblock")));
+        }
+    }
+    if internet {
+        r.extend([
+            admin,
+            format!("{FROM_LAN} udp dport {{ 67, 68 }} accept"),
+            // The gateway's own address comes from the provider by DHCP.
+            format!("{FROM_WAN} udp sport 67 udp dport 68 accept"),
+            format!("{FROM_LAN} udp dport 5353 accept"),
+            "icmp type echo-request accept".into(),
+        ]);
+    } else {
+        r.extend([
+            admin,
+            "udp dport { 67, 68 } accept".into(),
+            "udp dport 5353 accept".into(),
+            "icmp type echo-request accept".into(),
+        ]);
+    }
     if plan.ipv6_enabled {
         // Narrow ICMPv6: echo + neighbour/router discovery (not every icmpv6 type).
         r.push("icmpv6 type { echo-request, echo-reply, nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, nd-router-advert } accept".into());
@@ -569,11 +662,62 @@ pub fn input_rules(cfg: &Config, plan: &Plan) -> Vec<String> {
 }
 
 /// Marks each bridge port's packets with its side as they arrive.
+#[cfg(test)]
 pub fn side_table(cfg: &Config) -> String {
+    side_table_for(cfg, &Plan::default())
+}
+
+/// Ethernet frame types the inet rules can check: plain IPv4, IPv6 and
+/// ARP. VLAN-tagged and PPPoE frames carrying IP are checked too (the
+/// bridge hands them to the same rules, see bridge::filtering_on).
+const L2_CHECKED: &str = "{ ip, ip6, arp, 8021q, 0x8863, 0x8864 }";
+
+/// The side marks, plus the frame checks the inet rules can't do: a
+/// second VLAN tag, or something other than IP inside a VLAN tag, would
+/// carry traffic past every rule, so it is dropped on every port. In
+/// Block Everything, and for devices on Block All, every frame type the
+/// rules can't check is dropped too. Whole-network Audit only logs them.
+pub fn side_table_for(cfg: &Config, plan: &Plan) -> String {
+    use crate::policy::DevicePolicy as P;
+    let verdict = if plan.mode == Mode::Audit { "jump l2_audit" } else { "jump l2_drop" };
+    let mut always = vec![
+        format!("ether type 8021ad {verdict}"),
+        format!("ether type 8021q vlan type != {{ ip, ip6, arp }} {verdict}"),
+    ];
+    if plan.mode == Mode::BlockAll {
+        always.push(format!("ether type != {L2_CHECKED} {verdict}"));
+    } else {
+        let mut types: Vec<u16> = plan.l2_block.iter().copied().filter(|t| crate::l2::blockable(*t)).collect();
+        types.sort_unstable();
+        types.dedup();
+        if types.first() == Some(&crate::l2::LLC) {
+            always.push(format!("ether type < 0x0600 {verdict}"));
+            types.remove(0);
+        }
+        if !types.is_empty() {
+            let list = types.iter().map(|t| format!("0x{t:04x}")).collect::<Vec<_>>().join(", ");
+            always.push(format!("ether type {{ {list} }} {verdict}"));
+        }
+    }
+    // Counted first, before anything is dropped: who sends which non-IP type (l2.rs).
+    always.insert(0, format!("ether type != {L2_CHECKED} update @{} {{ ether saddr . ether type }}", crate::l2::SET));
+    let blocked: Vec<String> = plan.devices.iter().filter(|d| d.policy == P::Block && !plan.audit.contains(&d.mac)).map(|d| d.mac.clone()).collect();
+    let mut wan = always.clone();
+    let mut lan = always;
+    if !blocked.is_empty() && plan.mode != Mode::BlockAll {
+        let s = set(blocked);
+        lan.push(format!("ether saddr {s} ether type != {L2_CHECKED} {verdict}"));
+        wan.push(format!("ether daddr {s} ether type != {L2_CHECKED} {verdict}"));
+    }
+    let body = |rules: &[String]| rules.iter().map(|r| format!("    {r}\n")).collect::<String>();
     format!(
-        "table netdev {TABLE}\ndelete table netdev {TABLE}\ntable netdev {TABLE} {{\n  chain wan_side {{\n    type filter hook ingress devices = {{ {} }} priority -500; policy accept;\n    meta mark set {MARK_WAN}\n  }}\n  chain lan_side {{\n    type filter hook ingress devices = {{ {} }} priority -500; policy accept;\n    meta mark set {MARK_LAN}\n  }}\n}}\n",
+        "table netdev {TABLE}\ndelete table netdev {TABLE}\ntable netdev {TABLE} {{\n  set {} {{\n    type ether_addr . ether_type; flags dynamic,timeout; timeout 7d; size 4096; counter;\n  }}\n  chain wan_side {{\n    type filter hook ingress devices = {{ {} }} priority -500; policy accept;\n    meta mark set {MARK_WAN}\n{}  }}\n  chain lan_side {{\n    type filter hook ingress devices = {{ {} }} priority -500; policy accept;\n    meta mark set {MARK_LAN}\n{}  }}\n  chain l2_drop {{\n    limit rate 20/second burst 40 packets log prefix \"{LOG_PREFIX}l2 \" level info\n    drop\n  }}\n{}}}\n",
+        crate::l2::SET,
         q(&cfg.wan),
-        cfg.lan.iter().map(|l| q(l)).collect::<Vec<_>>().join(", ")
+        body(&wan),
+        cfg.lan.iter().map(|l| q(l)).collect::<Vec<_>>().join(", "),
+        body(&lan),
+        if plan.mode == Mode::Audit { format!("  chain l2_audit {{\n    limit rate 20/second burst 40 packets log prefix \"{LOG_PREFIX}audit:l2 \" level info\n  }}\n") } else { String::new() },
     )
 }
 
@@ -597,6 +741,10 @@ pub fn policy_ruleset(cfg: &Config, plan: &Plan) -> String {
     if local.v4.is_empty() {
         PRIVATE4.iter().for_each(|n| local.add(n));
     }
+    // Discovery and broadcasts count as local on IPv4 as they do on IPv6
+    // (B-11).
+    local.add("224.0.0.0/4");
+    local.add("255.255.255.255");
     local.add("fe80::/10");
     local.add("fc00::/7"); // ULA
     local.add("ff00::/8");
@@ -611,9 +759,12 @@ pub fn policy_ruleset(cfg: &Config, plan: &Plan) -> String {
     // Which addresses each device uses, learned from its own packets.
     out += "  set seen4 {\n    type ether_addr . ipv4_addr; size 65535; flags dynamic, timeout; timeout 1h;\n  }\n";
     out += "  set seen6 {\n    type ether_addr . ipv6_addr; size 65535; flags dynamic, timeout; timeout 1h;\n  }\n";
+    // Every drop is counted here before the log limit, so the Blocked
+    // Today card can show the true number, not only the logged lines (C-3).
+    out += &format!("  counter {BLOCK_COUNTER} {{\n  }}\n");
     for (reason, _) in REASONS {
         out += &format!(
-            "  chain drop_{reason} {{\n    limit rate 20/second burst 40 packets log prefix \"{LOG_PREFIX}{reason} \" level info\n    drop\n  }}\n"
+            "  chain drop_{reason} {{\n    counter name \"{BLOCK_COUNTER}\"\n    limit rate 20/second burst 40 packets log prefix \"{LOG_PREFIX}{reason} \" level info\n    drop\n  }}\n"
         );
     }
     // Wave D hook: jump target when dns_proxy is On. Returns so ordinary DNS
@@ -632,7 +783,7 @@ pub fn policy_ruleset(cfg: &Config, plan: &Plan) -> String {
     out += &audit_chains(plan);
     out += "  chain pass {\n    ct mark and 0xfffffffc != @@GEN@@ ct mark set @@GEN@@\n    ct direction original ct mark set ct mark or 0x1 accept\n    ct mark set ct mark or 0x2 accept\n  }\n";
     out += "}\n";
-    let full = side_table(cfg) + &out;
+    let full = side_table_for(cfg, plan) + &out;
     let g = generation(&full);
     full.replace("@@GEN1@@", &format!("0x{:08x}", g | 1)).replace("@@GEN2@@", &format!("0x{:08x}", g | 2)).replace("@@GEN@@", &format!("0x{g:08x}"))
 }
@@ -681,7 +832,7 @@ mod tests {
     }
 
     fn rdp() -> Inbound {
-        Inbound { proto: "tcp", port: 3389, mac: None, on: true, lan_off: false }
+        Inbound { proto: "tcp", port: 3389, mac: None, on: true, lan_off: false, group: false }
     }
 
     const A: &str = "02:00:00:00:00:0a";
@@ -773,7 +924,8 @@ mod tests {
     fn ipv6_off_drops_non_nd() {
         let plan = Plan { ipv6_enabled: false, ..Default::default() };
         let r = forward_rules(&cfg(), &plan);
-        assert!(r.iter().any(|x| x.contains("meta nfproto ipv6") && x.contains("drop_mode")));
+        assert!(r.iter().any(|x| x.contains("meta nfproto ipv6") && x.ends_with("jump drop_ipv6")), "B-18: its own reason");
+        assert!(!r.iter().any(|x| x.contains("meta nfproto ipv6") && x.contains("drop_mode")));
         assert!(r.iter().any(|x| x.contains("nd-neighbor-solicit")));
     }
 
@@ -784,6 +936,45 @@ mod tests {
         assert!(r.iter().any(|x| x.contains("dport 853") && x.contains("drop_dot")));
         assert!(r.iter().any(|x| x.contains("51820") && x.contains("drop_vpn")));
         assert!(r.iter().any(|x| x.contains("drop_strict")));
+    }
+
+    #[test]
+    fn encrypted_dns_and_vpn_blocks_beat_trusted_white_and_allows_but_strict_does_not() {
+        // B-9
+        let mut d = dev(A, DevicePolicy::Trusted);
+        let mut one = Nets::default();
+        one.add("1.1.1.1");
+        d.allow = vec![Match::Nets(one)];
+        let plan = Plan { strict_outbound: true, block_dot: true, block_vpn: true, devices: vec![d], inbound: vec![rdp()], ..Default::default() };
+        let r = forward_rules(&cfg(), &plan);
+        let first = |needle: &str| r.iter().position(|x| x.contains(needle)).unwrap_or_else(|| panic!("missing {needle}"));
+        for block in ["drop_dot", "drop_vpn"] {
+            let trusted = format!("ether saddr {{ {A} }} accept");
+            for pass in ["@white", trusted.as_str(), "1.1.1.1", "3389"] {
+                assert!(first(block) < first(pass), "{block} must come before {pass}");
+            }
+        }
+        assert!(first("@white") < first("drop_strict") && first("1.1.1.1") < first("drop_strict"), "Allows still skip Strict");
+    }
+
+    #[test]
+    fn strict_keeps_dns_and_seen_ports_after_the_hard_blocks() {
+        let plan = Plan {
+            strict_outbound: true, block_dot: true, block_vpn: true,
+            strict_ports: vec![("tcp".into(), 443), ("udp".into(), 3478), ("tcp".into(), 80), ("tcp".into(), 443)],
+            ..Default::default()
+        };
+        let r = forward_rules(&cfg(), &plan);
+        let pos = |needle: &str| r.iter().position(|x| x.contains(needle)).unwrap_or_else(|| panic!("missing {needle}"));
+        let ports = pos("tcp dport { 80, 443 } accept");
+        assert!(r.iter().any(|x| x.contains("udp dport { 3478 } accept")));
+        let dns = pos("ip daddr @dns4 meta l4proto { tcp, udp } th dport 53 accept");
+        let jump = pos("jump drop_strict");
+        assert!(dns < jump && ports < jump, "keeps go before the Strict drop");
+        assert!(pos("drop_dot") < dns && pos("drop_vpn") < ports, "DoT/VPN blocks still win");
+        assert!(r[dns].contains("ct state new") && r[ports].contains("ct state new"));
+        let off = forward_rules(&cfg(), &Plan { strict_ports: vec![("tcp".into(), 443)], ..Default::default() });
+        assert!(!off.iter().any(|x| x.contains("dport { 443 } accept") || x.contains("drop_strict")), "nothing when Strict is off");
     }
 
     
@@ -803,6 +994,31 @@ mod tests {
         let t = side_table(&two);
         assert!(t.contains("devices = { \"eth3\" }"));
         assert!(t.contains("devices = { \"eth0\", \"eth1\" }"));
+    }
+
+    #[test]
+    fn extra_vlan_tags_and_unchecked_frames_are_dropped_at_the_ports() {
+        let normal = policy_ruleset(&cfg(), &Plan::default());
+        assert!(normal.contains("ether type 8021ad jump l2_drop"));
+        assert!(normal.contains("ether type 8021q vlan type != { ip, ip6, arp } jump l2_drop"));
+        assert!(!normal.lines().any(|l| l.contains("ether type != {") && l.contains("jump")), "Normal keeps other frame types working");
+        // B-1: non-IP types are counted by sender first, then any blocked ones dropped.
+        let count = format!("ether type != {L2_CHECKED} update @l2_seen {{ ether saddr . ether type }}");
+        assert_eq!(normal.matches(&count).count(), 2, "counted on both sides");
+        assert!(normal.contains("set l2_seen {") && normal.find("set l2_seen").unwrap() < normal.find("chain wan_side").unwrap());
+        let picked = policy_ruleset(&cfg(), &Plan { l2_block: vec![0x88cc, 0, 0x0800, 0x888e], ..Default::default() });
+        assert!(picked.contains("ether type < 0x0600 jump l2_drop"));
+        assert!(picked.contains("ether type { 0x888e, 0x88cc } jump l2_drop"), "IPv4 can't be blocked here");
+        assert!(picked.find(&count).unwrap() < picked.find("ether type < 0x0600").unwrap(), "counted before dropped");
+        let all_picked = policy_ruleset(&cfg(), &Plan { mode: Mode::BlockAll, l2_block: vec![0x88cc], ..Default::default() });
+        assert!(!all_picked.contains("0x88cc"), "Block Everything already drops every type");
+        let all = policy_ruleset(&cfg(), &Plan { mode: Mode::BlockAll, ..Default::default() });
+        assert!(all.contains(&format!("ether type != {L2_CHECKED} jump l2_drop")));
+        let dev = policy_ruleset(&cfg(), &Plan { devices: vec![dev(A, DevicePolicy::Block)], ..Default::default() });
+        assert!(dev.contains(&format!("ether saddr {{ {A} }} ether type != {L2_CHECKED} jump l2_drop")));
+        assert!(dev.contains(&format!("ether daddr {{ {A} }} ether type != {L2_CHECKED} jump l2_drop")));
+        let audit = policy_ruleset(&cfg(), &Plan { mode: Mode::Audit, ..Default::default() });
+        assert!(audit.contains("ether type 8021ad jump l2_audit") && !audit.contains("8021ad jump l2_drop"));
     }
 
     #[test]
@@ -832,8 +1048,11 @@ mod tests {
     fn management_from_both_sides_in_every_mode() {
         for mode in [Mode::Normal, Mode::LanOnly, Mode::BlockAll] {
             let r = input_rules(&cfg(), &Plan { mode, ..Default::default() });
-            assert_eq!(r[0], "tcp dport { 22, 8443 } accept");
-            assert!(pos(&r, "tcp dport") < pos(&r, "drop_wan"));
+            // B-7: Block Everything lets only the safety computers in, ahead
+            // of this; the other modes keep it first.
+            let first = BLACK_IN + if mode == Mode::BlockAll { 2 } else { 0 };
+            assert_eq!(r[first], "tcp dport { 22, 8443 } accept");
+            assert!(first < pos(&r, "drop_wan"));
         }
     }
 
@@ -845,20 +1064,36 @@ mod tests {
     }
 
     #[test]
+    fn profile_discovery_lets_only_multicast_through() {
+        let disc = |port| Inbound { proto: "udp", port, mac: None, on: true, lan_off: false, group: true };
+        let plan = Plan { inbound: vec![disc(1900), disc(5353), Inbound { proto: "udp", port: 5000, mac: None, on: true, lan_off: false, group: false }], ..Default::default() };
+        let r = forward_rules(&cfg(), &plan);
+        assert!(r.iter().any(|x| x == &format!("{FROM_WAN} ct state new meta pkttype multicast udp dport {{ 1900, 5353 }} accept")), "{r:#?}");
+        // The owner's own open port still takes unicast.
+        assert!(r.iter().any(|x| x == &format!("{FROM_WAN} ct state new udp dport {{ 5000 }} accept")));
+        // Nothing opens 1900 or 5353 to packets sent to one device.
+        assert!(!r.iter().any(|x| x.contains("accept") && (x.contains("1900") || x.contains("5353")) && !x.contains("pkttype multicast")));
+        assert!(pos(&r, "pkttype multicast udp dport") < pos(&r, "ct state new jump drop_wan"));
+    }
+
+    #[test]
     fn new_from_router_side_only_to_open_ports() {
-        let mut plan = Plan { inbound: vec![rdp(), Inbound { proto: "tcp", port: 22, mac: None, on: false, lan_off: false }], ..Default::default() };
+        let mut plan = Plan { inbound: vec![rdp(), Inbound { proto: "tcp", port: 22, mac: None, on: false, lan_off: false, group: false }], ..Default::default() };
         let r = forward_rules(&cfg(), &plan);
         assert!(r.iter().any(|x| x == &format!("{FROM_WAN} ct state new tcp dport {{ 3389 }} accept")));
         assert!(pos(&r, "dport { 3389 } accept") < pos(&r, "ct state new jump drop_wan"));
         assert!(!r.iter().any(|x| x.contains("dport 22")));
         // one device keeps RDP shut, another gets SSH
-        plan.inbound.push(Inbound { proto: "tcp", port: 3389, mac: Some(A.into()), on: false, lan_off: false });
-        plan.inbound.push(Inbound { proto: "tcp", port: 22, mac: Some(B.into()), on: true, lan_off: false });
+        plan.inbound.push(Inbound { proto: "tcp", port: 3389, mac: Some(A.into()), on: false, lan_off: false, group: false });
+        plan.inbound.push(Inbound { proto: "tcp", port: 22, mac: Some(B.into()), on: true, lan_off: false, group: false });
         let r = forward_rules(&cfg(), &plan);
-        // RDP has an entry for everybody, so A's own one doesn't count.
-        assert!(!r.iter().any(|x| x.contains(&format!("ether daddr {A} tcp dport 3389"))));
-        // SSH has one too (shut), so B's doesn't open it either.
-        assert!(!r.iter().any(|x| x.contains(&format!("ether daddr {B} tcp dport 22"))));
+        // A device's own entry wins over the one for everybody (D-1):
+        // A keeps RDP shut although RDP is open for everyone...
+        assert!(r.iter().any(|x| x == &format!("{FROM_WAN} ct state new ether daddr {A} tcp dport 3389 jump drop_wan")));
+        assert!(pos(&r, &format!("ether daddr {A} tcp dport 3389 jump drop_wan")) < pos(&r, "dport { 3389 } accept"));
+        // ...and B gets SSH although SSH is shut for everyone.
+        assert!(r.iter().any(|x| x == &format!("{FROM_WAN} ct state new ether daddr {B} tcp dport 22 accept")));
+        assert!(pos(&r, &format!("ether daddr {B} tcp dport 22 accept")) < pos(&r, "ct state new jump drop_wan"));
         plan.inbound.retain(|i| !(i.mac.is_none() && i.port == 22));
         let r = forward_rules(&cfg(), &plan);
         assert!(r.iter().any(|x| x.contains(&format!("ether daddr {B} tcp dport 22 accept"))));
@@ -868,17 +1103,20 @@ mod tests {
 
     #[test]
     fn ports_blocked_from_the_lan_side() {
-        let both = Inbound { proto: "tcp", port: 445, mac: None, on: false, lan_off: true };
-        let mine = Inbound { proto: "udp", port: 5000, mac: Some(A.into()), on: true, lan_off: true };
-        // Global block on 445 wins over B's own allow.
-        let over = Inbound { proto: "tcp", port: 445, mac: Some(B.into()), on: true, lan_off: false };
-        let plan = Plan { inbound: vec![rdp(), both, mine, over], ..Default::default() };
+        let both = Inbound { proto: "tcp", port: 445, mac: None, on: false, lan_off: true, group: false };
+        let mine = Inbound { proto: "udp", port: 5000, mac: Some(A.into()), on: true, lan_off: true, group: false };
+        // B's own Allow on 445 wins over the block for everybody (D-1).
+        let over = Inbound { proto: "tcp", port: 445, mac: Some(B.into()), on: true, lan_off: false, group: false };
+        let plan = Plan { inbound: vec![rdp(), both.clone(), mine.clone()], ..Default::default() };
         let r = forward_rules(&cfg(), &plan);
         assert!(r.iter().any(|x| x == &format!("{FROM_LAN} ct state new tcp dport {{ 445 }} jump drop_lanport")));
+        let plan = Plan { inbound: vec![rdp(), both, mine, over], ..Default::default() };
+        let r = forward_rules(&cfg(), &plan);
+        assert!(r.iter().any(|x| x == &format!("{FROM_LAN} ct state new ether saddr != {{ {B} }} ether daddr != {{ {B} }} tcp dport 445 jump drop_lanport")));
+        assert!(r.iter().any(|x| x == &format!("{FROM_WAN} ct state new ether daddr {B} tcp dport 445 accept")));
         assert!(r.iter().any(|x| x == &format!("{FROM_LAN} ct state new ether saddr {A} udp dport 5000 jump drop_lanport")));
         assert!(r.iter().any(|x| x == &format!("{FROM_LAN} ct state new ether daddr {A} udp dport 5000 jump drop_lanport")));
         assert!(r.iter().any(|x| x == &format!("{FROM_WAN} ct state new ether daddr {A} udp dport 5000 accept")));
-        assert!(!r.iter().any(|x| x.contains(&format!("ether daddr {B}"))));
         assert!(!r.iter().any(|x| x.contains("dport { 3389, 445 }") || x.contains("445 } accept")));
         // The LAN side stops come before anything that could accept.
         assert!(pos(&r, "drop_lanport") < pos(&r, "ct state new jump drop_wan"));
@@ -886,7 +1124,7 @@ mod tests {
 
     #[test]
     fn blocked_devices_get_no_open_ports() {
-        let plan = Plan { devices: vec![dev(A, DevicePolicy::Block), dev(B, DevicePolicy::LanOnly)], inbound: vec![rdp(), Inbound { proto: "tcp", port: 80, mac: Some(A.into()), on: true, lan_off: false }], ..Default::default() };
+        let plan = Plan { devices: vec![dev(A, DevicePolicy::Block), dev(B, DevicePolicy::LanOnly)], inbound: vec![rdp(), Inbound { proto: "tcp", port: 80, mac: Some(A.into()), on: true, lan_off: false, group: false }], ..Default::default() };
         let r = forward_rules(&cfg(), &plan);
         assert!(r.iter().any(|x| x.contains(&format!("ether daddr != {{ {A}, {B} }} tcp dport {{ 3389 }} accept"))));
         assert!(!r.iter().any(|x| x.contains("dport 80 accept")));
@@ -918,12 +1156,72 @@ mod tests {
         assert!(r.iter().any(|x| x == &format!("ether saddr {{ {B} }} ip daddr != @local4 jump drop_devlan")));
     }
 
+    /// The Black list lines at the top of the input chain (D-1).
+    const BLACK_IN: usize = 2;
+
     #[test]
-    fn lan_only_page_keeps_ssh_on_both_sides() {
+    fn black_list_shuts_out_of_the_gateway_too_but_not_safety_computers() {
+        let c = cfg();
+        let r = input_rules(&c, &Plan::default());
+        assert_eq!(&r[..BLACK_IN], ["ip saddr @black4 jump drop_black", "ip6 saddr @black6 jump drop_black"]);
+        let text = policy_ruleset(&c, &Plan::default());
+        let input = text.split("chain input").nth(1).unwrap().split("\n  }").next().unwrap();
+        assert!(input.find(SAFETY_TAG).unwrap() < input.find("@black4").unwrap(), "safety computers first");
+        assert!(input.find("@black4").unwrap() < input.find("\n    tcp dport { 22, 8443 } accept\n").unwrap(), "before the sign-in page");
+        let audit = input_rules(&c, &Plan { mode: Mode::Audit, ..Default::default() });
+        assert_eq!(audit[0], "ip saddr @black4 jump chk_black");
+        assert!(audit.iter().any(|x| x.ends_with("jump drop_wan")), "audit doesn't open the gateway itself");
+    }
+
+    #[test]
+    fn internet_placement_keeps_ssh_mdns_and_dhcp_off_the_internet() {
+        let c = Config::parse("lan=eth3\nwan=eth2\nsafety_hosts=10.10.10.42\nadmin_from=lan\nplacement=internet_switch").unwrap();
+        let r = input_rules(&c, &Plan::default());
+        assert!(r.contains(&format!("{FROM_LAN} tcp dport {{ 22, 8443 }} accept")));
+        assert!(!r.iter().any(|x| x.starts_with("tcp dport 22") || x.starts_with("udp dport")), "{r:?}");
+        assert!(r.contains(&format!("{FROM_WAN} udp sport 67 udp dport 68 accept")));
+        assert!(r.contains(&format!("{FROM_LAN} udp dport 5353 accept")));
+        // The owner can still open both on purpose.
+        let both = Config::parse("lan=eth3\nwan=eth2\nsafety=off\nadmin_from=both\nplacement=internet_switch").unwrap();
+        assert!(input_rules(&both, &Plan::default()).contains(&"tcp dport { 22, 8443 } accept".to_string()));
+        // Between Router And Switch is unchanged.
+        let router = Config::parse("lan=eth3\nwan=eth2\nsafety=off\nadmin_from=lan").unwrap();
+        assert!(input_rules(&router, &Plan::default()).contains(&"udp dport 5353 accept".to_string()));
+    }
+
+    #[test]
+    fn ssh_follows_who_can_open_the_page() {
+        // D-2: Only Devices Behind the Gateway closes SSH to the router side too.
         let c = Config::parse("lan=eth3\nwan=eth2\nsafety_hosts=10.10.10.42\nadmin_from=lan").unwrap();
-        let r = input_rules(&c, &Plan::default()).join("\n");
-        assert!(r.starts_with("tcp dport 22 accept\nmeta mark 0x00466720 tcp dport 8443 accept"));
+        let r = input_rules(&c, &Plan::default())[BLACK_IN..].join("\n");
+        assert!(r.starts_with("meta mark 0x00466720 tcp dport { 22, 8443 } accept"), "{r}");
+        assert!(!r.lines().any(|l| l.starts_with("tcp dport 22")));
+        // Safety computers still get SSH, ahead of these rules.
+        let full = ruleset(&c, &[("input", input_rules(&c, &Plan::default()))]);
+        assert!(full.contains("10.10.10.42") && full.find("10.10.10.42").unwrap() < full.find("tcp dport { 22, 8443 } accept").unwrap());
+        let both = Config::parse("lan=eth3\nwan=eth2\nsafety_hosts=10.10.10.42\nadmin_from=both").unwrap();
+        assert!(input_rules(&both, &Plan::default()).iter().any(|l| l == "tcp dport { 22, 8443 } accept"));
         assert!(c.to_text().contains("admin_from = lan"));
+    }
+
+    #[test]
+    fn block_everything_lets_only_safety_computers_reach_settings_and_ssh() {
+        // B-7
+        let c = cfg();
+        let normal = input_rules(&c, &Plan::default());
+        assert!(!normal.iter().any(|r| r.contains("drop_mode") || r.contains("drop_devblock")));
+        let all = input_rules(&c, &Plan { mode: Mode::BlockAll, ..Default::default() });
+        assert_eq!(all[BLACK_IN], "ip saddr != { 10.10.10.42 } tcp dport { 22, 8443 } ct state new jump drop_mode");
+        assert_eq!(all[BLACK_IN + 1], "meta nfproto ipv6 tcp dport { 22, 8443 } ct state new jump drop_mode");
+        let dev_block = input_rules(&c, &Plan { devices: vec![dev(A, DevicePolicy::Block), dev(B, DevicePolicy::LanOnly)], ..Default::default() });
+        assert_eq!(dev_block[BLACK_IN], format!("ether saddr {{ {A} }} ip saddr != {{ 10.10.10.42 }} tcp dport {{ 22, 8443 }} ct state new jump drop_devblock"));
+        assert!(!dev_block.iter().any(|r| r.contains(B)));
+        // Safety rules still come first in the loaded table.
+        let text = ruleset(&c, &[("input", all)]);
+        assert!(text.find("comment").unwrap() < text.find("jump drop_mode").unwrap());
+        // Safety off: nobody would be let back in, so nothing changes.
+        let off = Config::parse("lan=eth3\nwan=eth2\nsafety=off").unwrap();
+        assert_eq!(input_rules(&off, &Plan { mode: Mode::BlockAll, ..Default::default() }), input_rules(&off, &Plan::default()));
     }
 
     #[test]
@@ -951,6 +1249,16 @@ mod tests {
         assert!(text.contains("fc00::/7"), "{text}");
     }
 
+    #[test]
+    fn ipv4_discovery_counts_as_local_like_ipv6() {
+        // B-11
+        let c = Config::parse("lan=eth3\nwan=eth2\nsafety_hosts=10.10.10.42").unwrap();
+        let text = policy_ruleset(&c, &Plan::default());
+        let set = &text[text.find("set local4").unwrap()..];
+        let set = &set[..set.find('}').unwrap()];
+        assert!(set.contains("224.0.0.0/4") && set.contains("255.255.255.255"), "{set}");
+    }
+
 
     #[test]
     fn rule_ahead_of_safety_is_caught() {
@@ -974,7 +1282,7 @@ mod map_regressions {
     fn ipv6_block_precedes_nd_and_dhcp6() {
         let cfg=Config::parse("lan=eth1\nwan=eth0\nsafety_hosts=192.168.1.2").unwrap();
         let r=forward_rules(&cfg,&Plan{ipv6_enabled:false,..Default::default()});
-        let drop=r.iter().position(|s|s.contains("meta nfproto ipv6 jump drop_mode")).unwrap();
+        let drop=r.iter().position(|s|s.contains("meta nfproto ipv6 jump drop_ipv6")).unwrap();
         assert!(drop<r.iter().position(|s|s.contains("nd-neighbor-solicit")).unwrap());
         assert!(drop<r.iter().position(|s|s.contains("546, 547")).unwrap());
         assert!(drop<r.iter().position(|s|s.contains("67, 68")).unwrap(),"the family-agnostic DHCP-port exception must not admit IPv6 either");
@@ -1017,7 +1325,7 @@ mod isolated_fixture_rules {
             if name=="country-audit"{p.mode=Mode::Audit;}
             if name=="country-whitelist"{p.white=Nets{v4:vec!["8.8.8.8".into()],v6:vec!["2606:4700::1".into()]};}
             if name=="country-device-audit"{p.audit=vec!["02:00:00:00:00:02".into()];}
-            if name=="country-open-port"{p.inbound.push(Inbound{proto:"udp",port:8084,mac:None,on:true,lan_off:false});}
+            if name=="country-open-port"{p.inbound.push(Inbound{proto:"udp",port:8084,mac:None,on:true,lan_off:false,group:false});}
             if name=="country-trusted"||name=="country-allow"{p.devices.push(DeviceRules{mac:"02:00:00:00:00:02".into(),policy:if name=="country-trusted"{crate::policy::DevicePolicy::Trusted}else{crate::policy::DevicePolicy::Normal},allow:if name=="country-allow"{vec![Match::Nets(Nets{v4:vec!["8.8.8.8".into()],v6:vec!["2606:4700::1".into()]})]}else{vec![]},..Default::default()});}
             let mut c=cfg.clone();if name.ends_with("-safety"){c.safety_hosts=vec!["8.8.8.9".parse().unwrap(),"2606:4700::2".parse().unwrap()];}
             std::fs::write(format!("{out}/{name}.nft"),policy_ruleset(&c,&p)).unwrap();

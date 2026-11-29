@@ -1,7 +1,7 @@
 const puppeteer = require("puppeteer-core");
 (async () => {
   const U = process.argv[2], CSS = process.argv[3] || "";
-  const b = await puppeteer.launch({ executablePath: "/usr/bin/google-chrome", args: ["--no-sandbox", "--ignore-certificate-errors"] });
+  const b = await puppeteer.launch({ executablePath: process.env.CHROME || "/usr/bin/google-chrome", args: ["--no-sandbox", "--ignore-certificate-errors"] });
   const p = await b.newPage(); await p.setViewport({ width: 1024, height: 900 });
   await p.goto(U + "/", { waitUntil: "networkidle2" });
   await p.evaluate(async (u) => { await fetch(u + "/api/login", { method: "POST", headers: { "X-FG": "1", "Content-Type": "application/json" }, body: JSON.stringify({ user: "admin", password: "correct horse battery" }) }); }, U);
@@ -10,7 +10,7 @@ const puppeteer = require("puppeteer-core");
     await p.goto(U + path, { waitUntil: "networkidle2" });
     if (CSS) await p.evaluate((c) => { const s = [...document.styleSheets].find((x) => x.href && x.href.includes("style")); if (s) s.insertRule(c, s.cssRules.length); else document.adoptedStyleSheets = [...document.adoptedStyleSheets, Object.assign(new CSSStyleSheet(), {}).constructor === CSSStyleSheet ? (() => { const n = new CSSStyleSheet(); n.replaceSync(c); return n; })() : null]; }, CSS).catch((e) => console.log("css fail", path, w, e.message.slice(0, 80)));
     await new Promise(r => setTimeout(r, 700));
-    if (path === "/" || path === "/settings" || path === "/settings/users") await p.screenshot({ path: `/workspace/fg120/versions/1.2.0/verification/ui/fix/${path.replace(/\//g, "_") || "_"}-${w}.png` });
+    if (path === "/" || path === "/settings" || path === "/settings/users") await p.screenshot({ path: `${process.env.SHOTS || "/tmp"}/${path.replace(/\//g, "_") || "_"}-${w}.png` });
     const r = await p.evaluate(() => {
       const ps = [...document.querySelectorAll("main .panel, main .cards")].filter(e => !e.parentElement.closest(".panel"));
       const bad = [];

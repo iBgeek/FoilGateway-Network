@@ -62,9 +62,11 @@ pub fn members() -> Vec<String> {
 }
 
 /// Bridged IPv4 and IPv6 go through the inet rules only with br_netfilter.
+/// IP inside a VLAN tag or a PPPoE session goes through them too; without
+/// the last two switches it would cross the bridge past every rule.
 fn filtering_on() -> Result<(), String> {
     let _ = Command::new("modprobe").arg("br_netfilter").stdout(Stdio::null()).stderr(Stdio::null()).status();
-    for f in ["bridge-nf-call-iptables", "bridge-nf-call-ip6tables"] {
+    for f in ["bridge-nf-call-iptables", "bridge-nf-call-ip6tables", "bridge-nf-filter-vlan-tagged", "bridge-nf-filter-pppoe-tagged"] {
         std::fs::write(format!("/proc/sys/net/bridge/{f}"), "1").map_err(|_| "the kernel has no br_netfilter, so bridged traffic can't be filtered".to_string())?;
     }
     Ok(())
@@ -205,7 +207,8 @@ pub fn macs_on(ports: &[String]) -> Vec<String> {
         .filter(|e| e["state"].as_str() != Some("permanent") && e["flags"].as_array().is_none_or(|f| !f.iter().any(|x| x == "self")))
         .filter(|e| e["ifname"].as_str().is_some_and(|i| ports.iter().any(|p| p == i)))
         .filter_map(|e| crate::policy::normal_mac(e["mac"].as_str()?))
-        .filter(|m| !m.starts_with("33:33") && !m.starts_with("01:"))
+        // Group addresses (multicast and broadcast) are never one device.
+        .filter(|m| u8::from_str_radix(&m[..2], 16).is_ok_and(|b| b & 1 == 0))
         .collect();
     out.sort();
     out.dedup();
@@ -418,9 +421,79 @@ pub fn filtering() -> Result<(), String> {
     filtering_on()
 }
 
+// ---- the hold (B-3) ----
+//
+// A bridge with no rules loaded passes everything. So the bridge is held
+// shut (nothing forwarded between its ports) from early boot, and
+// whenever the rules or the bridge filter fail to load, until the
+// daemon's own rules are in. The hold sits in the bridge family's forward
+// hook only: the gateway's own address, its settings page, SSH and its
+// DHCP client are not forwarded traffic and keep working.
+
+pub const HOLD_TABLE: &str = "foilgateway_hold";
+
+/// The hold in the bridge family: every frame type, no br_netfilter needed.
+pub fn hold_text() -> String {
+    format!("table bridge {HOLD_TABLE}\ndelete table bridge {HOLD_TABLE}\ntable bridge {HOLD_TABLE} {{\n  chain forward {{\n    type filter hook forward priority -300; policy drop;\n  }}\n}}\n")
+}
+
+/// For kernels without nftables' bridge family: the same hold on the inet
+/// forward hook, which sees bridged IP once br_netfilter is on.
+pub fn hold_text_inet() -> String {
+    format!("table inet {HOLD_TABLE}\ndelete table inet {HOLD_TABLE}\ntable inet {HOLD_TABLE} {{\n  chain forward {{\n    type filter hook forward priority -300; policy drop;\n  }}\n}}\n")
+}
+
+/// Shuts forwarding across the bridge until `release`.
+pub fn hold() -> Result<(), String> {
+    match crate::nft(&["-f", "-"], Some(&hold_text())) {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            let _ = filtering_on();
+            crate::nft(&["-f", "-"], Some(&hold_text_inet())).map(|_| ()).map_err(|e2| format!("{e}; {e2}"))
+        }
+    }
+}
+
+/// Lets bridged traffic through again (to the daemon's rules).
+pub fn release() -> Result<(), String> {
+    for fam in ["bridge", "inet"] {
+        if crate::nft(&["list", "table", fam, HOLD_TABLE], None).is_ok() {
+            crate::nft(&["delete", "table", fam, HOLD_TABLE], None)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn holding() -> bool {
+    ["bridge", "inet"].iter().any(|fam| crate::nft(&["list", "table", fam, HOLD_TABLE], None).is_ok())
+}
+
+pub const HOLD_UNIT: &str = "foilgw-hold.service";
+
+/// The early boot unit: runs `<this binary> hold` before networkd builds
+/// the bridge. An older binary has no `hold` command, so after going back
+/// to an older version the unit fails harmlessly and holds nothing.
+pub fn hold_unit_text(exe: &str) -> String {
+    format!(
+        "[Unit]\nDescription=FoilGateway: hold bridged traffic until the rules load\nDefaultDependencies=no\nAfter=local-fs.target systemd-modules-load.service\nBefore=systemd-networkd.service network-pre.target\nWants=network-pre.target\n\n[Service]\nType=oneshot\nExecStart={exe} hold\n\n[Install]\nWantedBy=sysinit.target\n"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_hold_only_stops_forwarding() {
+        let t = hold_text();
+        assert!(t.contains("table bridge foilgateway_hold"));
+        assert!(t.contains("hook forward") && t.contains("policy drop"));
+        assert!(!t.contains("hook input") && !t.contains("hook output"));
+        let i = hold_text_inet();
+        assert!(i.contains("table inet foilgateway_hold") && i.contains("hook forward") && i.contains("policy drop") && !i.contains("hook input"));
+        let u = hold_unit_text("/usr/local/bin/foilgw");
+        assert!(u.contains("Before=systemd-networkd.service") && u.contains("ExecStart=/usr/local/bin/foilgw hold") && u.contains("WantedBy=sysinit.target"));
+    }
 
     #[test]
     fn bridge_asks_with_the_wan_ports_client_id() {

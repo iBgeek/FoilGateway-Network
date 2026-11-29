@@ -2,8 +2,8 @@
 //! only from what the maker publishes. A profile opens the device's own
 //! ports to connections from the router side (phones and computers on the
 //! router's Wi-Fi), and lets the matching discovery messages (mDNS, SSDP)
-//! through for every device, since those go to a group address and not to
-//! one device.
+//! through for every device. Only messages sent to a group (multicast) get
+//! through that way, never ones sent to one device.
 
 pub struct Profile {
     pub id: &'static str,
@@ -82,7 +82,7 @@ pub const ALL: &[Profile] = &[
                 || has(host, &["printer", "laserjet", "officejet", "deskjet", "epson", "canon"])
                 || host.starts_with("brw")
                 || host.starts_with("npi")
-                || (has(vendor, &["hewlett", "hp inc"]) && host.starts_with("hp"))
+                || (has(vendor, &["hewlett", "hp inc"]) && hp_printer_name(host))
         },
     },
     Profile {
@@ -96,6 +96,14 @@ pub const ALL: &[Profile] = &[
         detect: |vendor, host| vendor.contains("roku") || host.contains("roku"),
     },
 ];
+
+/// HP printers name themselves "HP" and the last six hex digits of their
+/// MAC (HP3C2AF4); HP laptops and desktops don't (HP-Laptop-7).
+fn hp_printer_name(host: &str) -> bool {
+    let rest = host.strip_prefix("hp").unwrap_or("");
+    let rest = rest.strip_prefix('-').unwrap_or(rest);
+    rest.len() == 6 && rest.chars().all(|c| c.is_ascii_hexdigit())
+}
 
 pub fn get(id: &str) -> Option<&'static Profile> {
     ALL.iter().find(|p| p.id == id)
@@ -118,7 +126,9 @@ mod tests {
         assert_eq!(ids("Google, Inc.", "Chromecast-Ultra"), vec!["cast"]);
         assert_eq!(ids("Sonos, Inc.", ""), vec!["sonos"]);
         assert_eq!(ids("", "BRW0080927AFBCE"), vec!["printer"]);
-        assert_eq!(ids("HP Inc.", "HP-Laptop-7"), vec!["printer"]);
+        assert!(ids("HP Inc.", "HP-Laptop-7").is_empty(), "an HP laptop isn't a printer");
+        assert_eq!(ids("HP Inc.", "HP3C2AF4"), vec!["printer"]);
+        assert_eq!(ids("HP Inc.", "HPLaserJetPro"), vec!["printer"]);
         assert!(ids("HP Inc.", "DESKTOP-1").is_empty());
         assert_eq!(ids("Roku, Inc", ""), vec!["roku"]);
         assert!(ids("Apple, Inc.", "Admins-iPhone").is_empty());

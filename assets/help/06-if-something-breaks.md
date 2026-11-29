@@ -9,6 +9,16 @@ Copyright (C) 2026 iBGeek
 3. **Log in over SSH, then run** `foilgw rollback` for the last good settings, or `foilgw rollback-version` for the previous release.
 4. **Pulling the power is safe.** Unplug the gateway, wait a few seconds, plug it back in. Settings stay; the running state restarts.
 
+## Red Alert: Traffic Through the Gateway Is Blocked
+
+The gateway never lets traffic through unprotected. From the moment it boots, it holds back everything that crosses it until its protection rules are loaded. If the rules can't load, it keeps holding and shows a red alert on every page, with what failed.
+
+- **This page and SSH keep working**, so you can always get in and fix it.
+- **The gateway tries again every 30 seconds** on its own. **Try Again** tries at once.
+- **If it started after an update**, open Settings · Updates and use **Roll Back To Previous Version**.
+- **Let Traffic Through Anyway** (admins only) gives devices the internet back without any protection until the rules load or the gateway restarts. Use it only to get people online while you fix the cause.
+- Over SSH, `journalctl -u foilgw` shows the full error.
+
 ## Something Stopped Working After a Block
 
 1. Open Devices → Troubleshooter (or follow the alert).
@@ -34,11 +44,16 @@ Download a backup before restore or version rollback when the dialog offers it. 
 
 - `foilgw rollback` - last good settings
 - `foilgw rollback-version` - previous release binary and web
-- `foilgw show` - current config summary
+- `foilgw show` - prints the full firewall rules (nftables) FoilGateway would load from the saved settings; long and technical, useful for support
 - `foilgw apply` - apply rules / config
 - `foilgw version` - print version
+- `foilgw verify-release SHA256SUMS SHA256SUMS.sig` - checks that downloaded release files carry the publisher's signature (then check the files with `sha256sum -c SHA256SUMS --ignore-missing`)
 
 Exact flags follow `foilgw` usage on the box.
+
+## Service Sandbox
+
+FoilGateway runs in a sandbox: it can change only its own files, its install folders and the network settings it manages, and it has only the system permissions a gateway needs. The settings are in `/etc/systemd/system/foilgw.service.d/10-foilgw-sandbox.conf`, which FoilGateway keeps up to date. To use your own settings, delete that file's first line and edit it; FoilGateway then leaves it alone. Run `systemctl daemon-reload` and `systemctl restart foilgw` after any change.
 
 ## Still Stuck
 

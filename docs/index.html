@@ -536,7 +536,7 @@ footer {
       <p class="lede">FoilGateway connects between your router and your network. Your router, DHCP and DNS* keep working as they do now, with no changes to their settings. FoilGateway watches, logs and blocks the traffic that passes through it.</p>
       <div class="hero-acts">
         <a class="btn lg" href="#install">Install</a>
-        <a class="btn lg quiet" href="https://github.com/iBgeek/FoilGateway-Network/releases/latest">Download 1.2.6</a>
+        <a class="btn lg quiet" href="https://github.com/iBgeek/FoilGateway-Network/releases/latest">Download 1.3.0</a>
         <a class="btn lg quiet" href="https://github.com/iBgeek/FoilGateway-Network/discussions/1">Contact Support</a>
       </div>
     </div>
@@ -557,8 +557,8 @@ footer {
           <button type="button" class="btn" id="copy-btn" aria-label="Copy install command">Copy</button>
         </div>
         <ul class="install-notes">
-          <li>Detects the architecture and downloads the matching binary, web package, and checksums</li>
-          <li>Verifies SHA256SUMS</li>
+          <li>Detects the architecture and downloads the matching binary, web package, checksums and their signature</li>
+          <li>Checks the publisher's signature on SHA256SUMS, then every file, and installs nothing if a check fails</li>
           <li>Installs the service, or upgrades in place if FoilGateway is already there</li>
           <li>Leaves existing settings untouched on a re-run</li>
         </ul>
@@ -575,7 +575,7 @@ footer {
   <section id="features">
     <div class="wrap">
       <h2>Features</h2>
-      <p class="sec-title">What ships in 1.2.6</p>
+      <p class="sec-title">What ships in 1.3.0</p>
       <div class="features">
         <article class="feat">
           <h3>Protection Mode</h3>

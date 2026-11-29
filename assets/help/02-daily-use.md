@@ -12,7 +12,7 @@ Copyright (C) 2026 iBGeek
 - **Countries Now** - countries with fresh forwarded traffic. Click for the country names.
 - **Devices Online** - count of devices seen recently.
 - **CPU Load**, **CPU Temperature** (caption only when hot), **Disk**, **Memory**
-- **Blocked Today** - block count for today. Click to open the log.
+- **Blocked Today** - packets blocked today. Click to open the log.
 
 Below the cards are the map and the connections table. Connections are observed tracking entries; a listed connection alone does not prove that packets are still passing.
 
@@ -20,8 +20,8 @@ Below the cards are the map and the connections table. Connections are observed 
 
 **Map** - shows traffic and stopped connection attempts by location.
 
-- **Traffic Only** - shows traffic currently passing through the gateway. Selected when you open the Dashboard.
-- **Blocked Connection Attempts** - shows recently logged stopped attempts. Counts cover roughly the last minute.
+- **Traffic Only** - shows traffic currently passing through the gateway. Selected when you open the Dashboard. Hovering a dot shows its current speed in bytes per second.
+- **Blocked Connection Attempts** - shows recently logged stopped attempts. Counts cover the last one to two minutes.
 
 Only one mode is On. Hover over a location for devices, destinations and direction. Traffic counts show active device/address paths.
 
@@ -45,7 +45,7 @@ Refused calls show as one alert per user per 10 minutes, with the count. Each re
 
 ### Blocked Today
 
-The number is today's full logged block count. It does not turn high block volume into an attack warning. Click it to open today's blocked rows in the Capture Log.
+The number is every packet the gateway dropped today, counted by the kernel. It includes drops beyond the log's limit of 20 lines a second, so it can be higher than the number of rows in the Capture Log. If the count can't be read, the card shows the logged count instead. It does not turn high block volume into an attack warning. Click it to open today's blocked rows in the Capture Log.
 
 ## Devices
 

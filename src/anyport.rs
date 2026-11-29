@@ -8,6 +8,8 @@
 //! the page to try. When no router hands out addresses on a cabled port
 //! for a while, the gateway takes 192.168.30.1/24 there and hands out
 //! 192.168.30.100-199 itself, and stops the moment another server answers.
+//! If something on that port already uses 192.168.30.x, it takes the next
+//! setup address in `dhcp::FALLBACKS` nobody there is using instead.
 
 use crate::{dhcp, net};
 use serde::{Deserialize, Serialize};
@@ -22,7 +24,98 @@ pub const SETUP_ADDR: Ipv4Addr = Ipv4Addr::new(169, 254, 42, 1);
 const SETUP_CIDR: &str = "169.254.42.1/16";
 const LINK_LOCAL: &str = "169.254.0.0/16";
 pub const FALLBACK: Ipv4Addr = dhcp::FALLBACK;
-const FALLBACK_CIDR: &str = "192.168.30.1/24";
+/// How long we listen for others on a setup subnet before taking it.
+const BUSY_LISTEN: Duration = Duration::from_millis(2500);
+
+fn cidr(a: Ipv4Addr) -> String {
+    format!("{a}/24")
+}
+
+/// "ip/prefix" is one of our setup DHCP server addresses.
+pub fn is_fallback_cidr(c: &str) -> bool {
+    dhcp::FALLBACKS.iter().any(|f| c == cidr(*f))
+}
+
+fn same_24(a: Ipv4Addr, b: Ipv4Addr) -> bool {
+    a.octets()[..3] == b.octets()[..3]
+}
+
+/// Whether anything on `port` already uses `cand`'s /24: an entry in the
+/// neighbour table, or an ARP answer or announcement from that subnet while
+/// we probe its addresses (RFC 5227 style, sender 0.0.0.0, so we claim nothing). If we can't
+/// listen, we say no, which is how it behaved before.
+fn subnet_busy(port: &str, mac: &[u8; 6], cand: Ipv4Addr) -> bool {
+    let neigh = Command::new("ip").args(["-4", "neigh", "show", "dev", port]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    for line in neigh.lines() {
+        let ok = !line.contains("FAILED") && !line.contains("INCOMPLETE");
+        if ok && line.split_whitespace().next().and_then(|a| a.parse::<Ipv4Addr>().ok()).is_some_and(|a| same_24(a, cand)) {
+            return true;
+        }
+    }
+    arp_heard(port, mac, cand, BUSY_LISTEN)
+}
+
+fn arp_heard(port: &str, mac: &[u8; 6], cand: Ipv4Addr, listen: Duration) -> bool {
+    let Ok(name) = std::ffi::CString::new(port) else { return false };
+    let proto = (libc::ETH_P_ARP as u16).to_be();
+    // SAFETY: plain socket calls on a descriptor we own and close below;
+    // every buffer passed is a local of the size given.
+    unsafe {
+        let idx = libc::if_nametoindex(name.as_ptr());
+        if idx == 0 {
+            return false;
+        }
+        let fd = libc::socket(libc::AF_PACKET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, proto as libc::c_int);
+        if fd < 0 {
+            return false;
+        }
+        let mut sa: libc::sockaddr_ll = std::mem::zeroed();
+        sa.sll_family = libc::AF_PACKET as u16;
+        sa.sll_protocol = proto;
+        sa.sll_ifindex = idx as libc::c_int;
+        let sl = std::mem::size_of::<libc::sockaddr_ll>() as libc::socklen_t;
+        if libc::bind(fd, &sa as *const _ as *const libc::sockaddr, sl) != 0 {
+            libc::close(fd);
+            return false;
+        }
+        let tv = libc::timeval { tv_sec: 0, tv_usec: 50_000 };
+        libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_RCVTIMEO, &tv as *const _ as *const libc::c_void, std::mem::size_of::<libc::timeval>() as libc::socklen_t);
+        // Ask for every address in the /24 once (silent devices with a fixed
+        // address only answer for their own), then keep listening.
+        let mut to = sa;
+        to.sll_halen = 6;
+        to.sll_addr[..6].copy_from_slice(&[0xff; 6]);
+        let [a, b, c, _] = cand.octets();
+        let mut pending: Vec<u8> = (1..=254).collect();
+        let until = Instant::now() + listen;
+        let mut busy = false;
+        let mut buf = [0u8; 128];
+        while Instant::now() < until && !busy {
+            for host in pending.drain(..pending.len().min(32)) {
+                let mut probe = vec![0u8, 1, 8, 0, 6, 4, 0, 1];
+                probe.extend_from_slice(mac);
+                probe.extend_from_slice(&[0; 10]);
+                probe.extend_from_slice(&[a, b, c, host]);
+                libc::sendto(fd, probe.as_ptr() as *const libc::c_void, probe.len(), 0, &to as *const _ as *const libc::sockaddr, sl);
+            }
+            let n = libc::recv(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len(), 0);
+            if n >= 28 {
+                busy = arp_says_busy(&buf[..n as usize], mac, cand);
+            }
+        }
+        libc::close(fd);
+        busy
+    }
+}
+
+/// One received ARP packet (no ethernet header) shows someone else on `cand`'s /24.
+fn arp_says_busy(p: &[u8], mac: &[u8; 6], cand: Ipv4Addr) -> bool {
+    if p.len() < 28 || p[0..2] != [0, 1] || p[2..4] != [8, 0] || p[4] != 6 || p[5] != 4 || p[8..14] == mac[..] {
+        return false;
+    }
+    let spa = Ipv4Addr::new(p[14], p[15], p[16], p[17]);
+    !spa.is_unspecified() && same_24(spa, cand)
+}
 /// How long a cabled port waits for a router's DHCP before we serve our own.
 const FALLBACK_AFTER: Duration = Duration::from_secs(15);
 
@@ -38,9 +131,12 @@ pub struct Owned {
     pub rp_filter: HashMap<String, String>,
     /// After setup: DHCP stays on for these ports (the WAN, if we were its client).
     pub keep_dhcp: Vec<String>,
-    /// Ports where we put 192.168.30.1 and serve DHCP.
+    /// Ports where we put the setup DHCP address and serve DHCP.
     #[serde(default)]
     pub fallback: Vec<String>,
+    /// The setup DHCP address in use (one of `dhcp::FALLBACKS`); none means 192.168.30.1.
+    #[serde(default)]
+    pub fallback_ip: Option<String>,
     /// DNS servers each lease named.
     #[serde(default)]
     pub dns: HashMap<String, Vec<String>>,
@@ -165,7 +261,7 @@ impl AnyPort {
         let fallback = self.owned().fallback;
         for p in &ports {
             let has_ours = self.clients.lock().unwrap().contains_key(&p.name);
-            let other_ips = p.ips.iter().any(|i| i != FALLBACK_CIDR);
+            let other_ips = p.ips.iter().any(|i| !is_fallback_cidr(i));
             if p.link && !has_ours && !other_ips && !managed(&p.name) {
                 self.start_dhcp(&p.name, &p.mac);
             } else if !p.link && has_ours {
@@ -190,9 +286,37 @@ impl AnyPort {
         }
     }
 
+    /// The setup DHCP address in use, or the one we'd try first.
+    pub fn fallback_addr(&self) -> Ipv4Addr {
+        self.owned().fallback_ip.and_then(|a| a.parse().ok()).filter(|a| dhcp::is_fallback(*a)).unwrap_or(FALLBACK)
+    }
+
+    /// Keeps the address already serving another port; otherwise the first
+    /// setup address whose subnet nobody on `port` is using.
+    fn pick_fallback(&self, port: &str, mac: &[u8; 6]) -> Ipv4Addr {
+        let o = self.owned();
+        if !o.fallback.is_empty() {
+            return self.fallback_addr();
+        }
+        for cand in dhcp::FALLBACKS {
+            if !subnet_busy(port, mac, cand) {
+                if cand != FALLBACK {
+                    self.note(format!("Something on {port} already uses {}.x, so the gateway uses {cand} for setup there instead.", {
+                        let [a, b, c, _] = FALLBACK.octets();
+                        format!("{a}.{b}.{c}")
+                    }));
+                }
+                return cand;
+            }
+        }
+        self.note(format!("Every setup address the gateway knows is in use on {port}; it uses {FALLBACK}. Give the network a DHCP server, or connect a computer straight to the gateway."));
+        FALLBACK
+    }
+
     fn start_fallback(self: &Arc<Self>, port: &str, mac: &str) {
         let Some(mac) = dhcp::mac_bytes(mac) else { return };
-        ip(&["addr", "replace", FALLBACK_CIDR, "dev", port]);
+        let addr = self.pick_fallback(port, &mac);
+        ip(&["addr", "replace", &cidr(addr), "dev", port]);
         let stop = Arc::new(AtomicBool::new(false));
         self.servers.lock().unwrap().insert(port.into(), Client { stop: stop.clone() });
         let mut o = self.owned.lock().unwrap();
@@ -200,14 +324,16 @@ impl AnyPort {
         if fresh {
             o.fallback.push(port.into());
         }
+        o.fallback_ip = Some(addr.to_string());
         let snapshot = o.clone();
         drop(o);
         self.save(&snapshot);
         if fresh {
-            self.note(format!("No router handed out addresses on {port}, so the gateway took {FALLBACK} there and hands out 192.168.30.100-199 until setup is done."));
+            let [a, b, c, _] = addr.octets();
+            self.note(format!("No router handed out addresses on {port}, so the gateway took {addr} there and hands out {a}.{b}.{c}.100-199 until setup is done."));
         }
         let (me, port) = (self.clone(), port.to_string());
-        std::thread::spawn(move || match dhcp::serve(&port, &mac, &stop) {
+        std::thread::spawn(move || match dhcp::serve(&port, &mac, addr, &stop) {
             Ok(true) => {
                 me.router_seen.lock().unwrap().insert(port.clone());
                 me.note(format!("Another DHCP server answered on {port}; the gateway stopped handing out addresses there."));
@@ -225,9 +351,10 @@ impl AnyPort {
         if let Some(c) = self.servers.lock().unwrap().remove(port) {
             c.stop.store(true, Ordering::Relaxed);
         }
+        let addr = self.fallback_addr();
         let mut o = self.owned.lock().unwrap();
         if o.fallback.contains(&port.to_string()) {
-            ip(&["addr", "del", FALLBACK_CIDR, "dev", port]);
+            ip(&["addr", "del", &cidr(addr), "dev", port]);
             o.fallback.retain(|p| p != port);
         }
         let snapshot = o.clone();
@@ -327,7 +454,7 @@ impl AnyPort {
     pub fn ours(&self) -> Vec<String> {
         let o = self.owned();
         let mut out: Vec<String> = o.leases.values().cloned().collect();
-        out.push("192.168.30.1/24".into());
+        out.extend(dhcp::FALLBACKS.iter().map(|f| cidr(*f)));
         out.push("169.254.42.1/16".into());
         out
     }
@@ -340,7 +467,7 @@ impl AnyPort {
 
     /// Call with what `serving_fallback` said before the bridge went up.
     pub fn bridged(self: &Arc<Self>, members: &[String], had_fallback: bool) {
-        // A browser on 192.168.30.1 keeps it: the address moves to the
+        // A browser on the setup DHCP address keeps it: the address moves to the
         // bridge, without the DHCP server.
         for m in members {
             self.stop_dhcp(m);
@@ -353,7 +480,7 @@ impl AnyPort {
         }
         if had_fallback {
             let br = crate::bridge::NAME.to_string();
-            ip(&["addr", "replace", FALLBACK_CIDR, "dev", &br]);
+            ip(&["addr", "replace", &cidr(self.fallback_addr()), "dev", &br]);
             let mut o = self.owned.lock().unwrap();
             o.fallback.retain(|p| !members.contains(p));
             if !o.fallback.contains(&br) {
@@ -380,15 +507,16 @@ impl AnyPort {
                 self.drop_setup_addr(&port, &mut o);
             }
         }
-        // Our DHCP server never outlives setup. 192.168.30.1 stays only on
+        // Our DHCP server never outlives setup. Its address stays only on
         // the LAN port the browser confirmed through, so the page keeps working.
+        let fb = self.fallback_addr();
         for port in o.fallback.clone() {
             if let Some(c) = self.servers.lock().unwrap().remove(&port) {
                 c.stop.store(true, Ordering::Relaxed);
             }
-            let keep = lan.contains(&port) && kept == Some(FALLBACK) && via_port.as_deref() == Some(port.as_str());
+            let keep = lan.contains(&port) && kept == Some(fb) && via_port.as_deref() == Some(port.as_str());
             if !keep {
-                ip(&["addr", "del", FALLBACK_CIDR, "dev", &port]);
+                ip(&["addr", "del", &cidr(fb), "dev", &port]);
             }
         }
         o.fallback.clear();
@@ -479,5 +607,43 @@ impl AnyPort {
     pub fn blink_state(&self, port: &str) -> (bool, Option<String>) {
         let on = self.blinking.lock().unwrap().get(port).is_some_and(|t| t.elapsed() < Duration::from_secs(5));
         (on, self.no_blink.lock().unwrap().get(port).cloned())
+    }
+}
+
+#[cfg(test)]
+mod busy_tests {
+    use super::*;
+
+    fn arp(op: u8, sha: [u8; 6], spa: [u8; 4], tpa: [u8; 4]) -> Vec<u8> {
+        let mut p = vec![0, 1, 8, 0, 6, 4, 0, op];
+        p.extend_from_slice(&sha);
+        p.extend_from_slice(&spa);
+        p.extend_from_slice(&[0; 6]);
+        p.extend_from_slice(&tpa);
+        p
+    }
+
+    #[test]
+    fn arp_from_the_setup_subnet_means_busy() {
+        let us = [2, 0, 0, 0, 0, 9];
+        let them = [2, 0, 0, 0, 0, 1];
+        assert!(arp_says_busy(&arp(1, them, [192, 168, 30, 7], [192, 168, 30, 9]), &us, FALLBACK));
+        assert!(arp_says_busy(&arp(2, them, [192, 168, 30, 1], [0, 0, 0, 0]), &us, FALLBACK));
+        // Another subnet, another device's probe (sender 0.0.0.0), or our own probe: not busy.
+        assert!(!arp_says_busy(&arp(1, them, [192, 168, 1, 7], [192, 168, 1, 1]), &us, FALLBACK));
+        assert!(!arp_says_busy(&arp(1, them, [0, 0, 0, 0], [192, 168, 30, 1]), &us, FALLBACK));
+        assert!(!arp_says_busy(&arp(1, us, [192, 168, 30, 1], [192, 168, 30, 1]), &us, FALLBACK));
+        assert!(is_fallback_cidr("172.31.250.1/24") && !is_fallback_cidr("192.168.30.1/16"));
+    }
+
+    /// Needs root in a namespace with a device on 192.168.30.0/24 on `FG_BUSY_PORT`
+    /// (see tests/setup-subnet.sh).
+    #[test]
+    #[ignore]
+    fn hears_a_static_device_on_the_setup_subnet() {
+        let port = std::env::var("FG_BUSY_PORT").unwrap();
+        let mac = [2, 0, 0, 0, 0, 0x99];
+        assert_eq!(std::env::var("FG_BUSY_WANT").as_deref() == Ok("1"), subnet_busy(&port, &mac, FALLBACK));
+        assert!(!subnet_busy(&port, &mac, dhcp::FALLBACKS[1]));
     }
 }

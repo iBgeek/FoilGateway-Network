@@ -88,6 +88,7 @@ impl Preset {
         pol.telemetry_all = b.telemetry_all;
         pol.block_dot = b.block_dot;
         pol.strict_outbound = b.strict_outbound;
+        pol.sync_strict();
         pol.block_vpn = b.block_vpn;
         pol.block_ipv6 = b.block_ipv6;
         pol.white_expiry = b.white_expiry;
@@ -131,9 +132,9 @@ impl Preset {
         push(&mut out, "Block Encrypted DNS (Port 853)", pol.block_dot, b.block_dot,
             "Keeps name-based blocks from being skipped by DNS over TLS. While On, devices set to require DNS over TLS (for example Android Private DNS set to a provider name) cannot look up names.");
         push(&mut out, "Strict Outbound", pol.strict_outbound, b.strict_outbound,
-            "Only allows new outbound that matches your rules. Unusual apps may need Allow.");
+            "Devices can start new connections only for DNS, the ports they were already using when it was turned on, their own Allows, the Whitelist, and Trusted devices. Anything new is blocked until you add an Allow on the Troubleshooter.");
         push(&mut out, "Block VPN Ports", pol.block_vpn, b.block_vpn,
-            "Stops common VPN / WireGuard ports. Off by default, including in FortNox.");
+            "Stops VPNs on their standard ports (WireGuard, OpenVPN, IPsec). Many VPN apps use other ports and still work. Off by default, including in FortNox.");
         push(&mut out, "Block IPv6", pol.block_ipv6, b.block_ipv6,
             "On: no IPv6 traffic passes the gateway onto the LAN. Off: IPv6 is allowed with the same hardening as IPv4.");
         push(&mut out, "Whitelist Expiry For Auto Allows", pol.white_expiry, b.white_expiry,
@@ -155,7 +156,7 @@ impl Preset {
                 from: if rdp_lan_off { "Blocked" } else { "Allowed" }.into(),
                 to: if b.rdp_block_lan { "Blocked" } else { "Allowed" }.into(),
                 why: if b.rdp_block_lan {
-                    "FortNox also blocks Remote Desktop between your own devices. Turn on per device on Ports only if you need it.".into()
+                    "FortNox also blocks Remote Desktop from your devices to the router side and between devices on different gateway ports. Devices on the same switch or Wi-Fi can still reach each other. Turn on per device on Ports only if you need it.".into()
                 } else {
                     "Keeps Remote Desktop working between devices on your home network. Outside access stays blocked.".into()
                 },
@@ -276,8 +277,8 @@ impl Placement {
 
     pub fn can_see(self) -> &'static str {
         match self {
-            Placement::InternetSwitch => "Everything downstream of the LAN port: switches, Wi-Fi, and all devices behind FoilGateway.",
-            Placement::RouterSwitch => "Everything downstream of the LAN port: switches, Wi-Fi, and all devices behind FoilGateway.",
+            Placement::InternetSwitch => "Traffic between devices behind FoilGateway and the rest of the network. Not traffic between two devices on the same switch or Wi-Fi.",
+            Placement::RouterSwitch => "Traffic between devices behind FoilGateway and the rest of the network. Not traffic between two devices on the same switch or Wi-Fi.",
         }
     }
 
@@ -369,7 +370,7 @@ pub fn coach_questions(pol: &Policy, admin_from_wan: bool) -> Vec<CoachQuestion>
             id: "ok_with_allows".into(),
             text: "Are you okay if a few unusual devices need an Allow the first week?".into(),
             explain: format!(
-                "An Allow is a one-time exception you grant so one device can reach something FoilGateway blocked (for example a smart TV calling home, or a printer talking to a cloud service). You make an Allow from the Troubleshooter (Devices → Troubleshooter) or from an Audit row — it is not automatic. You are on the {chip} protection level. FortNox turns on Strict Outbound: new outbound traffic must match your rules, so a gadget may need one or two Allows the first week while you learn what it needs. Normal is gentler and rarely needs that. Say Yes if you are willing to open the Troubleshooter a few times for odd devices. Say No to stay on softer Normal defaults and skip the FortNox suggestion."
+                "An Allow is a one-time exception you grant so one device can reach something FoilGateway blocked (for example a smart TV calling home, or a printer talking to a cloud service). You make an Allow from the Troubleshooter (Devices → Troubleshooter) or from an Audit row — it is not automatic. You are on the {chip} protection level. FortNox turns on Strict Outbound: DNS and the ports your devices were already using keep working, but anything new (a new app or gadget using a different port) is blocked until you Allow it, so a gadget may need one or two Allows the first week while you learn what it needs. Normal is gentler and rarely needs that. Say Yes if you are willing to open the Troubleshooter a few times for odd devices. Say No to stay on softer Normal defaults and skip the FortNox suggestion."
             ),
             yesno: true,
             default_yes: None,
@@ -388,7 +389,7 @@ pub fn coach_questions(pol: &Policy, admin_from_wan: bool) -> Vec<CoachQuestion>
         CoachQuestion {
             id: "uses_vpn".into(),
             text: "Do you use a VPN app on phones or PCs?".into(),
-            explain: "A VPN app wraps a device's traffic so it can leave your network through an encrypted tunnel. That can skip some name-based blocks FoilGateway applies. FoilGateway can block common VPN / WireGuard ports, but that breaks those apps on purpose. FortNox leaves Block VPN Ports Off so work and travel VPNs keep working. Say Yes if someone in the house relies on a VPN — we will not suggest blocking VPN ports. Say No only if nobody uses a VPN and you want that door closed; we will suggest Block VPN Ports at the end for you to Apply or Skip.".into(),
+            explain: "A VPN app wraps a device's traffic so it can leave your network through an encrypted tunnel. That can skip some name-based blocks FoilGateway applies. FoilGateway can block the standard VPN ports, which stops VPNs that use them on purpose (many VPN apps use other ports, such as 443, and still get through). FortNox leaves Block VPN Ports Off so work and travel VPNs keep working. Say Yes if someone in the house relies on a VPN — we will not suggest blocking VPN ports. Say No only if nobody uses a VPN and you want that door closed; we will suggest Block VPN Ports at the end for you to Apply or Skip.".into(),
             yesno: true,
             default_yes: None,
             skip: pol.block_vpn,
@@ -458,7 +459,7 @@ pub fn coach_suggestions(pol: &Policy, admin_from_wan: bool, answers: &serde_jso
         out.push(Suggestion {
             id: "strict".into(),
             title: "Apply FortNox".into(),
-            why: format!("You are on {chip_now}. FortNox turns on Block All Telemetry and Strict Outbound, and also blocks Remote Desktop on the home network. Unusual apps may need Allow."),
+            why: format!("You are on {chip_now}. FortNox turns on Block All Telemetry and Strict Outbound (only DNS and the ports devices already use stay open for new connections), and also blocks Remote Desktop on the home network. Anything new needs an Allow on the Troubleshooter."),
             patch: serde_json::json!({ "preset": "fortnox" }),
             risky: true,
             placement_block: None,
@@ -468,7 +469,7 @@ pub fn coach_suggestions(pol: &Policy, admin_from_wan: bool, answers: &serde_jso
         out.push(Suggestion {
             id: "block_ipv6".into(),
             title: "Turn On Block IPv6".into(),
-            why: "No IPv6 traffic passes the gateway onto the LAN. Neighbour discovery still works.".into(),
+            why: "No IPv6 traffic passes the gateway onto the LAN. Neighbour discovery to the gateway itself still works.".into(),
             patch: serde_json::json!({ "block_ipv6": true }),
             risky: true,
             placement_block: None,
@@ -479,7 +480,7 @@ pub fn coach_suggestions(pol: &Policy, admin_from_wan: bool, answers: &serde_jso
         out.push(Suggestion {
             id: "block_vpn".into(),
             title: "Block VPN Ports".into(),
-            why: "Stops common VPN / WireGuard ports. Skip this if anyone still needs a VPN app.".into(),
+            why: "Stops VPNs on their standard ports (WireGuard, OpenVPN, IPsec). Many VPN apps use other ports and still work. Skip this if anyone needs a VPN that uses those ports.".into(),
             patch: serde_json::json!({ "block_vpn": true }),
             risky: true,
             placement_block: None,
@@ -499,9 +500,15 @@ pub fn coach_suggestions(pol: &Policy, admin_from_wan: bool, answers: &serde_jso
         out.push(Suggestion {
             id: "leave_audit".into(),
             title: "Leave Audit And Apply Normal".into(),
-            why: "Turns on everyday protection: threat lists, telemetry block, and related Normal defaults.".into(),
+            // B-28 / D-15: say what Normal really turns on (no telemetry
+            // block), and warn when it also makes these pages LAN-only.
+            why: if admin_from_wan && Preset::Normal.bundle().prefer_admin_lan {
+                "Turns on threat lists and whitelist expiry (the Normal level), keeps Remote Desktop blocked from outside, and makes these pages answer only from your own devices.".into()
+            } else {
+                "Turns on threat lists and whitelist expiry (the Normal level) and keeps Remote Desktop blocked from outside.".into()
+            },
             patch: serde_json::json!({ "preset": "normal" }),
-            risky: false,
+            risky: admin_from_wan && Preset::Normal.bundle().prefer_admin_lan,
             placement_block: None,
         });
     }
@@ -511,7 +518,7 @@ pub fn coach_suggestions(pol: &Policy, admin_from_wan: bool, answers: &serde_jso
         out.push(Suggestion {
             id: "sticky_identity".into(),
             title: "Turn On Stronger Device Identity".into(),
-            why: "Remembers hostname and DHCP fingerprint hints when a phone rotates its private MAC, so it looks less like a brand-new device. Soft sticky already runs; this is the stronger opt-in. Default Off.".into(),
+            why: "When a phone switches to a new private MAC address, it keeps its earlier name sooner: once the old address has been quiet for 30 seconds instead of 60. It matches by the same IP address or host name. The device's setting is not copied. Default Off.".into(),
             patch: serde_json::json!({ "sticky_identity": true }),
             risky: false,
             placement_block: None,

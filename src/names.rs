@@ -26,6 +26,13 @@ fn ask(to: &[SocketAddr], from: Ipv4Addr, q: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
+/// A fresh random query id, so an answer can't be sent ahead of time (C-8).
+fn query_id() -> u16 {
+    let mut b = [0u8; 2];
+    let _ = getrandom::getrandom(&mut b);
+    u16::from_be_bytes(b)
+}
+
 pub fn ptr_query(ip: Ipv4Addr, id: u16) -> Vec<u8> {
     let o = ip.octets();
     let mut q = id.to_be_bytes().to_vec();
@@ -128,14 +135,14 @@ pub fn tidy(name: &str) -> String {
 /// back to our port), then NetBIOS.
 pub fn lookup(ip: Ipv4Addr, dns: &[Ipv4Addr]) -> String {
     for d in dns {
-        if let Some(n) = ask(&[SocketAddr::from((*d, 53))], *d, &ptr_query(ip, 0x4642)).and_then(|r| parse_ptr(&r)) {
+        if let Some(n) = ask(&[SocketAddr::from((*d, 53))], *d, &ptr_query(ip, query_id())).and_then(|r| parse_ptr(&r)) {
             let n = tidy(&n);
             if !n.is_empty() {
                 return n;
             }
         }
     }
-    let mut q = ptr_query(ip, 0x4643);
+    let mut q = ptr_query(ip, query_id());
     q[2] = 0; // mDNS: no recursion
     if let Some(n) = ask(&[SocketAddr::from((ip, 5353)), SocketAddr::from((MDNS, 5353))], ip, &q).and_then(|r| parse_ptr(&r)) {
         let n = tidy(&n);

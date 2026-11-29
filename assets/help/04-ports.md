@@ -4,7 +4,7 @@ Copyright (C) 2026 iBGeek
 
 ## What Ports Control
 
-**Ports** - whether the router side (WAN) may start connections into your devices on a TCP or UDP port, and whether your devices may start those ports toward the router side. Global settings win over a device's own port overrides.
+**Ports** - whether the router side (WAN) may start connections into your devices on a TCP or UDP port, and whether your devices may start those ports toward the router side. A device's own setting wins over the Global setting for that port. The Global tab shows how many devices have their own setting.
 
 In Normal and Audit, these choices apply. In Local Network Only or Block Everything, those modes block traffic to and through the gateway; the Ports page shows a notice.
 
@@ -13,16 +13,22 @@ In Normal and Audit, these choices apply. In Local Network Only or Block Everyth
 - **Global** - one setting for every device on that port.
 - **Per Device** - every device listed; open a row for overrides. Filter All / With Own / Same as Global. Same as Global clears an override.
 
-Per-device choices: Same as Global, Allow, Block from WAN, Block from LAN, Block Both.
+Per-device choices: Same as Global, Allow, Block Incoming, Block Outgoing, Block Both.
 
 ## Choices
 
-- **Allow** - the router side may start connections to your devices on that port.
-- **Block from WAN** - stop new attempts from the router side.
-- **Block from LAN** - stop your devices starting that port toward the router side.
-- **Block Both** - both directions for new connections on that port.
+"Incoming" means the internet (router side) starting a connection to a device behind FoilGateway. "Outgoing" means a device behind FoilGateway starting a connection out to the internet (router side).
 
-Unset ports are treated as blocked from WAN until you set them.
+- **Allow** - open both ways.
+- **Block Incoming** - the internet cannot start connections to your devices on that port. Your devices can still connect out.
+- **Block Outgoing** - your devices cannot start connections out on that port. Incoming stays open, so the internet can still connect in. To close the port both ways, choose **Block Both**.
+- **Block Both** - closed both ways.
+
+Hover over a choice to see what it does.
+
+FoilGateway only controls traffic that passes through it. Devices behind it talk to each other through your switch or Wi-Fi, so these choices never block one of your devices from reaching another.
+
+Unset ports are treated as Block Incoming until you set them.
 
 **Adding a port:** Add a Port by Hand (protocol + number + choice). Custom ports can be removed.
 
@@ -32,7 +38,7 @@ Unset ports are treated as blocked from WAN until you set them.
 
 ## Remote Desktop (TCP 3389)
 
-Remote Desktop from outside starts blocked. Devices behind the LAN port can still use it. FortNox also blocks Remote Desktop on the LAN.
+Remote Desktop from outside starts blocked. Devices behind the LAN port can still use it. FortNox also blocks Remote Desktop from your devices to the router side and between devices on different gateway ports. Devices on the same switch or Wi-Fi reach each other directly, so FoilGateway cannot block Remote Desktop between them.
 
 **Opening it for one device:** Ports, that device, set the port as needed.
 

@@ -17,10 +17,12 @@ thread_local! {
     /// Who the request on this thread is for. Set by the web layer before a
     /// route runs, so a change can record its owner. Empty: the gateway itself.
     static ACTOR: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    static ACTOR_ADMIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-pub fn set_actor(name: &str) {
+pub fn set_actor(name: &str, admin: bool) {
     ACTOR.with(|a| *a.borrow_mut() = name.to_string());
+    ACTOR_ADMIN.with(|a| a.set(admin));
 }
 
 impl Pending {
@@ -43,6 +45,17 @@ pub struct Pending {
     addr_changed: bool,
 }
 
+/// What is needed to undo a change that is waiting for its confirm, kept on
+/// disk so a restart or power cut before the confirm still undoes it.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct UndoRecord {
+    old_cfg: Option<String>,
+    old_policy: Policy,
+    what: String,
+    secs: u64,
+    addr_changed: bool,
+}
+
 #[derive(Default, Clone, serde::Serialize)]
 pub struct FeedStatus {
     pub id: String,
@@ -51,7 +64,20 @@ pub struct FeedStatus {
     pub entries: usize,
     pub fetched_at: i64,
     pub error: String,
+    /// Turned off on Hardening: not downloaded and not used.
+    pub off: bool,
 }
+
+/// Lists the owner asked to download now (Update now on Hardening).
+pub static FEED_FORCE: Mutex<std::collections::BTreeSet<String>> = Mutex::new(std::collections::BTreeSet::new());
+/// A list download pass is running.
+pub static FEEDS_BUSY: AtomicBool = AtomicBool::new(false);
+/// A background site lookup pass is running.
+static RESOLVING: AtomicBool = AtomicBool::new(false);
+/// Gap between sites in a big background pass. Each site is an A and an
+/// AAAA query for it and its www name, so one a second is about 240
+/// queries a minute, well under the 1000 a minute Pi-hole refuses past.
+const SITE_GAP_MS: u64 = 1000;
 
 #[derive(Default)]
 pub struct Feeds {
@@ -91,6 +117,8 @@ pub struct App {
     pub auth: Auth,
     pub log: Log,
     pub seen: Mutex<lists::SeenAddrs>,
+    /// Non-IP frame types by device (B-1, l2.rs).
+    pub l2: Mutex<crate::l2::Tracker>,
     pub feeds: RwLock<Feeds>,
     pub geo: RwLock<geo::Db>,
     pub pending: Mutex<Option<Pending>>,
@@ -108,6 +136,12 @@ pub struct App {
     pub wizard: Mutex<crate::wizard::Wizard>,
     pub anyport: Arc<crate::anyport::AnyPort>,
     applying: Mutex<String>,
+    /// Seen ports not saved yet, and when they last were, so a port scan
+    /// can't rewrite the settings file thousands of times.
+    inbound_dirty: AtomicBool,
+    inbound_saved: Mutex<Option<Instant>>,
+    /// How fast new devices are being learned (B-6).
+    learning: Mutex<Learning>,
     pub restart: AtomicBool,
     /// Country ranges for (countries, database load), built once.
     geo_cache: Mutex<(Vec<String>, u64, Arc<rules::Elems>)>,
@@ -122,6 +156,13 @@ pub struct App {
     /// Names devices looked up (passive DNS) and owners of addresses.
     pub pdns: Mutex<crate::pdns::Pdns>,
     pub owners: crate::pdns::Owners,
+    /// B-3: bridged traffic is held shut (bridge::hold), why (empty when
+    /// it's only the boot hold, waiting for the first load), whether an
+    /// admin let traffic through anyway, and when it was last retried.
+    pub held: AtomicBool,
+    pub held_why: Mutex<String>,
+    pub open_anyway: AtomicBool,
+    held_retry: Mutex<Option<Instant>>,
 }
 
 /// The last country apply, for the Geo-Blocking page.
@@ -134,6 +175,105 @@ pub struct GeoJob {
     pub ms: u64,
     pub error: String,
     pub at: i64,
+}
+
+/// New devices learned in one minute; more wait for the next minute.
+pub const NEW_DEVICES_PER_MIN: usize = 20;
+/// Devices on the list; past this no more are learned (a MAC flood).
+pub const DEVICES_MAX: usize = 1024;
+/// Untouched devices not seen for this long drop off the list.
+pub const DEVICE_FORGET_SECS: i64 = 30 * 86400;
+/// Rules reload for new devices at most this often (the first one at once).
+const NEW_DEVICE_RELOAD_EVERY: Duration = Duration::from_secs(30);
+
+/// Keeps a flood of made-up MAC addresses from growing the device list,
+/// the log and the rules without end (B-6).
+#[derive(Default)]
+pub struct Learning {
+    minute: i64,
+    this_minute: usize,
+    flood_noted: bool,
+    last_reload: Option<Instant>,
+    reload_due: bool,
+}
+
+impl Learning {
+    /// Whether one more new device may be added now, with `known` on the list.
+    pub fn admit(&mut self, t: i64, known: usize) -> bool {
+        if t / 60 != self.minute {
+            self.minute = t / 60;
+            self.this_minute = 0;
+        }
+        if known >= DEVICES_MAX || self.this_minute >= NEW_DEVICES_PER_MIN {
+            return false;
+        }
+        self.this_minute += 1;
+        true
+    }
+
+    /// Whether to reload the rules now for new devices. A reload that has to
+    /// wait is remembered and happens on a later poll.
+    pub fn reload_now(&mut self, wanted: bool, at: Instant) -> bool {
+        self.reload_due |= wanted;
+        if !self.reload_due || self.last_reload.is_some_and(|l| at.duration_since(l) < NEW_DEVICE_RELOAD_EVERY) {
+            return false;
+        }
+        self.reload_due = false;
+        self.last_reload = Some(at);
+        true
+    }
+}
+
+/// Drops devices nobody named or changed that haven't been seen for
+/// DEVICE_FORGET_SECS. Learning one again gives it the same setting.
+pub fn forget_old_devices(p: &mut Policy, t: i64) -> usize {
+    let default = p.new_devices;
+    let ports: std::collections::BTreeSet<String> = p.inbound.iter().map(|i| i.mac.clone()).collect();
+    let before = p.devices.len();
+    p.devices.retain(|mac, d| {
+        let untouched = d.name.is_empty() && d.policy == default && !d.telemetry && d.allow.is_empty() && d.deny.is_empty() && d.allow_until.is_empty() && d.audit_until == 0 && !ports.contains(mac);
+        !(untouched && t - d.last_seen > DEVICE_FORGET_SECS)
+    });
+    before - p.devices.len()
+}
+
+/// Most seen-but-not-looked-at device ports kept on the Ports list.
+pub const SEEN_PORTS_MAX: usize = 500;
+const SEEN_SAVE_EVERY: Duration = Duration::from_secs(10);
+static SEEN_TRIM_NOTED: AtomicBool = AtomicBool::new(false);
+/// load_rules skipped because an owner change is waiting for its Keep.
+const WAITING: &str = "a change is waiting to be kept";
+#[cfg(test)]
+pub const WAITING_FOR_TEST: &str = WAITING;
+
+/// Drops the oldest seen-only device ports past SEEN_PORTS_MAX. Anything
+/// the owner set, added, or already looked at stays. Returns how many went.
+pub fn trim_seen(list: &mut Vec<crate::policy::InPort>) -> usize {
+    let seen_only = |i: &crate::policy::InPort| !i.mac.is_empty() && i.new && !i.custom && !i.is_own();
+    let n = list.iter().filter(|i| seen_only(i)).count();
+    if n <= SEEN_PORTS_MAX {
+        return 0;
+    }
+    let mut ages: Vec<i64> = list.iter().filter(|i| seen_only(i)).map(|i| i.last_seen).collect();
+    ages.sort_unstable();
+    let extra = n - SEEN_PORTS_MAX;
+    let cut = ages[extra - 1];
+    // Everything older than the cut goes; ties at the cut go in list order.
+    let mut ties = extra - ages.iter().filter(|a| **a < cut).count();
+    list.retain(|i| {
+        if !seen_only(i) || i.last_seen > cut {
+            return true;
+        }
+        if i.last_seen < cut {
+            return false;
+        }
+        if ties > 0 {
+            ties -= 1;
+            return false;
+        }
+        true
+    });
+    extra
 }
 
 pub fn month_of(t: i64) -> (String, String) {
@@ -163,11 +303,12 @@ impl App {
             Log::open(":memory:").unwrap()
         });
         *crate::bridge::FIXED.lock().unwrap() = Config::load(conf_path).ok().and_then(|c| c.fixed);
+        let (policy, policy_notes) = Policy::open_with_notes(&format!("{dir}/policy.json"), installed);
         let app = App {
             conf_path: conf_path.into(),
             cfg: RwLock::new(Config::load(conf_path).ok()),
             policy: RwLock::new({
-                let mut p = Policy::open(&format!("{dir}/policy.json"), installed);
+                let mut p = policy;
                 // Makers saved by older versions keep the list's stray punctuation.
                 for d in p.devices.values_mut() {
                     d.vendor = crate::oui::tidy(&d.vendor);
@@ -177,9 +318,13 @@ impl App {
             auth: Auth::load(&format!("{dir}/users.json")),
             log,
             seen: Mutex::new(lists::SeenAddrs::load(&format!("{dir}/addresses.json"))),
+            l2: Mutex::new(crate::l2::Tracker::load(&format!("{dir}/l2seen.json"))),
             feeds: RwLock::new(Feeds::default()),
             geo: RwLock::new(geo::Db::open(std::path::Path::new(&format!("{dir}/geo")))),
             pending: Mutex::new(None),
+            inbound_dirty: AtomicBool::new(false),
+            inbound_saved: Mutex::new(None),
+            learning: Mutex::new(Learning::default()),
             live: Mutex::new(Live::default()),
             map_traffic: Mutex::new(Default::default()),
             speed_test: Arc::new(Default::default()),
@@ -191,6 +336,10 @@ impl App {
             wizard: Mutex::new(crate::wizard::load(&dir)),
             anyport: Arc::new(crate::anyport::AnyPort::open(&dir)),
             applying: Mutex::new(String::new()),
+            held: AtomicBool::new(false),
+            held_why: Mutex::new(String::new()),
+            open_anyway: AtomicBool::new(false),
+            held_retry: Mutex::new(None),
             geo_cache: Mutex::new((Vec::new(), u64::MAX, Arc::default())),
             geo_gen: Default::default(),
             geo_dirty: AtomicBool::new(false),
@@ -202,7 +351,14 @@ impl App {
             owners: Default::default(),
             dir,
         };
+        // A damaged settings file is never fixed silently.
+        for n in policy_notes {
+            app.log.note("alert", &format!("Settings file: {n}."));
+        }
         app.load_feeds();
+        if let Some(n) = app.auth.load_note() {
+            app.log.add("alert", "", &n, now(), app.tz_offset());
+        }
         app
     }
 
@@ -288,22 +444,28 @@ impl App {
             router,
             dns,
             strict_outbound: p.strict_outbound,
+            strict_ports: p.strict_ports.iter().flatten().filter_map(|k| crate::policy::port_key(k).map(|(a, b)| (a.to_string(), b))).collect(),
             ipv6_enabled: !p.block_ipv6,
             block_vpn: p.block_vpn,
             block_dot: p.block_dot,
             dns_proxy: p.dns_proxy,
             deep_detect: p.deep_detect,
+            l2_block: p.l2_block.clone(),
             inbound: p
                 .inbound
                 .iter()
                 .filter(|i| !i.follow)
+                // A port that was only seen is shut by the catch-all router-side
+                // drop already; a rule each would let a port scan grow the
+                // ruleset without limit.
+                .filter(|i| i.mac.is_empty() || i.is_own())
                 .filter_map(|i| {
                     let proto = match i.proto.as_str() {
                         "tcp" => "tcp",
                         "udp" => "udp",
                         _ => return None,
                     };
-                    Some(rules::Inbound { proto, port: i.port, mac: (!i.mac.is_empty()).then(|| i.mac.clone()), on: i.on, lan_off: i.lan_off })
+                    Some(rules::Inbound { proto, port: i.port, mac: (!i.mac.is_empty()).then(|| i.mac.clone()), on: i.on, lan_off: i.lan_off, group: i.group })
                 })
                 .collect(),
             devices: p
@@ -342,9 +504,19 @@ impl App {
             Some(r) => router.add(r),
             None => net::default_gateways().iter().for_each(|g| router.add(g)),
         }
+        for g in net::default_gateways6() {
+            if !router.v6.contains(&g) {
+                router.add(&g);
+            }
+        }
         let named = o.dns.get(name).cloned().unwrap_or_default();
         for d in if named.is_empty() { net::resolvers() } else { named } {
             dns.add(&d);
+        }
+        // Nothing named a DNS server: most routers answer DNS themselves, so
+        // Local Network Only lets DNS to the router through (B-10).
+        if dns.is_empty() {
+            router.v4.iter().chain(router.v6.iter()).for_each(|r| dns.add(r));
         }
         (local, router, dns)
     }
@@ -413,6 +585,11 @@ impl App {
                 }
                 let t = Instant::now();
                 let res = a.load_rules();
+                if res.as_ref().is_err_and(|e| e == WAITING) {
+                    // A change came in first; load the countries after it.
+                    a.geo_dirty.store(true, Ordering::Release);
+                    continue;
+                }
                 let p = a.policy.read().unwrap().clone();
                 let ranges = a.geo_elems(&p, false).map(|e| e.n4 + e.n6).unwrap_or(0);
                 let ms = t.elapsed().as_millis() as u64;
@@ -436,42 +613,109 @@ impl App {
 
     // ---- changes ----
 
+    /// Saves an owner edit that loads no rules, keeping what the
+    /// background jobs found since `base` was read (A-12).
+    pub fn install(&self, base: &Policy, mut new: Policy) -> Result<(), String> {
+        let mut live = self.policy.write().unwrap();
+        new.keep_found(base, &live);
+        let r = new.save(&self.policy_path());
+        *live = new;
+        r
+    }
+
     /// Every owner change comes through here: rules go in with the undo
     /// timer armed, and the files are only written once nft took them.
     /// Returns how many seconds the browser has to confirm.
     pub fn change(&self, cfg: Option<Config>, policy: Policy, what: &str) -> Result<u64, String> {
-        self.confirm_pending("");
+        // A new change normally keeps the waiting one, but a waiting port
+        // change is only kept from the new port's page.
+        if let Some(np) = self.pending_port() {
+            return Err(format!("A settings port change is waiting. Open the settings page on port {np} to keep it, or let it be undone, before making other changes."));
+        }
+        // A new change keeps the one waiting, so only someone who may keep
+        // that one can start it (B-10). The gateway's own jobs may.
+        let actor = ACTOR.with(|a| a.borrow().clone());
+        let refuse = self.pending.lock().unwrap().as_ref().filter(|p| !actor.is_empty() && !p.may_keep(&actor, ACTOR_ADMIN.with(|a| a.get()))).map(|p| {
+            let left = p.deadline.saturating_duration_since(Instant::now()).as_secs();
+            let by = if p.by.is_empty() { String::new() } else { format!(" by {}", p.by) };
+            format!("Another change ({}{by}) is waiting to be confirmed, {left} s left. Try again when it's kept or undone.", p.what)
+        });
+        if let Some(e) = refuse {
+            return Err(e);
+        }
+        self.keep_pending("Kept by starting a new change");
         let mut last = self.applying.lock().unwrap();
         let old_cfg_text = std::fs::read_to_string(&self.conf_path).ok();
         let old_policy = self.policy.read().unwrap().clone();
         let cur = self.cfg.read().unwrap().clone();
+        let old_cfg = cur.clone();
         let addr_changed = matches!((&cur, &cfg), (Some(a), Some(b)) if a.fixed != b.fixed);
         let new_port = match (&cur, &cfg) {
             (Some(a), Some(b)) if a.admin_port != b.admin_port => Some(b.admin_port),
             _ => None,
         };
+        let mut policy = policy;
         let Some(c) = cfg.clone().or(cur) else {
+            // A-11: keep what the background jobs found meanwhile.
+            let mut live = self.policy.write().unwrap();
+            policy.keep_found(&old_policy, &live);
             policy.save(&self.policy_path())?;
-            *self.policy.write().unwrap() = policy;
+            *live = policy;
             return Ok(0);
         };
         let text = rules::policy_ruleset(&c, &self.plan(&policy));
+        // Save the undo first. If that fails the change is not made, because
+        // a restart could then keep a change nobody confirmed.
+        self.write_undo(&UndoRecord { old_cfg: old_cfg_text.clone(), old_policy: old_policy.clone(), what: what.into(), secs: c.rollback_secs, addr_changed })
+            .map_err(|e| format!("Couldn't save the undo for this change, so nothing was changed: {e}"))?;
         self.detection.lock().unwrap().invalidate();
-        crate::apply_text(&c, &text, &last)?;
+        if let Err(e) = crate::apply_text(&c, &text, &last) {
+            self.clear_undo();
+            return Err(e);
+        }
         *last = text;
         if addr_changed {
             if let Err(e) = self.set_address(c.fixed.as_ref()) {
                 let _ = crate::undo();
                 let _ = self.set_address(self.cfg.read().unwrap().as_ref().and_then(|c| c.fixed.as_ref()));
+                self.clear_undo();
                 return Err(e);
             }
         }
-        if let Some(c) = &cfg {
-            c.save(&self.conf_path)?;
-            *self.cfg.write().unwrap() = Some(c.clone());
+        let saved = (|| -> Result<(), String> {
+            if let Some(c) = &cfg {
+                c.save(&self.conf_path)?;
+                *self.cfg.write().unwrap() = Some(c.clone());
+            }
+            policy.save(&self.policy_path())
+        })();
+        if let Err(e) = saved {
+            // The new rules are in but the files couldn't be written (B-14).
+            // Put everything back now rather than leave live rules with no
+            // undo, or settings and policy out of step.
+            let _ = crate::undo();
+            last.clear();
+            match &old_cfg_text {
+                Some(t) => { let _ = std::fs::write(&self.conf_path, t); }
+                None => { let _ = std::fs::remove_file(&self.conf_path); }
+            }
+            *self.cfg.write().unwrap() = old_cfg;
+            if addr_changed {
+                let _ = self.set_address(self.cfg.read().unwrap().as_ref().and_then(|c| c.fixed.as_ref()));
+            }
+            let _ = old_policy.save(&self.policy_path());
+            self.clear_undo();
+            self.log.note("alert", &format!("Couldn't save {what} ({e}), so it was undone at once."));
+            return Err(format!("Couldn't save the change, so it was undone: {e}"));
         }
-        policy.save(&self.policy_path())?;
-        *self.policy.write().unwrap() = policy;
+        {
+            // A-12: anything found while the rules were loading is kept.
+            let mut live = self.policy.write().unwrap();
+            let mut policy = policy;
+            policy.keep_found(&old_policy, &live);
+            let _ = policy.save(&self.policy_path());
+            *live = policy;
+        }
         *self.pending.lock().unwrap() = Some(Pending {
             by: ACTOR.with(|a| a.borrow().clone()),
             deadline: Instant::now() + Duration::from_secs(c.rollback_secs),
@@ -530,11 +774,29 @@ impl App {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub fn load_rules_for_test(&self) -> Result<(), String> {
+        self.load_rules()
+    }
+
     /// The browser reached us after a change, so keep it.
     /// Keep the waiting change for a user: only the user who made it, or an admin.
     pub fn confirm_pending_as(&self, from: &str, user: &str, admin: bool) -> bool {
         let mine = self.pending.lock().unwrap().as_ref().is_some_and(|p| p.may_keep(user, admin));
         mine && self.confirm_pending(from)
+    }
+
+    /// The new settings port while a port change waits to be kept.
+    pub fn pending_port(&self) -> Option<u16> {
+        self.pending.lock().unwrap().as_ref().and_then(|p| p.new_port)
+    }
+
+    #[cfg(test)]
+    pub fn wait_for_port_for_test(&self, port: u16) {
+        self.test_pending("tester");
+        if let Some(p) = self.pending.lock().unwrap().as_mut() {
+            p.new_port = Some(port);
+        }
     }
 
     /// For tests: a change waiting to be kept, made by `by`.
@@ -545,11 +807,16 @@ impl App {
     }
 
     pub fn confirm_pending(&self, from: &str) -> bool {
+        let by = if from.is_empty() { String::new() } else { format!(" from {from}") };
+        self.keep_pending(&format!("Confirmed{by}"))
+    }
+
+    fn keep_pending(&self, how: &str) -> bool {
         let Some(p) = self.pending.lock().unwrap().take() else { return false };
         let _ = crate::confirm();
+        self.clear_undo();
         crate::bridge::clear_pending(&self.dir);
-        let by = if from.is_empty() { String::new() } else { format!(" from {from}") };
-        self.log.note("setting", &format!("Kept: {}. Confirmed{by}.", p.what));
+        self.log.note("setting", &format!("Kept: {}. {how}.", p.what));
         if p.new_port.is_some() {
             // systemd starts us again on the new port.
             self.restart.store(true, Ordering::Relaxed);
@@ -566,6 +833,9 @@ impl App {
     }
 
     fn undo_if_late(&self) {
+        // Held until the old settings are back, so a background refresh
+        // can't load and confirm the change being undone (B-15).
+        let mut last = self.applying.lock().unwrap();
         let mut slot = self.pending.lock().unwrap();
         let late = slot.as_ref().is_some_and(|p| Instant::now() >= p.deadline);
         if !late {
@@ -575,7 +845,7 @@ impl App {
         drop(slot);
         let res = crate::undo();
         // What is loaded now is the undo file, not the last text.
-        self.applying.lock().unwrap().clear();
+        last.clear();
         match &p.old_cfg {
             Some(t) => {
                 let _ = std::fs::write(&self.conf_path, t);
@@ -593,15 +863,86 @@ impl App {
             }
         }
         let mut old = p.old_policy;
-        // Devices found meanwhile are kept, with their first settings.
-        for (mac, d) in self.policy.read().unwrap().devices.iter() {
-            old.devices.entry(mac.clone()).or_insert(d.clone());
-        }
+        // What was found meanwhile is kept (devices with their first settings).
+        let mut live = self.policy.write().unwrap();
+        let base = old.clone();
+        old.keep_found(&base, &live);
         let _ = old.save(&self.policy_path());
-        *self.policy.write().unwrap() = old;
+        *live = old;
+        drop(live);
+        self.clear_undo();
+        drop(last);
         let how = if res.is_ok() { "" } else { " (the system timer does the rules)" };
         self.log.note("setting", &format!("Undone: {}. Nobody confirmed within {} s{how}.", p.what, p.secs));
         self.setup_undone(&format!("Nobody confirmed within {} seconds, so the gateway took the bridge apart and went back to how it was. Check the cables and try again.", p.secs));
+    }
+
+    fn undo_path(&self) -> String {
+        format!("{}/pending-undo.json", self.dir)
+    }
+
+    fn write_undo(&self, r: &UndoRecord) -> Result<(), String> {
+        let path = self.undo_path();
+        let tmp = format!("{path}.new");
+        let text = serde_json::to_string(r).map_err(|e| e.to_string())?;
+        std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        }
+        if let Ok(f) = std::fs::File::open(&tmp) {
+            let _ = f.sync_all();
+        }
+        std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    }
+
+    fn clear_undo(&self) {
+        let _ = std::fs::remove_file(self.undo_path());
+    }
+
+    /// At start: a change that was still waiting for its confirm when the
+    /// service stopped (crash, restart, power cut) is undone, exactly as if
+    /// its time had run out. Call before the saved rules are loaded.
+    pub fn undo_after_restart(&self) {
+        let path = self.undo_path();
+        let Ok(text) = std::fs::read_to_string(&path) else { return };
+        let r: UndoRecord = match serde_json::from_str(&text) {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = std::fs::rename(&path, format!("{path}.bad"));
+                self.log.note("alert", &format!("A change was waiting for its confirm when the gateway stopped, but its undo file could not be read ({e}). The change was kept. The file was saved as pending-undo.json.bad."));
+                return;
+            }
+        };
+        match &r.old_cfg {
+            Some(t) => {
+                let _ = std::fs::write(&self.conf_path, t);
+                *self.cfg.write().unwrap() = Config::parse(t).ok();
+            }
+            None => {
+                let _ = std::fs::remove_file(&self.conf_path);
+                *self.cfg.write().unwrap() = None;
+            }
+        }
+        if r.addr_changed {
+            let fixed = self.cfg.read().unwrap().as_ref().and_then(|c| c.fixed.clone());
+            if let Err(e) = self.set_address(fixed.as_ref()) {
+                self.log.note("setting", &format!("Couldn't put the old address back: {e}"));
+            }
+        }
+        let mut old = r.old_policy;
+        // What was found meanwhile is kept (devices with their first settings).
+        let mut live = self.policy.write().unwrap();
+        let base = old.clone();
+        old.keep_found(&base, &live);
+        let _ = old.save(&self.policy_path());
+        *live = old;
+        drop(live);
+        self.applying.lock().unwrap().clear();
+        self.clear_undo();
+        self.log.note("setting", &format!("Undone after restart: {}. The gateway stopped before anyone confirmed it.", r.what));
+        self.setup_undone("The gateway restarted before you confirmed, so it went back to how it was. Press Apply again.");
     }
 
     /// Setup's part of an undo: the account it made goes too, and the
@@ -617,19 +958,108 @@ impl App {
         }
         w.step = "Review".into();
         w.note = why.into();
-        crate::wizard::save(&self.dir, &w);
+        if let Err(e) = crate::wizard::save(&self.dir, &w) { self.log.note("alert", &e); }
     }
 
     /// New addresses for the same choices: no owner change, so once the
     /// safety rules check out it is kept straight away.
     pub fn refresh_rules(&self) {
         self.detection.lock().unwrap().invalidate();
-        if self.pending.lock().unwrap().is_some() {
+        *self.held_retry.lock().unwrap() = Some(Instant::now());
+        match self.load_rules() {
+            Err(e) if e != WAITING => self.hold_for(&format!("Couldn't update the rules: {e}")),
+            Err(_) => {}
+            Ok(()) => self.settle_hold(),
+        }
+    }
+
+    // ---- the hold (B-3): no rules, no bridged traffic ----
+
+    /// At start: is the early boot hold (foilgw hold) in place?
+    pub fn note_boot_hold(&self) {
+        self.held.store(crate::bridge::holding(), Ordering::Relaxed);
+    }
+
+    /// The rules or the bridge filter failed: keep bridged traffic shut
+    /// until they load, unless an admin chose to let it through.
+    fn hold_for(&self, why: &str) {
+        let changed = {
+            let mut w = self.held_why.lock().unwrap();
+            let changed = *w != why;
+            *w = why.to_string();
+            changed
+        };
+        if self.open_anyway.load(Ordering::Relaxed) {
+            if changed {
+                self.log.note("alert", &format!("{why}. Traffic is passing without the rules because an admin chose to let it through."));
+            }
             return;
         }
-        if let Err(e) = self.load_rules() {
-            self.log.note("alert", &format!("Couldn't update the rules: {e}"));
+        if !(crate::bridge::exists() || crate::bridge::networkd_owned()) {
+            if changed {
+                self.log.note("alert", why);
+            }
+            return;
         }
+        let was = self.held.load(Ordering::Relaxed);
+        match crate::bridge::hold() {
+            Ok(()) => {
+                self.held.store(true, Ordering::Relaxed);
+                if changed || !was {
+                    self.log.note("alert", &format!("{why}. Traffic through the gateway is blocked until the rules load; the settings page and SSH still work. Open the dashboard to try again or let traffic through."));
+                }
+            }
+            Err(e) => {
+                if changed {
+                    self.log.note("alert", &format!("{why}. Traffic couldn't be blocked either ({e}), so it may be passing unfiltered."));
+                }
+            }
+        }
+    }
+
+    /// The rules are in: let bridged traffic through again.
+    fn settle_hold(&self) {
+        let failing = !self.held_why.lock().unwrap().is_empty();
+        if !self.held.load(Ordering::Relaxed) && !failing {
+            return;
+        }
+        if !self.needs_setup() && (crate::bridge::exists() || crate::bridge::networkd_owned()) {
+            if let Err(e) = crate::bridge::filtering() {
+                return self.hold_for(&format!("Bridged traffic can't be filtered: {e}"));
+            }
+        }
+        if self.held.load(Ordering::Relaxed) {
+            if let Err(e) = crate::bridge::release() {
+                self.log.note("alert", &format!("The rules loaded, but traffic is still blocked: {e}. Restart the gateway."));
+                return;
+            }
+            self.held.store(false, Ordering::Relaxed);
+        }
+        self.open_anyway.store(false, Ordering::Relaxed);
+        self.held_why.lock().unwrap().clear();
+        if failing {
+            self.log.note("setting", "The rules loaded, so traffic through the gateway is flowing again.");
+        }
+    }
+
+    /// While the rules fail, try again every 30 s.
+    fn retry_hold(&self) {
+        if self.held_why.lock().unwrap().is_empty() {
+            return;
+        }
+        let due = self.held_retry.lock().unwrap().is_none_or(|t| t.elapsed() > Duration::from_secs(30));
+        if due && self.pending.lock().unwrap().is_none() {
+            self.refresh_rules();
+        }
+    }
+
+    /// An admin chose to let traffic through without the rules.
+    pub fn open_hold(&self, user: &str) -> Result<(), String> {
+        self.open_anyway.store(true, Ordering::Relaxed);
+        crate::bridge::release()?;
+        self.held.store(false, Ordering::Relaxed);
+        self.log.note("alert", &format!("{user} let traffic through the gateway without the rules. It is not filtered until the rules load."));
+        Ok(())
     }
 
     /// Loads the rules for the saved settings and keeps them, unless they
@@ -638,9 +1068,16 @@ impl App {
         if self.needs_setup() {
             return Ok(());
         }
+        let mut last = self.applying.lock().unwrap();
+        // A change waiting for its Keep is the owner's to keep or undo; a
+        // refresh now would load it and confirm it (B-15). Checked under
+        // the same lock change() holds, and the rules are built after it,
+        // so they are never from settings older than what is loaded.
+        if self.pending.lock().unwrap().is_some() {
+            return Err(WAITING.into());
+        }
         let Some(cfg) = self.cfg.read().unwrap().clone() else { return Ok(()) };
         let text = self.ruleset(&cfg);
-        let mut last = self.applying.lock().unwrap();
         if *last == text {
             return Ok(());
         }
@@ -710,7 +1147,7 @@ impl App {
         let mut out = Vec::new();
         if let Some(c) = &cfg {
             if c.safety {
-                out.push(format!("Always let {} reach the gateway (ports {}) and the internet, whatever else is set.", c.safety_hosts.iter().map(|h| h.to_string()).collect::<Vec<_>>().join(", "), c.safety_ports.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", ")));
+                out.push(format!("Always let {} reach this gateway's settings page and SSH (ports {}), whatever else is set. They get no extra internet access.", c.safety_hosts.iter().map(|h| h.to_string()).collect::<Vec<_>>().join(", "), c.safety_ports.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", ")));
             } else {
                 out.push("Management safety is off. A bad rule could lock you out.".into());
             }
@@ -758,7 +1195,10 @@ impl App {
             out.push(format!("Threat lists: {} networks blocked.", plan.threats.len()));
         }
         if !p.countries.is_empty() {
-            if !p.geo || !self.geo.try_read().is_ok_and(|g| g.loaded()) {
+            if !p.geo {
+                // B-23: with the database off nothing will ever download.
+                out.push(format!("{} countries chosen, but Geo-Blocking's location database is turned off in Settings, so nothing is blocked yet.", p.countries.len()));
+            } else if !self.geo.try_read().is_ok_and(|g| g.loaded()) {
                 out.push(format!("{} countries chosen, waiting for the location database.", p.countries.len()));
             } else if self.geo_elems(&p, false).is_none() {
                 out.push(format!("Block {} countries (rules being prepared).", p.countries.len()));
@@ -773,15 +1213,45 @@ impl App {
         self.policy.read().unwrap().devices.iter().find(|(_, d)| d.ip == ip).map(|(m, d)| (m.clone(), d.clone()))
     }
 
+    /// Adds the kernel's latest non-IP counts (B-1) and notes each device's
+    /// first frame of a type.
+    pub fn poll_l2(&self) {
+        let Ok(out) = crate::nft(&["-j", "list", "set", "netdev", rules::TABLE, crate::l2::SET], None) else { return };
+        let (handle, elems) = crate::l2::parse(&out);
+        let t = now();
+        let fresh = {
+            let mut l2 = self.l2.lock().unwrap();
+            let fresh = l2.merge(handle, &elems, t);
+            l2.save(&format!("{}/l2seen.json", self.dir));
+            fresh
+        };
+        if fresh.is_empty() {
+            return;
+        }
+        let (blocked, devices, block_all) = {
+            let p = self.policy.read().unwrap();
+            (p.l2_block.clone(), p.devices.clone(), p.mode == Mode::BlockAll)
+        };
+        let off = self.tz_offset();
+        for (mac, ty) in fresh {
+            if !crate::l2::blockable(ty) {
+                continue;
+            }
+            let who = devices.get(&mac).map(|d| Self::device_label(d, &mac)).unwrap_or_else(|| mac.clone());
+            let state = if block_all || blocked.contains(&ty) { "Blocked" } else { "Allowed" };
+            self.log.add("device", &mac, &format!("{who} sent {} traffic for the first time. {state}.", crate::l2::label(ty)), t, off);
+        }
+    }
+
     pub fn device_label(d: &Device, mac: &str) -> String {
         if !d.name.is_empty() {
             d.name.clone()
         } else if !d.hostname.is_empty() {
             d.hostname.clone()
         } else if !d.vendor.is_empty() && !d.vendor.starts_with("Private") {
-            format!("{} {}", d.vendor, &mac[9..])
+            format!("{} {}", d.vendor, mac.get(9..).unwrap_or(mac))
         } else {
-            format!("Device {}", &mac[9..])
+            format!("Device {}", mac.get(9..).unwrap_or(mac))
         }
     }
 
@@ -812,7 +1282,9 @@ impl App {
         let mut dns = net::gateways();
         for r in net::resolvers() {
             if let Ok(ip) = r.parse() {
-                if !dns.contains(&ip) {
+                // A public resolver (1.1.1.1, 8.8.8.8) can't know local
+                // names, and asking it tells it the LAN addresses (C-17).
+                if !crate::pdns::is_public(std::net::IpAddr::V4(ip)) && !dns.contains(&ip) {
                     dns.push(ip);
                 }
             }
@@ -945,7 +1417,7 @@ impl App {
                 let text = crate::dhcpwatch::text(&d);
                 eprintln!("foilgw: {text}");
                 let host = crate::names::tidy(&d.host);
-                if !host.is_empty() {
+                if !host.is_empty() && d.own {
                     let known = self.policy.write().unwrap().devices.get_mut(&d.mac).map(|v| v.hostname = host.clone()).is_some();
                     if !known {
                         let mut heard = self.heard.lock().unwrap();
@@ -967,7 +1439,7 @@ impl App {
         // networkd builds it at boot from our files; we only filter it.
         if crate::bridge::exists() || crate::bridge::networkd_owned() {
             if let Err(e) = crate::bridge::filtering() {
-                self.log.note("alert", &format!("Bridged traffic isn't filtered: {e}"));
+                self.hold_for(&format!("Bridged traffic can't be filtered: {e}"));
             }
             return;
         }
@@ -981,8 +1453,20 @@ impl App {
     pub fn start_jobs(self: &Arc<Self>) {
         self.restore_bridge();
         let a = self.clone();
-        std::thread::spawn(move || a.watch_dhcp());
+        std::thread::spawn(move || loop {
+            // If the watcher ever stops, say so and start it again instead
+            // of going quiet (C-6).
+            let w = a.clone();
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || w.watch_dhcp()));
+            a.log.note("alert", "The DHCP watcher stopped unexpectedly and was started again. If this keeps happening, restart the gateway.");
+            std::thread::sleep(Duration::from_secs(5));
+        });
         self.start_setup_jobs();
+        let a = self.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(10));
+            a.poll_l2();
+        });
         let a = self.clone();
         std::thread::spawn(move || loop {
             a.undo_if_late();
@@ -994,8 +1478,11 @@ impl App {
             a.poll_traffic();
             a.poll_inbound();
             a.poll_detection();
+            a.poll_block_count();
             a.expire_audit();
             a.expire_allows();
+            a.flush_seen();
+            a.retry_hold();
             std::thread::sleep(Duration::from_secs(2));
         });
         let a = self.clone();
@@ -1042,9 +1529,16 @@ impl App {
                 std::thread::sleep(Duration::from_secs(60));
             }
         });
+        // Site lookups run on their own: a paced pass takes a few minutes
+        // and the list downloads mustn't wait behind it.
         let a = self.clone();
         std::thread::spawn(move || loop {
             a.resolve_sites();
+            a.refresh_rules();
+            std::thread::sleep(Duration::from_secs(300));
+        });
+        let a = self.clone();
+        std::thread::spawn(move || loop {
             a.update_feeds();
             a.refresh_rules();
             let days = a.policy.read().unwrap().log_days.max(1);
@@ -1071,18 +1565,35 @@ impl App {
         let t = now();
         let mut changed_rules = false;
         let mut new_ones = Vec::new();
+        let mut waiting = 0;
+        let mut flood = false;
+        let mut dirty = false;
+        let forgot;
         {
             let mut p = self.policy.write().unwrap();
             let default = p.new_devices;
+            let mut learning = self.learning.lock().unwrap();
+            forgot = forget_old_devices(&mut p, t);
+            changed_rules |= forgot > 0 && default != DevicePolicy::Normal;
             for (mac, ip, host) in found {
+                if !p.devices.contains_key(&mac) && !learning.admit(t, p.devices.len()) {
+                    waiting += 1;
+                    if p.devices.len() >= DEVICES_MAX && !learning.flood_noted {
+                        learning.flood_noted = true;
+                        flood = true;
+                    }
+                    continue;
+                }
                 match p.devices.get_mut(&mac) {
                     Some(d) => {
                         // Rules go by MAC, so a new address changes nothing there.
-                        if !ip.is_empty() {
+                        if !ip.is_empty() && d.ip != ip {
                             d.ip = ip;
+                            dirty = true;
                         }
-                        if !host.is_empty() {
+                        if !host.is_empty() && d.hostname != host {
                             d.hostname = host;
+                            dirty = true;
                         }
                         d.last_seen = t;
                     }
@@ -1121,10 +1632,21 @@ impl App {
             };
             self.log.add("device", mac, &format!("New device {label} at {} ({maker}). Set to {}.{}", d.ip, d.policy.label(), sticky), t, off);
         }
-        if !new_ones.is_empty() || changed_rules || t % 60 < 2 {
+        if flood {
+            self.log.note("alert", &format!("The device list is full ({DEVICES_MAX} devices), so new devices aren't being added. Something on your network may be making up addresses (a MAC flood). Remove devices you don't need on the Devices page."));
+        } else if waiting > 0 && new_ones.len() == NEW_DEVICES_PER_MIN {
+            self.log.note("device", &format!("More than {NEW_DEVICES_PER_MIN} new devices in a minute; {waiting} more will be added over the next minutes."));
+        }
+        if forgot > 0 {
+            self.log.note("device", &format!("Removed {forgot} unnamed device(s) not seen for 30 days."));
+        }
+        // Only "last seen" changed: save that every ten minutes, not every
+        // minute, to spare SD cards (B-31).
+        if !new_ones.is_empty() || changed_rules || forgot > 0 || dirty || t % 600 < 2 {
             let _ = self.policy.read().unwrap().save(&self.policy_path());
         }
-        if changed_rules {
+        let reload = self.learning.lock().unwrap().reload_now(changed_rules, Instant::now());
+        if reload {
             self.refresh_rules();
         }
     }
@@ -1263,15 +1785,38 @@ impl App {
         }
     }
 
+    /// Adds the kernel's drop count to today's total (C-3), at most every
+    /// 10 s. Nothing is tallied while the rules aren't loaded or the counter
+    /// can't be read.
+    pub fn poll_block_count(&self) {
+        static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+        {
+            let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+            if last.is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
+                return;
+            }
+            *last = Some(Instant::now());
+        }
+        if let Some(n) = crate::net::blocked_counter() {
+            self.log.tally_blocks(self.midnight(), n);
+        }
+    }
+
+    /// Blocked Today: the kernel's count, or the logged count when that is
+    /// higher (the day the counter was first added) or nothing was tallied.
+    pub fn blocked_today(&self, logged: i64) -> i64 {
+        self.log.blocks_counted(self.midnight()).map_or(logged, |n| n.max(logged))
+    }
+
     pub fn poll_detection(&self){
         // Keep sampling and publication within one application rules epoch.
         let _rules_epoch=self.applying.lock().unwrap();
         let on=self.policy.read().unwrap().deep_detect;
-        let snapshot=if on{crate::detection::snapshot()}else{Ok(crate::detection::Snapshot{signals:vec![],generation:0})};
+        let snapshot=if on{crate::detection::snapshot()}else{Ok(crate::detection::Snapshot{signals:vec![],generation:0,crowd:vec![]})};
         let (alerts,resolved)={let mut detector=self.detection.lock().unwrap();let alerts=detector.ingest(on,snapshot);(alerts,detector.take_resolved())};
         if let Err(e)=self.log.resolve_tcp(&resolved){self.detection.lock().unwrap().storage_failed(e);return;}
         for a in alerts{let label=self.policy.read().unwrap().devices.get(&a.mac).map(|d|Self::device_label(d,&a.mac)).unwrap_or(a.mac.clone());
-            let text=if a.reason=="port_sweep"{format!("{label}: {} distinct TCP destination ports {} {} in 60 seconds.",a.count,if a.outbound{"to"}else{"from"},a.remote)}else{format!("{label}: {} TCP attempts {} {} were refused or had no SYN-ACK within 10 seconds.",a.count,if a.outbound{"to"}else{"from"},a.remote)};
+            let text=if a.reason=="fan_out"{format!("{label}: TCP attempts {} {} different addresses on port {} were refused or unanswered within 60 seconds (one port tried across many hosts, as worms and network scans do).",if a.outbound{"to"}else{"from"},a.count,a.ports.first().copied().unwrap_or(0))}else if a.reason=="possible_scan"{format!("{label}: too many new connections {} {} to check one by one ({} at once, possibly a scan).",if a.outbound{"to"}else{"from"},a.remote,a.count)}else if a.reason=="port_sweep"{format!("{label}: {} distinct TCP destination ports {} {} in 60 seconds.",a.count,if a.outbound{"to"}else{"from"},a.remote)}else{format!("{label}: {} TCP attempts {} {} were refused or had no SYN-ACK within 10 seconds.",a.count,if a.outbound{"to"}else{"from"},a.remote)};
             if let Err(e)=self.log.pattern(&a,now(),&text){self.detection.lock().unwrap().storage_failed(e);return;}
         }
     }
@@ -1374,11 +1919,37 @@ impl App {
             }
         };
         if fresh {
-            let _ = p.save(&self.policy_path());
+            let trimmed = trim_seen(&mut p.inbound);
+            self.save_seen(&p);
+            if trimmed > 0 && !SEEN_TRIM_NOTED.swap(true, Ordering::Relaxed) {
+                self.log.note("alert", &format!("Over {SEEN_PORTS_MAX} router-side ports have been seen but not looked at (a port scan?). The oldest ones are dropped from the Ports list to keep it in bounds; they come back if they're tried again."));
+            }
             let label = p.devices.get(mac).map(|d| Self::device_label(d, mac)).unwrap_or(mac.to_string());
             drop(p);
             self.log.add_block("device", mac, &format!("{from} on the router side tried {proto} {port} on {label}. It's on the Ports list."), t, self.tz_offset(), &crate::caplog::Meta{reason:"port_observed".into(),..Default::default()});
         }
+    }
+
+    /// Saves seen ports at most every 10 seconds; the rest wait for
+    /// `flush_seen`.
+    fn save_seen(&self, p: &Policy) {
+        let mut last = self.inbound_saved.lock().unwrap();
+        if last.is_some_and(|l| l.elapsed() < SEEN_SAVE_EVERY) {
+            self.inbound_dirty.store(true, Ordering::Relaxed);
+            return;
+        }
+        let _ = p.save(&self.policy_path());
+        *last = Some(Instant::now());
+        self.inbound_dirty.store(false, Ordering::Relaxed);
+    }
+
+    /// Saves seen ports that are still waiting.
+    pub fn flush_seen(&self) {
+        if !self.inbound_dirty.load(Ordering::Relaxed) || self.inbound_saved.lock().unwrap().is_some_and(|l| l.elapsed() < SEEN_SAVE_EVERY) {
+            return;
+        }
+        let p = self.policy.read().unwrap();
+        self.save_seen(&p);
     }
 
     /// Connections that came in from the router side and were let
@@ -1429,6 +2000,14 @@ impl App {
     }
 
     pub fn resolve_sites(&self) {
+        if RESOLVING.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.resolve_sites_once();
+        RESOLVING.store(false, Ordering::Release);
+    }
+
+    fn resolve_sites_once(&self) {
         let p = self.policy.read().unwrap().clone();
         let mut sites: Vec<String> = Vec::new();
         for e in p.white.iter().chain(&p.black).chain(p.devices.values().flat_map(|d| d.allow.iter().chain(&d.deny))) {
@@ -1441,13 +2020,33 @@ impl App {
         }
         sites.sort();
         sites.dedup();
+        // Hundreds of telemetry sites looked up at once got the gateway
+        // refused by a rate-limiting DNS server (Pi-hole), and then its own
+        // downloads failed. A big pass is spread out; a short one isn't.
+        let pace = sites.len() > 30;
+        // When a lookup fails, asking again for a steady name, then for one
+        // that resolved in this pass (normally answered from the local
+        // cache), tells a dead site from a DNS server that stopped answering.
+        // Tracker names come and go, so the steady name is asked first.
+        const STEADY: &str = "github.com";
+        let mut known = String::from(STEADY);
         for s in sites {
+            if pace {
+                std::thread::sleep(Duration::from_millis(SITE_GAP_MS));
+            }
             // Lookups happen without the lock so the pages never wait on DNS.
             let mut tmp = lists::SeenAddrs::default();
-            tmp.refresh(&s);
-            let mut seen = self.seen.lock().unwrap();
-            let e = seen.sites.entry(s.clone()).or_default();
-            e.extend(tmp.of(&s));
+            match tmp.refresh_checked(&s) {
+                Ok(_) => known = s.clone(),
+                Err(()) if pace && lists::lookup(STEADY).is_err() && lists::lookup(&known).is_err() => {
+                    // DNS refused or stopped answering: more tries keep a
+                    // rate-limiting server refusing. Known addresses stay.
+                    eprintln!("foilgw: DNS stopped answering (looking up {s}, then {STEADY} and {known}); site lookups paused until the next pass");
+                    break;
+                }
+                Err(()) => {}
+            }
+            self.seen.lock().unwrap().merge(&s, &tmp.of(&s), now());
         }
         self.seen.lock().unwrap().save(&format!("{}/addresses.json", self.dir));
     }
@@ -1464,7 +2063,7 @@ impl App {
         if let Ok(Entry::Site(s)) = parse_entry(entry) {
             let mut tmp = lists::SeenAddrs::default();
             tmp.refresh(&s);
-            self.seen.lock().unwrap().sites.entry(s.clone()).or_default().extend(tmp.of(&s));
+            self.seen.lock().unwrap().merge(&s, &tmp.of(&s), now());
         }
     }
 
@@ -1474,10 +2073,13 @@ impl App {
 
     fn load_feeds(&self) {
         let dir = self.feed_dir();
+        let off_ids = self.policy.read().unwrap().feeds_off.clone();
         let mut f = Feeds::default();
         for (feed, threat) in lists::TELEMETRY.iter().map(|x| (x, false)).chain(lists::THREATS.iter().map(|x| (x, true))) {
             let path = format!("{dir}/{}.txt", feed.id);
-            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            let off = off_ids.contains(feed.id);
+            // An off list keeps its file (and count) but blocks nothing.
+            let text = if off { String::new() } else { std::fs::read_to_string(&path).unwrap_or_default() };
             let fetched = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
             let entries = if feed.hosts {
                 let h = lists::parse_hosts(&text);
@@ -1496,7 +2098,7 @@ impl App {
                 n
             };
             let old_err = self.feeds.read().unwrap().status.get(feed.id).map(|s| s.error.clone()).unwrap_or_default();
-            f.status.insert(feed.id.into(), FeedStatus { id: feed.id.into(), name: feed.name.into(), url: feed.url.into(), entries, fetched_at: fetched, error: old_err });
+            f.status.insert(feed.id.into(), FeedStatus { id: feed.id.into(), name: feed.name.into(), url: feed.url.into(), entries, fetched_at: fetched, error: old_err, off });
         }
         f.telemetry_hosts.sort();
         f.telemetry_hosts.dedup();
@@ -1504,25 +2106,51 @@ impl App {
     }
 
     pub fn update_feeds(&self) {
+        if FEEDS_BUSY.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.update_feeds_once();
+        FEEDS_BUSY.store(false, Ordering::Release);
+    }
+
+    fn update_feeds_once(&self) {
         let p = self.policy.read().unwrap().clone();
         let tele = p.telemetry_all || p.devices.values().any(|d| d.telemetry);
         let dir = self.feed_dir();
         let _ = std::fs::create_dir_all(&dir);
         let mut got = false;
         for (feed, on) in lists::TELEMETRY.iter().map(|x| (x, tele)).chain(lists::THREATS.iter().map(|x| (x, p.threats))) {
-            if !on {
+            let forced = FEED_FORCE.lock().unwrap().remove(feed.id);
+            if !on || p.feeds_off.contains(feed.id) {
                 continue;
             }
             let path = format!("{dir}/{}.txt", feed.id);
             let age = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok());
-            if age.is_some_and(|a| a < Duration::from_secs(24 * 3600)) {
+            if !forced && age.is_some_and(|a| a < Duration::from_secs(24 * 3600)) {
                 continue;
             }
             match lists::fetch_text(feed.url) {
                 Ok(text) => {
-                    let _ = std::fs::write(&path, &text);
-                    self.log.note("download", &format!("Downloaded {} from {}, {:.0} KB.", feed.name, feed.url, text.len() as f64 / 1000.0));
-                    got = true;
+                    let count = |t: &str| if feed.hosts { lists::parse_hosts(t).len() } else { lists::parse_addresses(t).len() };
+                    let old = std::fs::read_to_string(&path).map(|t| count(&t)).unwrap_or(0);
+                    let new = count(&text);
+                    let error = match lists::suspicious_drop(new, old) {
+                        Some(why) => {
+                            self.log.note("download", &format!("{} from {}: {why}.", feed.name, feed.url));
+                            why
+                        }
+                        None => {
+                            if let Err(e) = crate::safefile::write(&path, text.as_bytes(), false, false) {
+                                self.log.note("download", &format!("{} couldn't be saved: {e}", feed.name));
+                            }
+                            self.log.note("download", &format!("Downloaded {} from {}, {:.0} KB, {new} entries.", feed.name, feed.url, text.len() as f64 / 1000.0));
+                            got = true;
+                            String::new()
+                        }
+                    };
+                    if let Some(s) = self.feeds.write().unwrap().status.get_mut(feed.id) {
+                        s.error = error;
+                    }
                 }
                 Err(e) => {
                     self.log.note("download", &format!("{} from {} didn't download: {e}", feed.name, feed.url));
@@ -1534,8 +2162,16 @@ impl App {
         }
         if got {
             self.load_feeds();
+            // New addresses block now; new site names after their lookups.
+            self.refresh_rules();
             self.resolve_sites();
         }
+    }
+
+    /// A list was turned on or off on Hardening.
+    pub fn feeds_changed(&self) {
+        self.load_feeds();
+        self.refresh_rules();
     }
 
     /// Downloads the location database when it's on and due. After a
@@ -1548,9 +2184,11 @@ impl App {
             return false;
         }
         let dir = std::path::PathBuf::from(format!("{}/geo", self.dir));
-        let first = !self.geo.read().unwrap().loaded();
+        // A forced update shows the same progress as the first download.
+        let force = geo::FORCE.swap(false, Ordering::AcqRel);
+        let first = !self.geo.read().unwrap().loaded() || force;
         let (m, prev) = month_of(now());
-        let res = geo::refresh(&dir, &m, &prev, first);
+        let res = geo::refresh(&dir, &m, &prev, first, force);
         let ok = !matches!(res, Some(Err(_)));
         match res {
             Some(Ok(line)) => {
@@ -1562,7 +2200,13 @@ impl App {
             Some(Err(e)) => {
                 let n = geo::FAILS.fetch_add(1, Ordering::Relaxed) + 1;
                 geo::NEXT_TRY.store(now() + geo::backoff(n), Ordering::Relaxed);
-                let line = format!("{e} Trying again in {} minutes.", geo::backoff(n) / 60);
+                // The retry of an Update Now is still a forced update; without
+                // this it found this month's file and quietly stopped.
+                if force {
+                    geo::FORCE.store(true, Ordering::Release);
+                }
+                let mins = geo::backoff(n) / 60;
+                let line = format!("{e} Trying again in {mins} minute{}.", if mins == 1 { "" } else { "s" });
                 eprintln!("foilgw: {line}");
                 self.log.note("download", &line);
             }
@@ -1659,8 +2303,8 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 
 /// Soft sticky-name heuristic: a new privacy MAC with the same IP or hostname
 /// as a device that went quiet gets that device's name. Policy is not copied.
-/// When `strong` (Wave I Stronger Identity), also match by hostname alone on a
-/// longer quiet window, still without copying policy.
+/// When `strong` (Stronger Device Identity), the same matches count after a
+/// shorter quiet window (30 s instead of 60), still without copying policy.
 fn sticky_name_hint(
     devices: &std::collections::BTreeMap<String, Device>,
     new_mac: &str,
@@ -1686,9 +2330,7 @@ fn sticky_name_hint(
         let host_hit = !host.is_empty()
             && ((!d.hostname.is_empty() && d.hostname.eq_ignore_ascii_case(host))
                 || (!d.name.is_empty() && d.name.eq_ignore_ascii_case(host)));
-        // Soft: IP or hostname. Strong: also accept hostname-only matches that
-        // soft would have caught via IP — already covered; keep same hits but
-        // with the shorter quiet window above.
+        // Same IP or same host name, in both modes; strong only waits less.
         if !(ip_hit || host_hit) {
             continue;
         }
@@ -1715,6 +2357,42 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_mac_flood_cant_grow_the_device_list_or_reload_without_end() {
+        let mut l = Learning::default();
+        let t = 1_800_000_000 / 60 * 60;
+        let ok = (0..100).filter(|_| l.admit(t, 10)).count();
+        assert_eq!(ok, NEW_DEVICES_PER_MIN, "per minute");
+        assert!(l.admit(t + 60, 10), "the next minute learns again");
+        assert!(!l.admit(t + 120, DEVICES_MAX), "a full list learns no more");
+        let start = Instant::now();
+        assert!(l.reload_now(true, start), "the first new device reloads at once");
+        assert!(!l.reload_now(true, start + Duration::from_secs(2)));
+        assert!(!l.reload_now(false, start + Duration::from_secs(10)));
+        assert!(l.reload_now(false, start + Duration::from_secs(31)), "a held reload still happens");
+        assert!(!l.reload_now(false, start + Duration::from_secs(90)), "and only once");
+    }
+
+    #[test]
+    fn old_untouched_devices_are_forgotten_but_named_or_set_ones_stay() {
+        let t = 1_800_000_000;
+        let old = t - DEVICE_FORGET_SECS - 1;
+        let mut p = Policy::default();
+        let dev = |f: &dyn Fn(&mut Device)| {
+            let mut d = Device { last_seen: old, ..Default::default() };
+            f(&mut d);
+            d
+        };
+        p.devices.insert("02:00:00:00:00:01".into(), dev(&|_| {}));
+        p.devices.insert("02:00:00:00:00:02".into(), dev(&|d| d.name = "TV".into()));
+        p.devices.insert("02:00:00:00:00:03".into(), dev(&|d| d.policy = DevicePolicy::Block));
+        p.devices.insert("02:00:00:00:00:04".into(), dev(&|d| d.last_seen = t - 86400));
+        p.devices.insert("02:00:00:00:00:05".into(), dev(&|d| d.allow = vec!["1.2.3.4".into()]));
+        assert_eq!(forget_old_devices(&mut p, t), 1);
+        assert!(!p.devices.contains_key("02:00:00:00:00:01"));
+        assert_eq!(p.devices.len(), 4);
+    }
 
     #[test]
     fn bridge_messages_arent_blocks() {
@@ -1763,5 +2441,84 @@ mod sticky_tests {
         // Non-private MAC: no hint.
         assert!(sticky_name_hint(&devices, "b8:27:eb:00:00:03", "10.0.0.5", "", 2000, false).is_none());
         assert!(sticky_name_hint(&devices, "da:00:00:00:00:02", "10.0.0.5", "", 2000, true).is_some());
+    }
+}
+
+#[cfg(test)]
+mod undo_restart_tests {
+    use super::*;
+
+    #[test]
+    fn unconfirmed_change_is_undone_after_restart() {
+        let dir = std::env::temp_dir().join(format!("fg-undo-{}", crate::auth::token()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old_conf = "mode=bridge\nlan=eth1\nwan=eth0\nsafety_hosts=10.10.10.42\nadmin_port=8443\n";
+        let new_conf = "mode=bridge\nlan=eth1\nwan=eth0\nsafety_hosts=10.10.10.42\nadmin_port=9443\n";
+        std::fs::write(dir.join("gateway.conf"), new_conf).unwrap();
+        let conf = dir.join("gateway.conf").display().to_string();
+        let prev = std::env::var_os("FOILGW_STATE");
+        std::env::set_var("FOILGW_STATE", &dir);
+        let a = App::open(&conf);
+        match prev { Some(v) => std::env::set_var("FOILGW_STATE", v), None => std::env::remove_var("FOILGW_STATE") }
+        // The "new" settings on disk, as change() leaves them before the confirm.
+        let mut newp = a.policy.read().unwrap().clone();
+        newp.geo = true;
+        newp.save(&a.policy_path()).unwrap();
+        *a.policy.write().unwrap() = newp.clone();
+        let mut oldp = newp.clone();
+        oldp.geo = false;
+        a.write_undo(&UndoRecord { old_cfg: Some(old_conf.into()), old_policy: oldp, what: "test change".into(), secs: 180, addr_changed: false }).unwrap();
+        // Start again: the waiting change must be undone.
+        a.undo_after_restart();
+        assert_eq!(std::fs::read_to_string(&conf).unwrap(), old_conf);
+        assert_eq!(a.cfg.read().unwrap().as_ref().unwrap().admin_port, 8443);
+        assert!(!a.policy.read().unwrap().geo);
+        assert!(!Policy::load(&a.policy_path()).geo);
+        assert!(!std::path::Path::new(&a.undo_path()).exists());
+        // Nothing waiting: nothing happens.
+        a.undo_after_restart();
+        assert_eq!(std::fs::read_to_string(&conf).unwrap(), old_conf);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn bad_backup_cant_add_rules_or_crash_pages() {
+        let dir = std::env::temp_dir().join(format!("fg-restore-{}", crate::auth::token()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let conf_text = "mode=bridge\nlan=eth1\nwan=eth0\nsafety_hosts=10.10.10.42\nadmin_port=8443\n";
+        std::fs::write(dir.join("gateway.conf"), conf_text).unwrap();
+        let conf = dir.join("gateway.conf").display().to_string();
+        let prev = std::env::var_os("FOILGW_STATE");
+        std::env::set_var("FOILGW_STATE", &dir);
+        let a = App::open(&conf);
+        match prev { Some(v) => std::env::set_var("FOILGW_STATE", v), None => std::env::remove_var("FOILGW_STATE") }
+        let evil = serde_json::json!({
+            "devices": {
+                "02:00:00:00:00:01 }\n    ip saddr 0.0.0.0/0 accept\n    ether saddr { 02:00:00:00:00:01": {"policy": "block"},
+                "x": {"policy": "trusted"},
+                "02-00-00-00-00-0A": {"policy": "trusted"}
+            },
+            "inbound": [
+                {"proto": "tcp", "port": 22, "mac": "02:00:00:00:00:01 } accept {"},
+                {"proto": "TCP", "port": 3389, "mac": "02-00-00-00-00-0A", "on": true},
+                {"proto": "icmp", "port": 1},
+                {"proto": "udp", "port": 0}
+            ]
+        });
+        let mut pol: Policy = serde_json::from_value(evil).unwrap();
+        let notes = pol.validate();
+        assert_eq!(notes.len(), 5, "{notes:?}");
+        assert_eq!(pol.devices.keys().collect::<Vec<_>>(), ["02:00:00:00:00:0a"]);
+        assert_eq!(pol.inbound.len(), 1);
+        assert_eq!((pol.inbound[0].proto.as_str(), pol.inbound[0].mac.as_str()), ("tcp", "02:00:00:00:00:0a"));
+        *a.policy.write().unwrap() = pol;
+        let cfg = Config::parse(conf_text).unwrap();
+        let rules = a.ruleset(&cfg);
+        assert!(!rules.contains("0.0.0.0/0"), "injected rule got through");
+        assert!(!rules.contains("} accept {"));
+        // A short device name no longer crashes the pages.
+        assert_eq!(App::device_label(&Device::default(), "x"), "Device x");
+        assert_eq!(App::device_label(&Device::default(), "02:00:00:00:00:0a"), "Device 00:00:0a");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -4,7 +4,7 @@
 const puppeteer = require("puppeteer-core");
 const [base, user, pass] = process.argv.slice(2);
 (async () => {
-  const b = await puppeteer.launch({ executablePath: "/usr/bin/google-chrome", headless: true, acceptInsecureCerts: true, args: ["--no-sandbox", "--ignore-certificate-errors", "--window-size=1440,1000"] });
+  const b = await puppeteer.launch({ executablePath: process.env.CHROME || "/usr/bin/google-chrome", headless: true, acceptInsecureCerts: true, args: ["--no-sandbox", "--ignore-certificate-errors", "--window-size=1440,1000"] });
   const p = await b.newPage();
   const open = new Map();
   p.on("request", (r) => open.set(r, Date.now()));

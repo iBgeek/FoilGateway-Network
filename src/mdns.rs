@@ -22,24 +22,49 @@ pub fn asks_for_us(q: &[u8]) -> Option<Vec<u8>> {
     for _ in 0..count {
         let start = i;
         let mut labels = Vec::new();
+        // Later questions often point back at earlier names (".local"):
+        // follow the pointers, a few hops at most (C-14).
+        let mut at = i;
+        let mut end = None;
+        let mut hops = 0;
         loop {
-            let len = *q.get(i)? as usize;
+            let len = *q.get(at)? as usize;
             if len == 0 {
-                i += 1;
+                i = end.unwrap_or(at + 1);
                 break;
             }
-            if len & 0xc0 != 0 {
-                return None; // compressed names in questions: not from anyone we serve
+            if len & 0xc0 == 0xc0 {
+                let p = ((len & 0x3f) << 8) | *q.get(at + 1)? as usize;
+                end.get_or_insert(at + 2);
+                hops += 1;
+                if hops > 8 || p >= at {
+                    return None;
+                }
+                at = p;
+                continue;
             }
-            labels.push(String::from_utf8_lossy(q.get(i + 1..i + 1 + len)?).to_ascii_lowercase());
-            i += 1 + len;
+            if len & 0xc0 != 0 {
+                return None;
+            }
+            labels.push(String::from_utf8_lossy(q.get(at + 1..at + 1 + len)?).to_ascii_lowercase());
+            if labels.len() > 16 {
+                return None;
+            }
+            at += 1 + len;
         }
         let kind = u16::from_be_bytes([*q.get(i)?, *q.get(i + 1)?]);
         let end = i + 4;
         q.get(i + 2..end)?;
         i = end;
         if labels.join(".") == NAME && (kind == 1 || kind == 255) {
-            return Some(q[start..end].to_vec());
+            // Written out in full: a pointer in it would point into the
+            // asker's packet, not into our reply.
+            if hops == 0 {
+                return Some(q[start..end].to_vec());
+            }
+            let mut out = name_bytes();
+            out.extend_from_slice(&q[end - 4..end]);
+            return Some(out);
         }
     }
     None
@@ -189,11 +214,22 @@ pub fn run(ports: impl Fn() -> Vec<String>, addr_for: impl Fn(&str, Ipv4Addr) ->
 /// every port has during setup. Restarted if it stops.
 fn avahi(ports: &impl Fn() -> Vec<String>, addr_for: &impl Fn(&str, Ipv4Addr) -> Option<Ipv4Addr>, note: &impl Fn(&str)) {
     let mut said = false;
+    // avahi-publish runs until stopped, so it's started in the background
+    // and replaced when the address changes (setup ends, a new DHCP
+    // address), instead of announcing the first one forever (C-19).
+    let mut running: Option<(Ipv4Addr, std::process::Child)> = None;
     loop {
         let addr = ports().first().and_then(|p| addr_for(p, Ipv4Addr::UNSPECIFIED));
-        if let Some(a) = addr {
-            match std::process::Command::new("avahi-publish").args(["-a", "-R", NAME, &a.to_string()]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status() {
-                Ok(_) => {}
+        let exited = running.as_mut().is_some_and(|(_, c)| !matches!(c.try_wait(), Ok(None)));
+        if exited || running.as_ref().map(|r| r.0) != addr {
+            if let Some((_, mut c)) = running.take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+        if let (None, Some(a)) = (&running, addr) {
+            match std::process::Command::new("avahi-publish").args(["-a", "-R", NAME, &a.to_string()]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
+                Ok(c) => running = Some((a, c)),
                 Err(_) if !said => {
                     note("avahi-publish isn't installed either, so foilgateway.local won't resolve. Use the address instead.");
                     said = true;
@@ -230,5 +266,26 @@ mod tests {
         let a = answer(Ipv4Addr::new(169, 254, 42, 1), Some((0x1234, &q[12..])));
         assert_eq!(&a[..2], &[0x12, 0x34]);
         assert_eq!(&a[a.len() - 4..], &[169, 254, 42, 1]);
+    }
+
+    #[test]
+    fn a_compressed_second_question_is_answered() {
+        // Q1 _x._tcp.local, Q2 foilgateway + pointer to "local" in Q1 (C-14).
+        let mut q = vec![0x12, 0x34, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0];
+        q.extend([2, b'_', b'x', 4, b'_', b't', b'c', b'p']);
+        let local_at = q.len();
+        q.extend([5, b'l', b'o', b'c', b'a', b'l', 0, 0, 12, 0, 1]);
+        q.extend([11]);
+        q.extend(b"foilgateway");
+        q.extend([0xc0, local_at as u8, 0, 1, 0, 1]);
+        let asked = asks_for_us(&q).expect("answered");
+        let mut want = name_bytes();
+        want.extend([0, 1, 0, 1]);
+        assert_eq!(asked, want, "question echoed in full, without the pointer");
+        // Pointer loops and forward pointers are refused, never a hang.
+        let mut l = vec![0x12, 0x34, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0xc0, 12, 0, 1, 0, 1];
+        assert!(asks_for_us(&l).is_none());
+        l[13] = 40;
+        assert!(asks_for_us(&l).is_none());
     }
 }

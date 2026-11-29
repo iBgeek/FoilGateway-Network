@@ -7,7 +7,7 @@ status.rollback_secs = 180;
 status.safety = true;
 status.now = now;
 
-const ROOT = path.resolve(__dirname, "../../assets");
+const ROOT = path.resolve(__dirname, "../../../assets");
 const PORT = Number(process.env.PORT || 8765);
 
 const PAGE = fs.readFileSync(path.join(ROOT, "page.html"), "utf8");

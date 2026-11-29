@@ -32,7 +32,14 @@ pub struct Config {
     pub admin_from_wan: bool,
     /// The gateway's own address on the bridge. None: DHCP from the router.
     pub fixed: Option<Fixed>,
+    /// Lines this version doesn't use (a newer setting, a hand-written
+    /// comment), kept as written so saving from the page doesn't lose them.
+    pub kept: Vec<String>,
 }
+
+/// The settings this version reads. Any other `name = value` line is kept.
+const KNOWN: &[&str] = &["mode", "placement", "lan", "wan", "safety", "safety_hosts", "safety_ports", "rollback_secs", "admin_port", "admin_from", "address", "gateway", "dns"];
+const KEPT_HEAD: &str = "# Kept as written: this version doesn't use these lines.";
 
 /// A fixed address for the gateway instead of DHCP.
 #[derive(Clone, Debug, PartialEq)]
@@ -49,6 +56,12 @@ impl Fixed {
     }
 }
 
+/// The undo time for a change: from 10 seconds to an hour. 0 would undo
+/// every change at once; a huge number would overflow the timer. Values
+/// outside are pulled to the nearest end.
+pub const ROLLBACK_MIN: u64 = 10;
+pub const ROLLBACK_MAX: u64 = 3600;
+
 impl Config {
     pub fn load(path: &str) -> Result<Config, String> {
         let text = fs::read_to_string(path).map_err(|e| format!("can't read {path}: {e}"))?;
@@ -57,16 +70,31 @@ impl Config {
 
     pub fn parse(text: &str) -> Result<Config, String> {
         let mut kv = HashMap::new();
-        for (n, line) in text.lines().enumerate() {
-            let line = line.split('#').next().unwrap().trim();
+        // Comment lines waiting to see whether the setting below them is kept.
+        let mut notes: Vec<String> = Vec::new();
+        let mut kept: Vec<String> = Vec::new();
+        for (n, raw) in text.lines().enumerate() {
+            let line = raw.split('#').next().unwrap().trim();
             if line.is_empty() {
+                if raw.trim().starts_with('#') {
+                    notes.push(raw.trim_end().to_string());
+                } else {
+                    kept.append(&mut std::mem::take(&mut notes));
+                }
                 continue;
             }
             let (k, v) = line
                 .split_once('=')
                 .ok_or(format!("line {}: expected name = value", n + 1))?;
+            if KNOWN.contains(&k.trim()) {
+                kept.append(&mut std::mem::take(&mut notes));
+            } else {
+                kept.append(&mut notes);
+                kept.push(raw.trim_end().to_string());
+            }
             kv.insert(k.trim().to_string(), v.trim().to_string());
         }
+        kept.append(&mut std::mem::take(&mut notes));
         let get = |k: &str| kv.get(k).cloned().unwrap_or_default();
         let list = |k: &str| get(k).split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect::<Vec<_>>();
         let iface = |k: &str, v: String| -> Result<String, String> {
@@ -97,7 +125,9 @@ impl Config {
         }
         let rollback_secs = match get("rollback_secs").as_str() {
             "" => 180,
-            v => v.parse().map_err(|_| format!("rollback_secs: {v} is not a number"))?,
+            // Out of range is pulled into range rather than refused, so a
+            // gateway with an odd value still starts after an upgrade.
+            v => v.parse::<u64>().map_err(|_| format!("rollback_secs: {v} is not a number"))?.clamp(ROLLBACK_MIN, ROLLBACK_MAX),
         };
         let admin_port = match get("admin_port").as_str() {
             "" => 8443,
@@ -154,7 +184,16 @@ impl Config {
                 Some(Fixed { ip, prefix, gateway, dns })
             }
         };
-        Ok(Config { mode, placement, lan, wan, safety, safety_hosts, safety_ports, rollback_secs, admin_port, admin_from_wan, fixed })
+        let mut c = Config { mode, placement, lan, wan, safety, safety_hosts, safety_ports, rollback_secs, admin_port, admin_from_wan, fixed, kept: Vec::new() };
+        // Comments the gateway writes itself, or that come from the example
+        // file, aren't kept twice; the owner's own comments are.
+        let ours: std::collections::HashSet<String> = c.to_text().lines().chain(include_str!("../gateway.conf.example").lines()).chain([KEPT_HEAD]).map(|l| l.trim().to_string()).collect();
+        kept.retain(|l| !(l.trim_start().starts_with('#') && ours.contains(l.trim())));
+        while kept.first().is_some_and(|l| l.trim().is_empty()) {
+            kept.remove(0);
+        }
+        c.kept = kept;
+        Ok(c)
     }
 
     /// The file as written by setup and the settings page.
@@ -173,7 +212,7 @@ impl Config {
             self.rollback_secs,
             self.fixed.as_ref().map(|f| f.cidr()).unwrap_or("dhcp".into()),
             self.fixed.as_ref().map(|f| format!("gateway = {}\ndns = {}\n", f.gateway.map(|g| g.to_string()).unwrap_or_default(), join(f.dns.iter().map(|d| d.to_string()).collect()))).unwrap_or_default()
-        )
+        ) + &if self.kept.is_empty() { String::new() } else { format!("\n{KEPT_HEAD}\n{}\n", self.kept.join("\n")) }
     }
 
     pub fn is_lan(&self, port: &str) -> bool {
@@ -195,6 +234,32 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_lines_and_own_comments_survive_a_save() {
+        let text = "# my note about the gateway\nlan=eth3\nwan=eth2\nsafety=off\n# for the next version\nfuture_key = 1\n";
+        let c = Config::parse(text).unwrap();
+        let out = c.to_text();
+        assert!(out.contains("future_key = 1"), "{out}");
+        assert!(out.contains("# for the next version"));
+        assert!(out.contains("# my note about the gateway"));
+        // Saving again doesn't pile up lines.
+        let again = Config::parse(&out).unwrap();
+        assert_eq!(again, c);
+        assert_eq!(again.to_text(), out);
+        // The gateway's own comments and the example's aren't copied into the kept part.
+        let ex = Config::parse(include_str!("../gateway.conf.example")).unwrap();
+        assert!(ex.kept.is_empty(), "{:?}", ex.kept);
+    }
+
+    #[test]
+    fn rollback_secs_is_kept_in_a_sane_range() {
+        let r = |v: &str| Config::parse(&format!("lan=eth3\nwan=eth2\nsafety=off\nrollback_secs={v}")).map(|c| c.rollback_secs);
+        assert_eq!(r("0"), Ok(ROLLBACK_MIN));
+        assert_eq!(r("99999999999"), Ok(ROLLBACK_MAX));
+        assert_eq!(r("120"), Ok(120));
+        assert!(r("soon").is_err());
+    }
 
     #[test]
     fn example_parses() {

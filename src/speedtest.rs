@@ -193,18 +193,39 @@ impl SpeedTest {
             .window
             .min(end.saturating_duration_since(Instant::now()) / 3);
         let down = self.transfer(endpoint, limits.download, false, "Download", 10, 60, Some(window), began, end)?;
+        // Upload (C-7): the server answers only after the last byte, so the
+        // measured HTTP response time (the latency median) is taken off the
+        // upload time; and the main upload is sized to last about the same
+        // window as the download at the pilot's rate (the pilot reads low on
+        // fast lines, so the main upload stays inside the time cap).
+        let reply_wait = latency[1] / 1000.0;
         let up_pilot = limits.upload.min(64 * 1024).min(limits.upload / 8);
-        let pilot = self.transfer(endpoint, up_pilot, true, "Upload", 70, 5, None, began, end)?;
-        let up_bytes = (pilot.speed_up * 3.0)
+        let pilot = self.transfer_up(endpoint, up_pilot, 70, 5, reply_wait, began, end)?;
+        let up_window = limits
+            .window
+            .min(end.saturating_duration_since(Instant::now()) / 2);
+        let up_bytes = (pilot.speed_up * up_window.as_secs_f64())
             .max(up_pilot as f64)
             .min((limits.upload - up_pilot) as f64) as u64;
-        let up = self.transfer(endpoint, up_bytes, true, "Upload", 75, 24, None, began, end)?;
+        let up = self.transfer_up(endpoint, up_bytes, 75, 24, reply_wait, began, end)?;
         Ok(ResultData {
             download_mbps: down.speed_down * 8.0 / 1_000_000.0,
             upload_mbps: up.speed_up * 8.0 / 1_000_000.0,
             latency_ms: latency[1],
             at: crate::caplog::now(),
         })
+    }
+    /// An upload whose time excludes `reply_wait` seconds of server reply
+    /// time after the last byte (at most half the measured time).
+    #[allow(clippy::too_many_arguments)]
+    fn transfer_up(&self, endpoint: &str, bytes: u64, base: u8, span: u8, reply_wait: f64, began: Instant, end: Instant) -> Result<Transfer, String> {
+        let t = self.transfer(endpoint, bytes, true, "Upload", base, span, None, began, end)?;
+        if t.speed_up <= 0.0 {
+            return Ok(t);
+        }
+        let took = bytes as f64 / t.speed_up;
+        let sending = (took - reply_wait.max(0.0)).max(took / 2.0);
+        Ok(Transfer { speed_up: bytes as f64 / sending, ..t })
     }
     #[allow(clippy::too_many_arguments)]
     fn transfer(
@@ -960,5 +981,27 @@ mod measurement_accuracy {
         assert!(v.last.is_none());
         assert!(no_children(&e.url), "curl must be reaped");
         assert!(e.conns.load(Ordering::Relaxed) >= 4);
+    }
+}
+
+#[cfg(test)]
+mod audit_c_probe {
+    use super::*;
+    /// Against a paced server (FG_EP=http://127.0.0.1:port): prints three runs.
+    #[test]
+    #[ignore]
+    fn probe_real_limits_against_env_endpoint() {
+        let ep = std::env::var("FG_EP").unwrap();
+        for _ in 0..3 {
+            let s = Arc::new(SpeedTest::default());
+            s.start_with(ep.clone(), Limits::default()).unwrap();
+            let end = Instant::now() + Duration::from_secs(60);
+            while s.snapshot().running {
+                assert!(Instant::now() < end);
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let v = s.snapshot();
+            eprintln!("PROBE state={} err={} last={:?}", v.state, v.error, v.last);
+        }
     }
 }

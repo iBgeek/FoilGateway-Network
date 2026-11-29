@@ -9,7 +9,7 @@ wan = eth2
 placement = router_switch
 
 # Safety access. While on, these computers can always reach the gateway
-# and the internet, whatever the other rules say.
+# (settings page and SSH), never a free pass to the internet.
 safety = on
 safety_hosts = 10.10.10.42
 # IPv6 safety hosts are fine too: safety_hosts = 10.10.10.42, 2001:db8::1

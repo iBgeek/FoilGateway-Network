@@ -76,7 +76,7 @@ async function open(p, url) {
   await sleep(1200);
 }
 (async () => {
-  const b = await puppeteer.launch({ executablePath: "/usr/bin/google-chrome", headless: true, acceptInsecureCerts: true, args: ["--no-sandbox", "--ignore-certificate-errors"] });
+  const b = await puppeteer.launch({ executablePath: process.env.CHROME || "/usr/bin/google-chrome", headless: true, acceptInsecureCerts: true, args: ["--no-sandbox", "--ignore-certificate-errors"] });
   // ---------- admin ----------
   let { p, ctx } = await session(b, "admin", PW);
   const host = (await p.evaluate(() => fetch("/api/status").then((r) => r.json()))).host || "";

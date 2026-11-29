@@ -8,7 +8,7 @@ fs.mkdirSync(out, { recursive: true });
 let P;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 (async () => {
-  const b = await puppeteer.launch({ executablePath: "/usr/bin/google-chrome", headless: true, acceptInsecureCerts: true, args: ["--no-sandbox", "--ignore-certificate-errors"] });
+  const b = await puppeteer.launch({ executablePath: process.env.CHROME || "/usr/bin/google-chrome", headless: true, acceptInsecureCerts: true, args: ["--no-sandbox", "--ignore-certificate-errors"] });
   const p = await b.newPage(); P = p;
   await p.setViewport({ width: 1440, height: 1000 });
   const errors = [];

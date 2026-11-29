@@ -65,15 +65,67 @@ pub struct Engine {
     seen: HashMap<Flow, u64>,
     windows: HashMap<Subject, VecDeque<(u64, Signal)>>,
     cooldown: HashMap<Subject, u64>,
+    /// Failed attempts per (device, service port, direction), one per
+    /// remote address, for fan-out (C-12).
+    fanout: HashMap<(String, u16, bool), VecDeque<(u64, IpAddr, Signal)>>,
     last: Option<u64>,
     fault: bool,
 }
+
+/// Failed attempts to this many different addresses on one service port
+/// within sixty seconds make a fan-out alert: one port tried across many
+/// hosts, the way worms and network scans spread (C-12).
+pub const FAN_OUT: usize = 20;
 impl Engine {
     pub fn reset(&mut self) {
         *self = Self::default();
     }
+    fn fan(&mut self, s: &Signal, remote: IpAddr, t: u64, out: &mut Vec<Alert>) {
+        let fk = (s.mac.clone(), s.dport, s.outbound);
+        if self.fanout.len() >= 1024 && !self.fanout.contains_key(&fk) {
+            self.fault = true;
+            return;
+        }
+        let w = self.fanout.entry(fk).or_default();
+        while w.front().is_some_and(|v| t.saturating_sub(v.0) > 60) {
+            w.pop_front();
+        }
+        if w.iter().any(|v| v.1 == remote) {
+            return;
+        }
+        if w.len() >= 128 {
+            w.pop_front();
+        }
+        w.push_back((t, remote, s.clone()));
+        if w.len() < FAN_OUT {
+            return;
+        }
+        let k = Subject(s.mac.clone(), IpAddr::from([0u8, 0, 0, 0]), s.outbound, "fan_out".into(), s.dport);
+        if self.cooldown.get(&k).is_some_and(|last| t.saturating_sub(*last) < 300) {
+            return;
+        }
+        if self.cooldown.len() >= 4096 && !self.cooldown.contains_key(&k) {
+            self.fault = true;
+            return;
+        }
+        let w = &self.fanout[&(s.mac.clone(), s.dport, s.outbound)];
+        out.push(Alert {
+            mac: s.mac.clone(),
+            remote: String::new(),
+            outbound: s.outbound,
+            audit: w.iter().any(|v| v.2.audit),
+            reason: "fan_out".into(),
+            ports: vec![s.dport],
+            count: w.len(),
+            support: w.iter().map(|v| v.2.clone()).collect(),
+        });
+        self.cooldown.insert(k, t);
+    }
     fn hit(&mut self, s: &Signal, reason: &str, t: u64, out: &mut Vec<Alert>) {
         let remote = if s.outbound { s.dst } else { s.src };
+        if reason == "tcp_failure" {
+            self.fan(s, remote, t, out);
+        }
         let k = Subject(
             s.mac.clone(),
             remote,
@@ -140,6 +192,12 @@ impl Engine {
             }
             !w.is_empty()
         });
+        self.fanout.retain(|_, w| {
+            while w.front().is_some_and(|v| t.saturating_sub(v.0) > 60) {
+                w.pop_front();
+            }
+            !w.is_empty()
+        });
         let mut out = vec![];
         for s in signals.iter().filter(|s| s.kind == Kind::Syn) {
             let k = s.flow();
@@ -148,9 +206,11 @@ impl Engine {
                 continue;
             }
             if self.seen.len() >= 4096 || self.pending.len() >= 1024 {
+                // Too much to track one by one. Alerts already found stand
+                // (C-4); the rest of this burst becomes a possible-scan alert.
                 self.reset();
                 self.fault = true;
-                return vec![];
+                return out;
             }
             self.seen.insert(k.clone(), t);
             self.pending.insert(k, (t, s.clone()));
@@ -200,7 +260,6 @@ impl Engine {
         if self.fault {
             self.reset();
             self.fault = true;
-            return vec![];
         }
         out
     }
@@ -214,6 +273,27 @@ pub struct Health {
 pub struct Snapshot {
     pub signals: Vec<Signal>,
     pub generation: u32,
+    /// The new connections read when a kernel set was full (C-4): too
+    /// many to check one by one, kept only to name who sent them.
+    pub crowd: Vec<Signal>,
+}
+
+/// At most one possible-scan alert per source per hour (C-4).
+const SCAN_ALERT_EVERY: u64 = 3600;
+
+/// The busiest source among new connections: one alert names who caused
+/// the overflow, with how many attempts and to which ports.
+fn possible_scan(signals: &[Signal]) -> Option<Alert> {
+    let mut by: HashMap<(String, IpAddr, bool), Vec<&Signal>> = HashMap::new();
+    for s in signals.iter().filter(|s| s.kind == Kind::Syn) {
+        by.entry((s.mac.clone(), if s.outbound { s.dst } else { s.src }, s.outbound)).or_default().push(s);
+    }
+    let ((mac, remote, outbound), list) = by.into_iter().max_by(|a, b| a.1.len().cmp(&b.1.len()).then_with(|| b.0.cmp(&a.0)))?;
+    let mut ports: Vec<u16> = list.iter().map(|s| s.dport).collect();
+    ports.sort_unstable();
+    ports.dedup();
+    ports.truncate(64);
+    Some(Alert { mac, remote: remote.to_string(), outbound, audit: list.iter().any(|s| s.audit), reason: "possible_scan".into(), ports, count: list.len(), support: vec![] })
 }
 pub struct Detector {
     engine: Engine,
@@ -223,6 +303,7 @@ pub struct Detector {
     health: Health,
     resolved: Vec<String>,
     last_replies: HashSet<String>,
+    scan_alerted: HashMap<(String, String, bool), u64>,
 }
 impl Default for Detector {
     fn default() -> Self {
@@ -233,6 +314,7 @@ impl Default for Detector {
             generation: None,
             resolved: vec![],
             last_replies: HashSet::new(),
+            scan_alerted: HashMap::new(),
             health: Health {
                 state: "off".into(),
                 detail: String::new(),
@@ -242,6 +324,19 @@ impl Default for Detector {
     }
 }
 impl Detector {
+    /// A possible-scan alert for the busiest source, unless that source
+    /// already had one in the last hour.
+    fn scan_alert(&mut self, signals: &[Signal]) -> Option<Alert> {
+        let a = possible_scan(signals)?;
+        let t = self.began.elapsed().as_secs();
+        self.scan_alerted.retain(|_, w| t.saturating_sub(*w) < SCAN_ALERT_EVERY);
+        let k = (a.mac.clone(), a.remote.clone(), a.outbound);
+        if self.scan_alerted.contains_key(&k) {
+            return None;
+        }
+        self.scan_alerted.insert(k, t);
+        Some(a)
+    }
     pub fn storage_failed(&mut self, error: String) {
         self.engine.reset();
         self.last_replies.clear();
@@ -297,6 +392,18 @@ impl Detector {
                     self.engine.reset();
                 }
                 self.generation = Some(s.generation);
+                if !s.crowd.is_empty() {
+                    // A kernel set was full: the evidence is incomplete,
+                    // so nothing is judged one by one, but the burst is
+                    // reported (C-4).
+                    self.engine.reset();
+                    self.resolved.clear();
+                    self.last_replies.clear();
+                    self.health.state = "degraded".into();
+                    self.health.detail = "Observation capacity reached; incomplete evidence discarded.".into();
+                    self.health.tracked = 0;
+                    return self.scan_alert(&s.crowd).into_iter().collect();
+                }
                 let replies: HashSet<_> = s
                     .signals
                     .iter()
@@ -305,11 +412,13 @@ impl Detector {
                     .collect();
                 self.resolved = replies.difference(&self.last_replies).cloned().collect();
                 self.last_replies = replies;
-                let a = self
+                let crowd = s.signals.clone();
+                let mut a = self
                     .engine
                     .sample(s.signals, self.began.elapsed().as_secs(), true);
                 self.health.tracked = self.engine.pending.len();
                 if std::mem::take(&mut self.engine.fault) {
+                    a.extend(self.scan_alert(&crowd));
                     self.resolved.clear();
                     self.last_replies.clear();
                     self.health.state = "degraded".into();
@@ -578,6 +687,8 @@ fn snapshot_between(before_finish: impl FnOnce()) -> Result<Snapshot, String> {
     let mut reader = Reader::open()?;
     let generation = reader.generation()?;
     let mut signals = vec![];
+    let mut crowd = vec![];
+    let mut full = false;
     for kind in ["eligible", "syn", "ack", "rst"] {
         for family in [4, 6] {
             let name = format!("{kind}{family}");
@@ -602,9 +713,14 @@ fn snapshot_between(before_finish: impl FnOnce()) -> Result<Snapshot, String> {
                                 }
                                 count += 1;
                                 if count >= 512 {
-                                    return Err("Observation capacity reached; incomplete evidence discarded".into());
+                                    full = true;
                                 }
-                                if kind != "eligible" {
+                                if kind == "eligible" {
+                                    // Same layout as a SYN key.
+                                    if let Ok(c) = decode(&format!("syn{family}"), value) {
+                                        crowd.push(c);
+                                    }
+                                } else {
                                     signals.push(decode(&name, value)?);
                                 }
                             }
@@ -618,9 +734,21 @@ fn snapshot_between(before_finish: impl FnOnce()) -> Result<Snapshot, String> {
     if reader.generation()? != generation {
         return Err("Rules changed during observation; incomplete evidence discarded".into());
     }
+    if full {
+        // C-4: too many to check one by one. Name who sent them instead
+        // of judging incomplete evidence.
+        if crowd.is_empty() {
+            crowd = signals.iter().filter(|s| s.kind == Kind::Syn).cloned().collect();
+        }
+        if crowd.is_empty() {
+            return Err("Observation capacity reached; incomplete evidence discarded".into());
+        }
+        return Ok(Snapshot { signals: vec![], generation, crowd });
+    }
     Ok(Snapshot {
         signals,
         generation,
+        crowd: vec![],
     })
 }
 #[cfg(test)]
@@ -719,17 +847,79 @@ mod tests {
     fn observer_capacity_must_report_degraded() {
         let mut d = Detector::default();
         let signals = (0..1025).map(|seq| syn(443, seq)).collect();
-        assert!(d
-            .ingest(
-                true,
-                Ok(Snapshot {
-                    signals,
-                    generation: 1
-                })
-            )
-            .is_empty());
+        // C-4: an overflow is reported as one possible scan, not silence.
+        let a = d.ingest(true, Ok(Snapshot { signals, generation: 1, crowd: vec![] }));
+        assert_eq!(a.len(), 1, "{a:?}");
+        assert_eq!(a[0].reason, "possible_scan");
+        assert_eq!((a[0].remote.as_str(), a[0].outbound, a[0].ports.clone()), ("8.8.8.8", true, vec![443]));
         assert_eq!(d.health(true).state, "degraded");
         assert_eq!(d.health(true).tracked, 0);
+    }
+    #[test]
+    fn a_fast_sweep_keeps_its_alert_and_raises_one_scan_alert() {
+        // 1500 SYNs to distinct ports in one sample: the sweep found before
+        // the engine filled up is kept, plus one possible-scan alert.
+        let mut d = Detector::default();
+        let signals = (0..1500u32).map(|n| syn(1 + n as u16, n)).collect();
+        let a = d.ingest(true, Ok(Snapshot { signals, generation: 1, crowd: vec![] }));
+        let reasons: Vec<&str> = a.iter().map(|x| x.reason.as_str()).collect();
+        assert_eq!(reasons, vec!["port_sweep", "possible_scan"], "{a:?}");
+        assert_eq!(a[1].count, 1500);
+        // The same source again within the hour: no second scan alert.
+        let signals = (0..1500u32).map(|n| syn(1 + n as u16, 5000 + n)).collect();
+        let a = d.ingest(true, Ok(Snapshot { signals, generation: 1, crowd: vec![] }));
+        assert!(a.iter().all(|x| x.reason != "possible_scan"), "{a:?}");
+    }
+    #[test]
+    fn a_full_kernel_set_names_the_busiest_source() {
+        let mut d = Detector::default();
+        let mut crowd: Vec<Signal> = (0..600u32).map(|n| syn(1 + n as u16, n)).collect();
+        let mut other = syn(22, 1);
+        other.dst = "1.1.1.1".parse().unwrap();
+        crowd.push(other);
+        let a = d.ingest(true, Ok(Snapshot { signals: vec![], generation: 1, crowd }));
+        assert_eq!(a.len(), 1, "{a:?}");
+        assert_eq!((a[0].reason.as_str(), a[0].remote.as_str(), a[0].count), ("possible_scan", "8.8.8.8", 600));
+        assert_eq!(a[0].ports.len(), 64, "ports listed are capped");
+        assert_eq!(d.health(true).state, "degraded");
+    }
+    #[test]
+    fn one_port_tried_on_many_addresses_raises_one_fan_out_alert() {
+        // C-12: 30 unanswered SYNs from one device to 30 hosts on port 445.
+        let mut e = Engine::default();
+        let signals: Vec<Signal> = (0..30u8)
+            .map(|n| {
+                let mut s = syn(445, n as u32);
+                s.dst = IpAddr::from([198, 51, 100, n + 1]);
+                s
+            })
+            .collect();
+        assert!(e.sample(signals, 0, true).is_empty());
+        let mut alerts = vec![];
+        for t in 1..=12 {
+            alerts.extend(e.sample(vec![], t, true));
+        }
+        let fan: Vec<_> = alerts.iter().filter(|a| a.reason == "fan_out").collect();
+        assert_eq!(fan.len(), 1, "{alerts:?}");
+        assert_eq!((fan[0].ports.clone(), fan[0].count >= FAN_OUT, fan[0].remote.as_str()), (vec![445], true, ""));
+        assert!(alerts.iter().all(|a| a.reason != "tcp_failure"), "one failure per host is not a per-host alert");
+        // Answered connections to many hosts (normal browsing) raise nothing.
+        let mut e = Engine::default();
+        let mut sigs = vec![];
+        for n in 0..30u8 {
+            let mut s = syn(443, 100 + n as u32);
+            s.dst = IpAddr::from([198, 51, 100, n + 1]);
+            let mut a = s.clone();
+            a.kind = Kind::Ack;
+            a.seq = s.seq.wrapping_add(1);
+            sigs.push(s);
+            sigs.push(a);
+        }
+        let mut alerts = e.sample(sigs, 0, true);
+        for t in 1..=12 {
+            alerts.extend(e.sample(vec![], t, true));
+        }
+        assert!(alerts.is_empty(), "{alerts:?}");
     }
     #[test]
     fn malformed_attribute_tails_are_rejected() {
@@ -753,7 +943,8 @@ mod tests {
                 true,
                 Ok(Snapshot {
                     signals,
-                    generation: 1
+                    generation: 1,
+                    crowd: vec![]
                 })
             )
             .is_empty());
@@ -763,7 +954,8 @@ mod tests {
                 true,
                 Ok(Snapshot {
                     signals: vec![],
-                    generation: 2
+                    generation: 2,
+                    crowd: vec![]
                 })
             )
             .is_empty());

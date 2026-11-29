@@ -6,3 +6,6 @@ versions/
 dist/
 NOTES.md
 PLAN-CHECK.md
+
+# Signing keys must never be committed (only keys/release-signing.pub is public).
+*.key

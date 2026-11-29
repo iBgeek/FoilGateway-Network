@@ -1,6 +1,14 @@
 //! Check GitHub Releases for a newer FoilGateway Network build, download
-//! on demand, verify SHA256SUMS, install via `release::update`, and arm a
-//! rollback timer so a failed restart puts the previous slot back.
+//! on demand, check the publisher's Ed25519 signature on SHA256SUMS
+//! (SHA256SUMS.sig), verify the files against it, install via
+//! `release::update`, and arm a rollback timer so a failed restart puts the
+//! previous slot back. An update without a valid signature is refused.
+//!
+//! The timer is a systemd transient timer armed by the old (running)
+//! binary before it installs, and it runs a copy of that old binary, so it
+//! fires even when the new build can't start at all. A sign-in on the new
+//! build (or its Updates page) keeps the update and stops the timer. The
+//! in-process watchdog is only the fallback where no timer could be armed.
 //!
 //! Never installs by itself — Check Now and Install Update are user clicks.
 //! Follows HTTPS redirects so a future transfer of the repo still works.
@@ -20,6 +28,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// Automatic check interval after a successful check.
 const CHECK_SECS: u64 = 60 * 60;
 const DOWNLOAD_CAP: u64 = 200 * 1024 * 1024; // 200 MiB per asset
+/// How long after an update someone has to sign in before it is undone.
+/// Everyone is signed out by the restart, so this is a sign-in window, not
+/// the rule-change undo timer (which can be as short as 60 s).
+pub const UPDATE_KEEP_SECS: u64 = 600;
+const UPDATE_UNIT: &str = "foilgw-update-rollback";
 
 /// Repo URL from Cargo.toml `repository`. Empty when unset.
 pub fn repo_url() -> &'static str {
@@ -122,6 +135,59 @@ pub fn verify_file(path: &Path, expected_hex: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The release signing public key built into this binary (PEM, from
+/// keys/release-signing.pub at build time; empty when the build had none).
+const RELEASE_PUB_PEM: &str = include_str!(concat!(env!("OUT_DIR"), "/release-signing.pub"));
+
+/// DER prefix of an Ed25519 SubjectPublicKeyInfo; the raw key follows.
+const ED25519_SPKI_PREFIX: [u8; 12] = [0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00];
+
+/// The raw 32-byte Ed25519 key from a PEM public key (as written by
+/// `openssl pkey -pubout`).
+pub fn parse_public_key_pem(pem: &str) -> Result<[u8; 32], String> {
+    let item = rustls_pemfile::read_one_from_slice(pem.as_bytes())
+        .map_err(|_| "The release signing key is not valid PEM.".to_string())?;
+    let Some((rustls_pemfile::Item::SubjectPublicKeyInfo(spki), _)) = item else {
+        return Err("The release signing key is not a PEM public key.".into());
+    };
+    let der = spki.as_ref();
+    if der.len() != 44 || der[..12] != ED25519_SPKI_PREFIX {
+        return Err("The release signing key is not an Ed25519 key.".into());
+    }
+    let mut k = [0u8; 32];
+    k.copy_from_slice(&der[12..]);
+    Ok(k)
+}
+
+/// The built-in release key, or why there is none.
+pub fn release_key() -> Result<[u8; 32], String> {
+    if RELEASE_PUB_PEM.trim().is_empty() {
+        return Err("This copy of FoilGateway was built without the publisher's signing key, so it cannot prove an update is genuine. Nothing was installed. Install the update with the install command instead (Help → Settings → Updates).".into());
+    }
+    parse_public_key_pem(RELEASE_PUB_PEM)
+}
+
+/// Check the raw 64-byte Ed25519 signature `sig` over `sums` (the exact
+/// SHA256SUMS bytes) with `key`.
+pub fn verify_sums_signature(sums: &[u8], sig: &[u8], key: &[u8; 32]) -> Result<(), String> {
+    if sig.len() != 64 {
+        return Err("SHA256SUMS.sig is not a valid signature. The update was not installed.".into());
+    }
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key)
+        .verify(sums, sig)
+        .map_err(|_| "The update's signature does not match the publisher's key, so it may have been tampered with. It was not installed.".to_string())
+}
+
+/// `foilgw verify-release SHA256SUMS SHA256SUMS.sig`: check a signed
+/// checksum list with the key built into this binary (install.sh uses this
+/// from an already-installed copy when openssl can't check Ed25519).
+pub fn verify_release_files(sums: &Path, sig: &Path) -> Result<(), String> {
+    let key = release_key()?;
+    let s = fs::read(sums).map_err(|e| format!("Couldn't read {}: {e}", sums.display()))?;
+    let g = fs::read(sig).map_err(|e| format!("Couldn't read {}: {e}", sig.display()))?;
+    verify_sums_signature(&s, &g, &key)
+}
+
 /// Pick the download URL for `name` from a GitHub release `assets` array.
 pub fn asset_url(assets: &[Value], name: &str) -> Result<String, String> {
     for a in assets {
@@ -146,6 +212,9 @@ pub struct CheckState {
     pub bin_url: String,
     pub web_url: String,
     pub sums_url: String,
+    /// SHA256SUMS.sig; empty when the release has no signature (install refuses).
+    #[serde(default)]
+    pub sig_url: String,
     pub error: String,
     /// When the last failed check happened (0 = last check succeeded).
     #[serde(default)]
@@ -281,6 +350,10 @@ pub struct PendingUpdate {
     pub from: String,
     pub to: String,
     pub deadline: i64,
+    /// True when the outside timer is armed; then it, not the in-process
+    /// watchdog, does the rollback (so the two can't both swap versions).
+    #[serde(default)]
+    pub timer: bool,
 }
 
 pub fn read_pending(dir: &str) -> Option<PendingUpdate> {
@@ -288,13 +361,68 @@ pub fn read_pending(dir: &str) -> Option<PendingUpdate> {
     serde_json::from_str(&text).ok()
 }
 
-pub fn clear_pending(dir: &str) {
-    let _ = fs::remove_file(pending_path(dir));
+/// Take the pending update: only the caller whose remove succeeds gets it,
+/// so an ack, the timer and the in-process watchdog never act twice.
+pub fn take_pending(dir: &str) -> Option<PendingUpdate> {
+    let p = read_pending(dir);
+    if fs::remove_file(pending_path(dir)).is_ok() { p } else { None }
 }
 
-pub fn write_pending(dir: &str, from: &str, to: &str, rollback_secs: u64) -> Result<(), String> {
+fn watchdog_bin(dir: &str) -> PathBuf {
+    PathBuf::from(dir).join("foilgw-update-watchdog")
+}
+
+fn systemctl(args: &[&str]) {
+    let _ = std::process::Command::new("systemctl").args(args).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+}
+
+/// Stop the outside timer (not its service, which may be mid-rollback).
+fn stop_timer() {
+    let timer = format!("{UPDATE_UNIT}.timer");
+    systemctl(&["stop", &timer]);
+    systemctl(&["reset-failed", &timer, &format!("{UPDATE_UNIT}.service")]);
+}
+
+/// Arm the outside rollback timer with a copy of the running (old) binary.
+/// Returns false when systemd-run isn't there or refused.
+fn arm_timer(dir: &str) -> Result<bool, String> {
+    stop_timer();
+    let me = std::env::current_exe().map_err(|e| format!("Could not find the running program: {e}"))?;
+    let copy = watchdog_bin(dir);
+    let _ = fs::remove_file(&copy);
+    fs::copy(&me, &copy).map_err(|e| format!("Could not keep a copy of the running version for the rollback timer: {e}"))?;
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&copy, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+    }
+    let mut cmd = std::process::Command::new("systemd-run");
+    cmd.args(["--unit", UPDATE_UNIT, &format!("--on-active={UPDATE_KEEP_SECS}"), &format!("--setenv=FOILGW_STATE={dir}")]);
+    // The same install paths the service uses, when they were moved.
+    for var in ["FOILGW_LIB", "FOILGW_BIN", "FOILGW_WEB", "FOILGW_CONF"] {
+        if let Ok(v) = std::env::var(var) {
+            cmd.arg(format!("--setenv={var}={v}"));
+        }
+    }
+    cmd.arg(&copy).arg("update-watchdog");
+    Ok(cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().map(|s| s.success()).unwrap_or(false))
+}
+
+/// `foilgw update-watchdog`, run by the outside timer: if the update is
+/// still waiting to be kept, put the previous version back and restart.
+pub fn watchdog_fire(dir: &str) -> Result<String, String> {
+    let Some(p) = take_pending(dir) else {
+        return Ok("The update was kept; nothing to undo.".into());
+    };
+    let m = release::rollback()?;
+    // A build that kept crashing may have hit systemd's start limit.
+    systemctl(&["reset-failed", "foilgw"]);
+    systemctl(&["restart", "foilgw"]);
+    Ok(format!("Nobody signed in within {} minutes of the update to {}, so {} was put back. {m}", UPDATE_KEEP_SECS / 60, p.to, p.from))
+}
+
+pub fn write_pending(dir: &str, from: &str, to: &str, keep_secs: u64, timer: bool) -> Result<(), String> {
     let now = unix_now();
-    let p = PendingUpdate { from: from.into(), to: to.into(), deadline: now + rollback_secs as i64 };
+    let p = PendingUpdate { from: from.into(), to: to.into(), deadline: now + keep_secs as i64, timer };
     fs::write(pending_path(dir), serde_json::to_string_pretty(&p).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
 }
 
@@ -477,7 +605,9 @@ fn fetch_latest() -> Result<CheckState, CheckError> {
     let bin_url = asset_url(&assets, bin_name)?;
     let web_url = asset_url(&assets, "foilgw-web.tar.gz")?;
     let sums_url = asset_url(&assets, "SHA256SUMS")?;
-    if local_feed().is_some() && ![&bin_url, &web_url, &sums_url].iter().all(|u| loopback_http(u)) {
+    // Optional here so an unsigned release still shows as available; Install refuses it.
+    let sig_url = asset_url(&assets, "SHA256SUMS.sig").unwrap_or_default();
+    if local_feed().is_some() && ![&bin_url, &web_url, &sums_url].iter().all(|u| loopback_http(u)) || local_feed().is_some() && !sig_url.is_empty() && !loopback_http(&sig_url) {
         return Err(String::from("A local test feed may only point at http://127.0.0.1.").into());
     }
     Ok(CheckState {
@@ -491,6 +621,7 @@ fn fetch_latest() -> Result<CheckState, CheckError> {
         bin_url,
         web_url,
         sums_url,
+        sig_url,
         error: String::new(),
         error_at: 0,
     })
@@ -529,7 +660,7 @@ fn check_once(dir: &str) -> Result<CheckState, CheckError> {
 }
 
 /// Download, verify, install into slots, arm rollback pending, return Ok to restart.
-pub fn install(dir: &str, rollback_secs: u64) -> Result<String, String> {
+pub fn install(dir: &str) -> Result<String, String> {
     let op = Op::begin()?;
     let s = state().lock().unwrap().clone();
     if s.latest.is_empty() || s.bin_url.is_empty() {
@@ -538,22 +669,40 @@ pub fn install(dir: &str, rollback_secs: u64) -> Result<String, String> {
     if !s.newer && compare_versions(release::VERSION, &s.latest) >= 0 {
         return Err(format!("Already on {} (latest is {}).", release::VERSION, s.latest));
     }
-    let tmp = PathBuf::from(format!("/tmp/foilgw-update-{}", std::process::id()));
+    // Downloads go in the gateway's own state folder, not a /tmp path
+    // another local user could make first (A-24). Only root can open it.
+    let tmp = PathBuf::from(dir).join("update-tmp");
     let _ = fs::remove_dir_all(&tmp);
-    fs::create_dir_all(&tmp).map_err(|e| format!("Could not create {tmp}: {e}", tmp = tmp.display()))?;
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(&tmp).map_err(|e| format!("Could not create {tmp}: {e}", tmp = tmp.display()))?;
+    }
     let cleanup = |t: &Path| { let _ = fs::remove_dir_all(t); };
 
     let bin_name = arch_asset()?;
     let sums_path = tmp.join("SHA256SUMS");
+    let sig_path = tmp.join("SHA256SUMS.sig");
     let bin_path = tmp.join(bin_name);
     let web_path = tmp.join("foilgw-web.tar.gz");
 
-    set_progress("Downloading", "Downloading SHA256SUMS…", "", true);
-    lists::download_to(&s.sums_url, &sums_path, 1_000_000, &|_, _| {}).map_err(|e| {
+    let fail = |m: String| {
         cleanup(&tmp);
-        set_progress("Failed", "", e.clone(), false);
-        e
-    })?;
+        set_progress("Failed", "", m.clone(), false);
+        m
+    };
+    // Refuse before downloading anything big: an unsigned release, or no key.
+    if s.sig_url.is_empty() {
+        return Err(fail(format!("Version {} has no signature file (SHA256SUMS.sig), so it can't be proven to come from the publisher. It was not installed.", s.latest)));
+    }
+    let key = release_key().map_err(fail)?;
+
+    set_progress("Downloading", "Downloading SHA256SUMS…", "", true);
+    lists::download_to(&s.sums_url, &sums_path, 1_000_000, &|_, _| {}).map_err(fail)?;
+    lists::download_to(&s.sig_url, &sig_path, 4_096, &|_, _| {}).map_err(fail)?;
+    set_progress("Verifying", "Checking the publisher's signature…", "", true);
+    let sums_bytes = fs::read(&sums_path).map_err(|e| fail(format!("Could not read SHA256SUMS: {e}")))?;
+    let sig_bytes = fs::read(&sig_path).map_err(|e| fail(format!("Could not read SHA256SUMS.sig: {e}")))?;
+    verify_sums_signature(&sums_bytes, &sig_bytes, &key).map_err(fail)?;
 
     set_progress("Downloading", format!("Downloading {bin_name}…"), "", true);
     lists::download_to(&s.bin_url, &bin_path, DOWNLOAD_CAP, &|done, total| {
@@ -584,12 +733,8 @@ pub fn install(dir: &str, rollback_secs: u64) -> Result<String, String> {
     })?;
 
     set_progress("Verifying", "Checking SHA256SUMS…", "", true);
-    let sums_text = fs::read_to_string(&sums_path).map_err(|e| {
-        cleanup(&tmp);
-        let m = format!("Could not read SHA256SUMS: {e}");
-        set_progress("Failed", "", m.clone(), false);
-        m
-    })?;
+    // Parse the bytes whose signature was checked, not a second read.
+    let sums_text = String::from_utf8(sums_bytes).map_err(|_| fail("SHA256SUMS is not text.".into()))?;
     let sums = parse_sha256sums(&sums_text).map_err(|e| {
         cleanup(&tmp);
         set_progress("Failed", "", e.clone(), false);
@@ -623,17 +768,32 @@ pub fn install(dir: &str, rollback_secs: u64) -> Result<String, String> {
 
     set_progress("Installing", format!("Installing {}…", s.latest), "", true);
     let from = release::VERSION.to_string();
-    let msg = release::update(&bin_path, Some(&web_path)).map_err(|e| {
+    let fail = |m: String| {
         cleanup(&tmp);
-        let m = format!("Install failed: {e}");
         set_progress("Failed", "", m.clone(), false);
         m
+    };
+    // Armed before anything is installed, with a copy of this (old) binary,
+    // so the previous version comes back even if the new one can't start.
+    // Where no timer can be armed, the in-process watchdog is the fallback.
+    let timer = arm_timer(dir).map_err(fail)?;
+    if !timer {
+        eprintln!("foilgw: couldn't arm the outside update rollback timer; the new build's own check is the only rollback");
+    }
+    let msg = release::update(&bin_path, Some(&web_path)).map_err(|e| {
+        if timer {
+            stop_timer();
+        }
+        fail(format!("Install failed: {e}"))
     })?;
-    write_pending(dir, &from, &s.latest, rollback_secs).map_err(|e| {
-        cleanup(&tmp);
-        set_progress("Failed", "", e.clone(), false);
-        e
-    })?;
+    if let Err(e) = write_pending(dir, &from, &s.latest, UPDATE_KEEP_SECS, timer) {
+        // Without the pending file nothing would undo it, so undo it now.
+        if timer {
+            stop_timer();
+        }
+        let back = release::rollback().map(|_| "the current version was put back").unwrap_or("putting the current version back also failed");
+        return Err(fail(format!("Could not record the update ({e}); {back}.")));
+    }
     cleanup(&tmp);
     set_progress("Restarting", "Restarting FoilGateway…", "", true);
     op.keep();
@@ -689,10 +849,12 @@ pub fn start_background(dir: String, rollback_secs: u64) {
         loop {
             std::thread::sleep(Duration::from_secs(2));
             let Some(p) = read_pending(&d) else { continue };
+            // The outside timer does it, with the old binary.
+            if p.timer { continue; }
             let now = unix_now();
             if now < p.deadline { continue; }
+            if take_pending(&d).is_none() { continue; }
             eprintln!("foilgw: update to {} was not confirmed in time; rolling back to {}", p.to, p.from);
-            clear_pending(&d);
             match release::rollback() {
                 Ok(m) => {
                     eprintln!("foilgw: {m}");
@@ -716,13 +878,108 @@ pub(crate) fn start_checker(dir: String, t: Timing) {
     }).ok();
 }
 
-/// Ack that the UI reached the new build — clears the post-update rollback timer.
+/// Ack that the UI reached the new build — clears the post-update rollback
+/// timer. Also used before a manual roll back, so the timer can't then
+/// swap the versions again.
 pub fn ack_pending(dir: &str) -> bool {
-    if read_pending(dir).is_some() {
-        clear_pending(dir);
-        true
-    } else {
-        false
+    match take_pending(dir) {
+        Some(p) => {
+            if p.timer {
+                stop_timer();
+            }
+            true
+        }
+        None => false,
+    }
+}
+
+/// For the sign-in page, before anyone is signed in: only whether an update
+/// is waiting and how many seconds are left. No versions.
+pub fn pending_public(dir: &str) -> Value {
+    match read_pending(dir) {
+        Some(p) => serde_json::json!({ "pending": true, "left": (p.deadline - unix_now()).max(0) }),
+        None => serde_json::json!({ "pending": false }),
+    }
+}
+
+#[cfg(test)]
+mod signing_tests {
+    use super::*;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    fn keypair() -> Ed25519KeyPair {
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+        Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap()
+    }
+    fn raw(k: &Ed25519KeyPair) -> [u8; 32] {
+        k.public_key().as_ref().try_into().unwrap()
+    }
+    fn b64(d: &[u8]) -> String {
+        const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut o = String::new();
+        for c in d.chunks(3) {
+            let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+            for i in 0..4 {
+                o.push(if i <= c.len() { T[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+            }
+        }
+        o
+    }
+    fn pem(raw: &[u8]) -> String {
+        let mut der = ED25519_SPKI_PREFIX.to_vec();
+        der.extend_from_slice(raw);
+        format!("-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n", b64(&der))
+    }
+
+    #[test]
+    fn signed_sums_verify_and_tampering_is_refused() {
+        let k = keypair();
+        let sums = b"0000000000000000000000000000000000000000000000000000000000000000  foilgw-x86_64\n";
+        let sig = k.sign(sums);
+        assert!(verify_sums_signature(sums, sig.as_ref(), &raw(&k)).is_ok());
+        let mut changed = sums.to_vec();
+        changed[0] = b'1';
+        assert!(verify_sums_signature(&changed, sig.as_ref(), &raw(&k)).unwrap_err().contains("tampered"));
+        assert!(verify_sums_signature(sums, sig.as_ref(), &raw(&keypair())).is_err(), "another key's signature");
+        assert!(verify_sums_signature(sums, &sig.as_ref()[..63], &raw(&k)).unwrap_err().contains("not a valid signature"));
+        assert!(verify_sums_signature(sums, b"", &raw(&k)).is_err());
+    }
+
+    #[test]
+    fn public_key_pem_round_trips_and_rejects_other_keys() {
+        let k = keypair();
+        assert_eq!(parse_public_key_pem(&pem(&raw(&k))).unwrap(), raw(&k));
+        assert!(parse_public_key_pem("").is_err());
+        assert!(parse_public_key_pem("-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----\n").is_err());
+        // An RSA-style or wrong-length SPKI is not an Ed25519 key.
+        let mut bad = vec![0x30, 0x2b];
+        bad.extend_from_slice(&[0u8; 43]);
+        assert!(parse_public_key_pem(&format!("-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n", b64(&bad))).is_err());
+    }
+
+    #[test]
+    fn verify_release_files_uses_the_built_in_key() {
+        let d = std::env::temp_dir().join(format!("fg-sig-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("SHA256SUMS"), "x").unwrap();
+        fs::write(d.join("SHA256SUMS.sig"), [0u8; 64]).unwrap();
+        let r = verify_release_files(&d.join("SHA256SUMS"), &d.join("SHA256SUMS.sig"));
+        // Built without a key: refused with a plain reason. With a key: a zero signature never verifies.
+        assert!(r.is_err());
+        if RELEASE_PUB_PEM.trim().is_empty() {
+            assert!(r.unwrap_err().contains("without the publisher's signing key"));
+        }
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn repo_key_file_when_present_is_a_valid_ed25519_key() {
+        if let Ok(text) = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/keys/release-signing.pub")) {
+            parse_public_key_pem(&text).unwrap();
+        }
+        if !RELEASE_PUB_PEM.trim().is_empty() {
+            release_key().unwrap();
+        }
     }
 }
 
@@ -730,6 +987,27 @@ pub fn ack_pending(dir: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn pending_update_is_taken_once_and_old_files_still_read() {
+        let d = std::env::temp_dir().join(format!("fg-upd-{}", crate::auth::token()));
+        fs::create_dir_all(&d).unwrap();
+        let dir = d.to_str().unwrap();
+        // A pending file written by an older build has no "timer" field.
+        fs::write(pending_path(dir), r#"{"from":"1","to":"2","deadline":5}"#).unwrap();
+        assert!(!read_pending(dir).unwrap().timer);
+        assert!(take_pending(dir).is_some());
+        assert!(take_pending(dir).is_none(), "only one of ack, timer and watchdog gets it");
+        assert!(!ack_pending(dir));
+        assert_eq!(watchdog_fire(dir).unwrap(), "The update was kept; nothing to undo.");
+        write_pending(dir, "1", "2", UPDATE_KEEP_SECS, false).unwrap();
+        let v = pending_public(dir);
+        assert_eq!(v["pending"], true);
+        assert!(v["left"].as_i64().unwrap() > 590 && v.get("to").is_none());
+        assert!(ack_pending(dir));
+        assert_eq!(pending_public(dir)["pending"], false);
+        fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn version_compare_orders() {
@@ -802,9 +1080,13 @@ mod check_schedule {
         dir: String,
     }
     fn release(tag: &str) -> String {
+        release_with(tag, &["foilgw-x86_64", "foilgw-riscv64", "foilgw-web.tar.gz", "SHA256SUMS"])
+    }
+    fn release_with(tag: &str, names: &[&str]) -> String {
         let a = |n: &str| serde_json::json!({"name": n, "browser_download_url": format!("https://example.invalid/{n}")});
+        let assets: Vec<Value> = names.iter().map(|n| a(n)).collect();
         serde_json::json!({"tag_name": tag, "body": "notes", "published_at": "2026-11-08T00:00:00Z", "html_url": "https://example.invalid/r",
-            "assets": [a("foilgw-x86_64"), a("foilgw-riscv64"), a("foilgw-web.tar.gz"), a("SHA256SUMS")]}).to_string()
+            "assets": assets}).to_string()
     }
     fn fixture(name: &str) -> Fixture {
         let c = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
@@ -971,11 +1253,35 @@ mod check_schedule {
         let rb = begin_rollback().unwrap();
         let hits = f.hits.load(Ordering::SeqCst);
         assert!(check_now(&f.dir).unwrap_err().contains("already running"));
-        assert!(install(&f.dir, 180).unwrap_err().contains("already running"));
+        assert!(install(&f.dir).unwrap_err().contains("already running"));
         assert_eq!(f.hits.load(Ordering::SeqCst), hits);
         drop(rb); // a failed rollback releases it
         assert!(not_busy());
         assert!(check_now(&f.dir).is_ok());
+    }
+
+    #[test]
+    fn unsigned_update_is_refused_before_any_download() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = fixture("unsigned");
+        *f.reply.lock().unwrap() = (200, vec![], release("v99.0.0"));
+        let s = check_now(&f.dir).unwrap();
+        assert!(s.newer, "an unsigned release still shows as available");
+        assert!(s.sig_url.is_empty());
+        let hits = f.hits.load(Ordering::SeqCst);
+        let e = install(&f.dir).unwrap_err();
+        assert!(e.contains("no signature file"), "{e}");
+        assert!(progress_json()["error"].as_str().unwrap().contains("no signature file"));
+        assert_eq!(f.hits.load(Ordering::SeqCst), hits);
+        assert!(not_busy());
+        // Signed release, but this test build has no key: also refused up front.
+        *f.reply.lock().unwrap() = (200, vec![], release_with("v99.0.0", &["foilgw-x86_64", "foilgw-riscv64", "foilgw-web.tar.gz", "SHA256SUMS", "SHA256SUMS.sig"]));
+        let s = check_now(&f.dir).unwrap();
+        assert!(s.sig_url.ends_with("/SHA256SUMS.sig"));
+        if RELEASE_PUB_PEM.trim().is_empty() {
+            assert!(install(&f.dir).unwrap_err().contains("without the publisher's signing key"));
+        }
+        assert!(not_busy());
     }
 
     #[test]
@@ -985,12 +1291,12 @@ mod check_schedule {
         let held = Op::begin().unwrap();
         let hits = f.hits.load(Ordering::SeqCst);
         assert!(check_now(&f.dir).unwrap_err().contains("already running"));
-        assert!(install(&f.dir, 180).unwrap_err().contains("already running"));
+        assert!(install(&f.dir).unwrap_err().contains("already running"));
         assert_eq!(f.hits.load(Ordering::SeqCst), hits, "no request while another operation runs");
         drop(held);
         assert!(check_now(&f.dir).is_ok());
         // Install refusing early (no newer release) frees the slot again.
-        assert!(install(&f.dir, 180).is_err());
+        assert!(install(&f.dir).is_err());
         assert!(not_busy());
     }
 
@@ -1029,7 +1335,7 @@ mod check_schedule {
         let s = check_now(&dir).unwrap();
         println!("check: latest {} newer {}", s.latest, s.newer);
         assert!(s.newer);
-        let r = install(&dir, 180);
+        let r = install(&dir);
         println!("install: {r:?}");
         println!("progress: {}", progress_json());
         r.unwrap();
