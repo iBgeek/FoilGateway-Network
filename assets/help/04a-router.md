@@ -2,111 +2,112 @@
 
 Copyright (C) 2026 iBGeek
 
-## Turning On the Router Module
+The **Router** pages appear only when **Router** is turned on under **Settings → Modules**.
 
-Turn on **Router** when you want FoilGateway to replace your existing router and hand out IP addresses on your network.
+## Turning Router On or Off
 
-1. Go to **Settings → Modules** and click **Turn On Router**.
-2. Follow the 5-step wizard:
-   - **Check** - Confirms your WAN and LAN ports are ready.
-   - **WAN** - Pick how your internet connects (**DHCP**, **Static IP**, or **PPPoE**).
-   - **DHCP** - Pick your LAN IP address and the IP range to hand out to devices.
-   - **Review** - Check all settings before switching.
-   - **Switch Over** - Applies Router mode and starts a 5-minute countdown.
-3. Move your modem cable to FoilGateway's **WAN** port if needed, open the new LAN address shown on screen, sign in, and click **Keep Router Mode**. If you do not confirm before the timer ends, FoilGateway returns to Bridge mode automatically.
+### Turn On Router
 
-To turn Router off later, go to **Settings → Modules** and switch **Router** off.
+1. Go to **Settings → Modules** and turn **Router** **On**.
+2. Complete the 5-step wizard:
+   - **Check** - Verifies WAN and LAN ports, checks for existing routers or subnet clashes, and lists Safety computers.
+   - **WAN** - Pick **DHCP**, **Static IP**, or **PPPoE**, and set IPv6 (**DHCPv6-PD**, **Static**, or **Off**).
+   - **DHCP** - Set **LAN IP**, **Subnet**, **DHCP range start / end**, **Lease time**, and (if DNS is on) **DNS address**.
+   - **Review** - Verify every value and note the new gateway URL.
+   - **Switch Over** - Applies Router mode and starts a 3-minute undo timer.
+3. Plug your modem into FoilGateway's **WAN** port, open the new gateway URL, sign in, and confirm before the 3-minute timer ends. If you do not confirm in time, FoilGateway returns to Bridge mode automatically.
+
+### Turn Off Router
+
+1. Plug your previous router back in between your modem and FoilGateway's **WAN** port.
+2. Go to **Settings → Modules**, turn **Router** **Off**, and click **Turn Off Router**. Your Router settings are saved if you turn it back on later.
 
 ## Overview
 
-Go to **Router → Overview** to see your WAN link and IP addresses, active DHCP leases, VLAN count, port forwards, WireGuard peers, and SQM status at a glance.
+Go to **Router → Overview** to check WAN link status and IP addresses, DHCP leases, VLANs, port forwards, WireGuard peers, and SQM status.
 
 ## WAN (Internet Connection)
 
-Go to **Router → WAN** to configure your internet connection:
+Go to **Router → WAN**:
 
-- **IPv4 Connection Type** - Choose **DHCP** (most home connections), **Static IP** (enter IP, subnet, gateway, and DNS from your ISP), or **PPPoE** (enter ISP username and password). Set **VLAN Tag** or **MTU** only if your ISP requires them, then click **Save**.
-- **IPv6** - Choose **Automatic (DHCPv6-PD)**, **Static**, or **Off**, then click **Save**.
-- **Second WAN (Multi-WAN)** - To use a second internet line, first assign a **WAN 2** port under **Settings → Network & Access**. Then on **Router → WAN**, choose:
-  - **Failover** - Uses WAN 1 normally and switches to WAN 2 automatically if WAN 1 goes down.
-  - **Load Balance** - Shares traffic across both lines according to the weights you set.
+- **IPv4 Connection Type** - Choose **DHCP**, **Static IP** (address, subnet mask, gateway, DNS), or **PPPoE** (username and password). Set **VLAN Tag** or **MTU** only if your ISP requires them, then click **Save**.
+- **IPv6** - Choose **DHCPv6-PD**, **Static**, or **Off**, then click **Save**.
+- **Second WAN (Multi-WAN)** - First assign a **WAN 2** port under **Settings → Network & Access**. Then on **Router → WAN**, choose:
+  - **Failover** - Uses WAN 1 normally and switches to WAN 2 automatically if WAN 1 drops.
+  - **Load Balance** - Splits traffic across WAN 1 and WAN 2 using the weights you set.
 
-### WAN Status Notices
+### WAN Notices
 
-- **Double NAT** - Another router is still sitting ahead of FoilGateway. Put your ISP modem/router into Bridge Mode if you need port forwards or VPN to work cleanly.
-- **CGNAT** - Your ISP shares one public IP among customers. Incoming port forwards and WireGuard VPN cannot be reached from the internet on CGNAT.
-- **169.254.x.x address** - FoilGateway received no IP from the modem. Check the WAN cable and restart the modem.
+- **Double NAT** - Another router is still ahead of FoilGateway. Put your ISP modem/router in Bridge Mode if you need port forwards or VPN to work from outside.
+- **CGNAT** - Your ISP shares one public IP among customers. Incoming port forwards and WireGuard VPN cannot be reached from the internet.
+- **169.254.x.x address** - No IP received from the modem. Check the WAN cable and restart the modem.
 
-## DHCP and Leases
+## DHCP Server and Leases
 
-Go to **Router → DHCP** to control local IP addresses:
+Go to **Router → DHCP**:
 
-- **DHCP Server** - Set your gateway **LAN IP**, **Subnet**, **Start / End** address range, **Lease Time**, and **DNS Server**, then click **Save**.
-- **DHCP Leases** - Lists every device with an IP lease. Click **Reserve** to always give a device the same IP address, or **Remove Reservation** to make it automatic again. You can also set a reservation on a device's own page under **Devices**.
+- **DHCP Server** - Set **LAN IP**, **Subnet**, **DHCP range start**, **DHCP range end**, and **Lease time**, then click **Save**.
+- **DNS Servers (DHCP option 6)**:
+  - When **DNS** module is **Off**: choose **From ISP** or **Custom** (enter external DNS IPs such as `9.9.9.9, 149.112.112.112` or your own DNS server's IP).
+  - When **DNS** module is **On**: set the **DNS address** handed out to devices (defaults to FoilGateway's LAN IP).
+- **DHCP Leases** - Shows each device's IP address, MAC address, and lease expiration. To give a device a permanent **DHCP Reservation**, open that device under **Devices → All Devices** and tick **Reserve**.
 
 ## VLANs
 
-Go to **Router → VLANs** to separate devices onto isolated networks (for example, Main, Guest, and IoT).
+Go to **Router → VLANs** to isolate groups of devices (such as Main, Guest, and IoT).
 
 ### Add or Edit a VLAN
 
 1. Click **Add VLAN**.
-2. Enter a **VLAN ID** (`2` to `4094`), a **Name**, and a **Subnet / Gateway IP**.
-3. Choose whether **DHCP** is on for this VLAN and assign ports (tagged or untagged).
+2. Enter a **VLAN ID** (`2` to `4094`), **Name**, and **Subnet / Gateway IP**.
+3. Turn **DHCP** on or off for this VLAN and assign ports (tagged or untagged).
 4. Click **Save**.
 
-Use **Edit** or **Remove** on any custom VLAN row.
+Use **Edit** or **Remove** on any custom VLAN.
 
 ### Inter-VLAN Rules
 
-Use the **Inter-VLAN Rules** grid to control whether devices on one VLAN can reach another VLAN. Click a cell to switch between **Allow** and **Block**.
+Click any cell in the **Inter-VLAN Rules** grid to switch traffic between two VLANs between **Allow** and **Block**.
 
 ### DNS Filtering By VLAN
 
-When the **DNS** module is on, tick which VLANs should use FoilGateway DNS filtering.
+When the **DNS** module is on, tick which VLANs use FoilGateway DNS filtering.
 
 ## Port Forwards, UPnP, and NAT Loopback
 
-Go to **Router → Port Forwards** to let incoming internet traffic reach a specific device on your network:
+Go to **Router → Port Forwards**:
 
 1. Click **Add Forward**.
-2. Enter a **Name**, **Protocol** (`TCP`, `UDP`, or `TCP + UDP`), **External Port** (or range), **Internal IP** (or pick a device), and **Internal Port**.
+2. Enter **Name**, **Protocol** (`TCP`, `UDP`, or `TCP + UDP`), **External Port** (or range), **Internal IP** (or pick a device), and **Internal Port**.
 3. Click **Save**.
 
-Toggle any forward on or off, or click **Remove** to delete it.
+Toggle any forward on/off or click **Remove**.
 
-- **UPnP** - Turn on to let devices (such as game consoles) open temporary port forwards automatically. Active UPnP mappings appear below the switch.
-- **NAT Loopback** - Turn on so devices inside your home network can open your forwarded services using your public IP address or domain name.
+- **UPnP** - Turn on to let devices (such as game consoles) request temporary port forwards automatically. Active UPnP mappings list below the switch.
+- **NAT Loopback** - Turn on so devices on your LAN can open your forwarded services using your public IP or domain name.
 
 ## WireGuard VPN
 
-Go to **Router → VPN** to connect to your home network securely when away.
+Go to **Router → VPN** to connect into your home network from away.
 
-### Set Up the Server
+### Server Setup
 
-1. Turn **WireGuard** on.
-2. Enter the **Listen Port** (`51820` default) and your **Public Endpoint** (your public IP address or dynamic DNS hostname).
+1. Turn **WireGuard** **On**.
+2. Set **Listen Port** (`51820` default) and **Public Endpoint** (your public IP or dynamic DNS hostname).
 3. Click **Save**.
 
-### Add a Device (Peer)
+### Add a Peer (Phone or Computer)
 
 1. Click **Add Peer**.
-2. Enter a name (for example `Phone` or `Laptop`) and choose **All Traffic** (sends all internet traffic through home) or **Home Network Only** (only reaches home devices).
+2. Enter a name and pick **All Traffic** (all internet traffic goes through home) or **Home Network Only** (only home devices).
 3. Click **Save**.
-4. On a phone or tablet, scan the **QR Code** in the WireGuard app. On a computer, click **Download Config** and import the file into WireGuard.
+4. Scan the **QR Code** in the WireGuard mobile app, or click **Download Config** for a computer.
 
-You can turn a peer off or **Remove** it at any time.
+Turn peers off or **Remove** them at any time.
 
 ## QoS and SQM
 
-Go to **Router → QoS** to keep video calls, gaming, and browsing smooth when someone downloads or uploads large files.
+Go to **Router → QoS** to keep video calls, gaming, and browsing responsive during heavy downloads or uploads.
 
-### Smart Queue Management (SQM)
-
-1. Turn **SQM** on.
-2. Either click **Auto-Tune** to measure your internet speed and fill in limits automatically, or type your **Download** and **Upload** speeds (about 90% to 95% of your real connection speed) and click **Save**.
-3. Check **Latency Under Load** to see responsiveness while traffic is running.
-
-### Device Priorities
-
-Set any device to **Highest**, **High**, **Normal**, or **Low** priority. You can also change a device's priority on its own page under **Devices**.
+- **Smart Queue Management (SQM)** - Turn **SQM** **On**, then either click **Auto-Tune** or enter your **Download** and **Upload** speeds (about 90% to 95% of your real speed) and click **Save**. Check **Latency Under Load** to verify responsiveness.
+- **Device Priorities** - Set devices to **Highest**, **High**, **Normal**, or **Low** priority (also available on each device's page under **Devices**).

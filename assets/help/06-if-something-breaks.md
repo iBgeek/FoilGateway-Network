@@ -5,7 +5,7 @@ Copyright (C) 2026 iBGeek
 ## If You Can't Reach This Page
 
 1. **Use a Safety computer.** Open the settings URL from a computer listed under **Management Safety** and sign in.
-2. **Wait about 3 minutes.** Risky network changes undo themselves automatically if your browser loses contact before you click **Keep**. (Router switch-over uses a 5-minute timer.)
+2. **Wait about 3 minutes.** Risky network changes undo themselves automatically if your browser loses contact before you click **Keep**.
 3. **Use SSH.** Sign in over SSH and run `foilgw rollback` to restore your last working settings, or `foilgw rollback-version` to restore the previous software release.
 4. **Power cycle.** Unplug the gateway, wait a few seconds, and plug it back in. Saved settings stay intact.
 

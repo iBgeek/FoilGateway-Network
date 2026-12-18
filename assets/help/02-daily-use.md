@@ -2,70 +2,80 @@
 
 Copyright (C) 2026 iBGeek
 
-## Dashboard
+What you see on your screens depends on which modules are turned on under **Settings → Modules**.
 
-**Dashboard** is the home screen after sign-in. Turn individual top cards on or off under **Settings → View**.
+## Every Setup (Gateway, Router, and DNS)
 
-- **Mode** - Current Protection Mode and whether telemetry blocking is on.
-- **Traffic Path** - Shows whether traffic is passing through the gateway and whether filtering is active.
+### Dashboard
+
+Home screen after sign-in. Choose which top status cards appear under **Settings → View**:
+
+- **Mode** - Current Protection Mode and telemetry blocking state.
+- **Traffic Path** - Shows if traffic is crossing the gateway and if filtering is active.
 - **WAN Speed / LAN Speed** - Live upload and download rates.
-- **Countries Now** - Number of countries with active traffic. Click to see the list.
-- **Devices Online** - Number of devices seen recently.
+- **Countries Now** - Countries with active traffic. Click to view the list.
+- **Devices Online** - Count of recently active devices.
 - **CPU Load, CPU Temperature, Disk, Memory** - Gateway hardware status.
-- **Blocked Today** - Total packets blocked today. Click to open today's blocked entries in **Capture Log**.
+- **Blocked Today** - Total packets blocked today. Click to open today's blocked rows in **Capture Log**.
 
-Below the cards are the **Map** and the live **Connections** table.
+Below the cards are the **Map** and live **Connections** table.
 
 ### Map
 
-Shows active traffic or recent blocked attempts by country.
-
-- **Traffic Only** - Shows live traffic passing through the gateway. Hover over a dot to see devices, destinations, direction, and speed.
-- **Blocked Connection Attempts** - Shows blocked attempts from the last 1 to 2 minutes.
-- **Pause Motion / Play Motion** - Pauses or resumes the map animation.
-- **Full Screen** - Expands the map. Press `Esc` to exit.
+- **Traffic Only** - Shows live traffic passing through the gateway. Hover over a dot for devices, destinations, direction, and speed.
+- **Blocked Connection Attempts** - Shows recently blocked attempts (last 1 to 2 minutes).
+- **Pause Motion / Play Motion** - Pauses or resumes animation.
+- **Full Screen** - Expands the map (`Esc` exits).
 
 ### Alerts
 
-Alerts list items that need attention, such as a new device, an Audit match, or a rule problem.
-
-- **Clear** - Removes one alert from the Dashboard (it stays in **Capture Log**).
-- **Clear All Shown** - Clears every alert currently shown in the list. Filter first if you only want to clear a subset.
+- **Clear** - Removes one alert from the Dashboard (stays in **Capture Log**).
+- **Clear All Shown** - Clears all currently filtered alerts.
 - **Mark Handled / Keep It Blocked** - Stops repeat alerts for that exact device, address, and port.
-- **Hear About This Again** - Turns alerts back on for that device, address, and port.
+- **Hear About This Again** - Re-enables alerts for that device, address, and port.
 
-## Devices
+### Devices
 
-Go to **Devices → All Devices** to see every device on your network. Use the search box and filters (**Online**, **New**, **Blocked or Local Network Only**, **Trusted**) to find a device.
+Go to **Devices → All Devices**. Search or filter by **Online**, **New**, **Blocked or Local Network Only**, or **Trusted**. Click any device to manage:
 
-Click any device to manage it:
-
-- **Name** - Type a name and click **Save Name**.
-- **Policy** - Choose **Trusted**, **Normal**, **Local Network Only**, or **Block All**, then confirm.
-- **DHCP Reservation** (when Router module is on) - Tick **Reserve** to always give this device the same IP address.
-- **VLAN** (when Router module is on and multiple VLANs exist) - Move the device to a different VLAN.
-- **QoS Priority** (when Router module is on) - Set priority to **Highest**, **High**, **Normal**, or **Low**.
+- **Name** - Enter a name and click **Save Name**.
+- **Policy** - Set **Trusted**, **Normal**, **Local Network Only**, or **Block All**, then confirm.
 - **Telemetry** - Choose **Follow Firewall**, **Always Block**, or **Never Block**.
-- **DNS Blocklists** (when DNS module is on) - Tick which blocklists apply to this device, or pause DNS blocking for **15 Min**, **1 Hour**, or **Until I Resume**.
-- **Audit** - Put just this device in Audit mode to log what would be blocked without stopping it.
+- **Audit** - Put just this device into Audit mode.
 - **Websites and Addresses** - Add entries to **Block It** or **Allow It** for this device only.
-- **Connections Now** - View live connections for this device.
-- **Ports** - Jump to **Port Settings For This Device**.
-- **More** - Forget the device or block it immediately.
+- **Connections Now** - Live connections for this device.
+- **Ports** - Open **Port Settings For This Device**.
+- **More** - Forget or block the device immediately.
 
-## Troubleshooter
+### Troubleshooter
 
-Use **Devices → Troubleshooter** when an app or website stops working on a device.
+Use **Devices → Troubleshooter** when an app or site fails on a device:
 
-1. Pick the device from the list.
-2. Choose a filter: **All attempts**, **Stopped only**, or **Audit allowed only**.
-3. Check the likely-cause line at the top.
-4. Click **Allow** beside the blocked site, address, or port to let it through.
+1. Select the device.
+2. Filter by **All attempts**, **Stopped only**, or **Audit allowed only**.
+3. Check the likely-cause line and click **Allow** beside any blocked address or port the device needs.
 
-## Capture Log
+### Capture Log
 
-Go to **Capture Log** to search and download past events.
+Go to **Capture Log** to search and export history. Filter by **Needs a Look**, kind (**All**, **Blocked**, **Devices**, **Alerts**, **Audit**, **DHCP**, **Settings**, **Downloads**), search text, **Today**, or date range. Click **Download** to export.
 
-- Filter by **Needs a Look**, event kind (**All**, **Blocked**, **Devices**, **Alerts**, **Audit**, **DHCP**, **Settings**, **Downloads**), search text, **Today**, or a custom date range.
-- Click **Download** to export matching rows.
-- Change how many days of history are kept under **Settings → Capture Log**.
+## When Router Module Is On (Routing & DHCP)
+
+These extra controls appear when **Router** is turned on under **Settings → Modules**:
+
+- **On a Device's Page (Devices → All Devices)**:
+  - **DHCP Reservation** - Tick **Reserve** to always give the device the same IP address.
+  - **VLAN** - Shown when more than one VLAN exists; click a VLAN to move the device.
+  - **QoS Priority** - Set device priority to **Highest**, **High**, **Normal**, or **Low**.
+- **Router → Overview** - Check WAN status, active DHCP leases, VLANs, port forwards, WireGuard VPN peers, and SQM at a glance.
+- **Router → DHCP** - View active **DHCP Leases** and lease expiration times.
+
+## When DNS Module Is On (DNS Filtering)
+
+These extra controls appear when **DNS** is turned on under **Settings → Modules**:
+
+- **On a Device's Page (Devices → All Devices)**:
+  - **DNS Blocklists** - Tick or untick which blocklists apply to this device.
+  - **Pause DNS blocking for this device** - Pause for **15 Min**, **1 Hour**, or **Until I Resume**.
+- **DNS → Overview** - Check total lookups, block percentage, and use **Pause Blocking** network-wide if a site breaks temporarily.
+- **DNS → Query Log** - Search recent lookups by device or domain, and click **Allow** or **Block** directly on any row.

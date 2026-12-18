@@ -33,10 +33,6 @@ def search_text(md: str) -> str:
     s = s.replace("**", "").replace("*", "").replace("`", "")
     return re.sub(r"\s+", " ", s).strip().lower()
 
-def slugify(text: str) -> str:
-    s = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
-    return s or "section"
-
 def inline(s: str) -> str:
     parts = []
     last = 0
@@ -52,11 +48,9 @@ def inline(s: str) -> str:
     s = re.sub(r"`([^`]+)`", r"<code>\1</code>", s)
     return s
 
-def md_to_html(md: str, cid: str = ""):
+def md_to_html(md: str) -> str:
     lines = md.splitlines()
     out = []
-    headings = []
-    used_ids = set()
     i = 0
     in_code = False
     code_buf = []
@@ -91,19 +85,7 @@ def md_to_html(md: str, cid: str = ""):
                 out.append(f"</{list_type}>")
                 list_type = None
             lvl = len(m.group(1))
-            raw_title = m.group(2).strip()
-            if lvl == 2 and cid:
-                hid = f"{cid}-{slugify(raw_title)}"
-                n = 2
-                base = hid
-                while hid in used_ids:
-                    hid = f"{base}-{n}"
-                    n += 1
-                used_ids.add(hid)
-                headings.append((hid, raw_title))
-                out.append(f'<h2 id="{hid}">{inline(raw_title)}</h2>')
-            else:
-                out.append(f"<h{lvl}>{inline(raw_title)}</h{lvl}>")
+            out.append(f"<h{lvl}>{inline(m.group(2).strip())}</h{lvl}>")
             i += 1
             continue
         m = re.match(r"^(\d+)\.\s+(.*)$", line)
@@ -161,7 +143,7 @@ def md_to_html(md: str, cid: str = ""):
         out.append(f"</{list_type}>")
     if in_code:
         out.append('<pre class="help-pre"><code>' + html.escape("\n".join(code_buf)) + "</code></pre>")
-    return "\n".join(out), headings
+    return "\n".join(out)
 
 def main():
     ver = cargo_version()
@@ -170,10 +152,13 @@ def main():
     help_dir.joinpath("FULL.md").write_text("\n\n".join(parts) + "\n")
     chapters = []
     index_chapters = []
+    manual_pages = []
     for cid, title, fname in CHAPTERS:
         md = help_dir.joinpath(fname).read_text()
-        chapters.append({"id": cid, "title": title, "file": fname, "markdown": md, "search": search_text(md)})
+        st = search_text(md)
+        chapters.append({"id": cid, "title": title, "file": fname, "markdown": md, "search": st})
         index_chapters.append({"id": cid, "title": title, "file": fname})
+        manual_pages.append({"id": cid, "title": title, "search": st, "html": md_to_html(md)})
     help_dir.joinpath("bundle.json").write_text(json.dumps({
         "product": "FoilGateway Network",
         "copyright": "Copyright (C) 2026 iBGeek",
@@ -185,115 +170,155 @@ def main():
         "chapters": index_chapters,
     }, ensure_ascii=False, indent=2) + "\n")
 
-    sections = []
-    nav_items = []
-    for cid, title, fname in CHAPTERS:
-        md = help_dir.joinpath(fname).read_text()
-        body_md = re.sub(r"^# .*\n+", "", md, count=1)
-        body_html, headings = md_to_html(body_md, cid)
-        sections.append(f'<section id="{cid}"><h1>{html.escape(title)}</h1>\n{body_html}\n</section>')
-        sub_links = "".join(
-            f'<a class="nav-sub" href="#{hid}">{html.escape(htitle)}</a>'
-            for hid, htitle in headings
-        )
-        nav_items.append(
-            f'<div class="nav-group"><a class="nav-chap" href="#{cid}">{html.escape(title)}</a>'
-            + (f'<div class="nav-subs">{sub_links}</div>' if sub_links else "")
-            + "</div>"
-        )
-    nav_html = "".join(nav_items)
+    pages_json = json.dumps(manual_pages, ensure_ascii=False).replace("</", r"<\/")
+    first_html = manual_pages[0]["html"]
+    first_tabs = "".join(
+        f'<button type="button" class="help-tab{" on" if i == 0 else ""}" data-id="{p["id"]}" role="tab" aria-selected="{"true" if i == 0 else "false"}">{html.escape(p["title"])}</button>'
+        for i, p in enumerate(manual_pages)
+    )
 
-    head = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>FoilGateway Network - Help Manual</title><style>
-:root {{ --bg:#050b14; --card:#0c1826; --line:#1c3348; --text:#d5dde6; --text-2:#c4ced8; --strong:#f3f6f8; --dim:#a7b4c1; --link:#7fc4ff; --active:#12304d; }}
+    manual = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>FoilGateway Network - Help Manual</title><style>
+:root {{ --bg:#050b14; --panel:#091320; --card:#0b1724; --line:#16304a; --text:#d5dde6; --text-2:#c4ced8; --strong:#f3f6f8; --dim:#a7b4c1; --link:#7fc4ff; --accent:#38bdf8; --warn-strong:#fde68a; }}
 * {{ box-sizing:border-box; }}
-html {{ scroll-behavior:smooth; }}
 body {{ margin:0; background:var(--bg); color:var(--text); font:15px/1.55 "Segoe UI", system-ui, sans-serif; }}
-.layout {{ display:flex; min-height:100vh; }}
-aside.sidebar {{ width:270px; flex:0 0 270px; position:sticky; top:0; height:100vh; overflow-y:auto; background:var(--card); border-right:1px solid var(--line); padding:20px 14px 32px; }}
-.brand {{ font-weight:700; color:var(--strong); font-size:1rem; margin:0 0 2px; }}
-.ver {{ color:var(--dim); font-size:.82rem; margin:0 0 14px; }}
-#nav-search {{ width:100%; padding:7px 10px; border-radius:6px; border:1px solid var(--line); background:var(--bg); color:var(--text); font:inherit; font-size:.9rem; margin-bottom:12px; }}
-#nav-search:focus {{ outline:1px solid var(--link); }}
-.nav-group {{ margin-bottom:8px; }}
-.nav-chap {{ display:block; padding:6px 9px; border-radius:6px; color:var(--strong); text-decoration:none; font-weight:600; font-size:.93rem; }}
-.nav-chap:hover, .nav-chap.active {{ background:var(--active); color:#fff; }}
-.nav-subs {{ margin:2px 0 4px 10px; border-left:1px solid var(--line); padding-left:8px; }}
-.nav-sub {{ display:block; padding:3px 6px; border-radius:4px; color:var(--dim); text-decoration:none; font-size:.84rem; }}
-.nav-sub:hover {{ color:var(--strong); background:rgba(127,196,255,.08); }}
-.mob-toggle {{ display:none; }}
-main {{ flex:1 1 auto; min-width:0; max-width:860px; margin:0 auto; padding:28px 32px 80px; }}
-h1 {{ color:var(--strong); font-size:1.65rem; scroll-margin-top:20px; }}
-h2 {{ color:var(--strong); font-size:1.22rem; margin-top:1.7em; scroll-margin-top:20px; }}
-h3 {{ color:var(--strong); font-size:1.05rem; }}
-p, li {{ color:var(--text-2); }}
-a {{ color:var(--link); }}
-code {{ background:#10243a; padding:1px 5px; border-radius:4px; font-size:.92em; }}
-.help-pre {{ background:#0b1724; border:1px solid var(--line); border-radius:8px; padding:12px; overflow:auto; }}
-.help-table {{ width:100%; border-collapse:collapse; margin:12px 0; display:block; overflow-x:auto; }}
-.help-table th, .help-table td {{ text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }}
+.wrap {{ max-width:1180px; margin:0 auto; padding:20px 18px 28px; min-height:100vh; display:flex; flex-direction:column; }}
+.top {{ margin-bottom:10px; }}
+.top h1 {{ margin:0 0 4px; color:var(--strong); font-size:1.35rem; }}
+.meta {{ margin:0; color:var(--dim); font-size:.88rem; }}
+.panel {{ background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px; display:flex; flex-direction:column; flex:1 1 auto; min-height:0; }}
+.help-tools {{ display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; }}
+.help-tools h2 {{ margin:0; color:var(--strong); font-size:1rem; }}
+.help-tools input[type=search] {{ flex:0 1 280px; min-width:180px; padding:7px 10px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--strong); font:inherit; font-size:.92rem; }}
+.help-tools input[type=search]:focus {{ outline:1px solid var(--accent); }}
+.help-layout {{ display:grid; grid-template-columns:max-content minmax(0, 1fr); gap:12px; margin-top:10px; flex:1 1 auto; min-height:0; }}
+.help-tabs {{ display:flex; flex-direction:column; gap:4px; min-width:190px; }}
+button.help-tab {{ width:100%; text-align:left; background:var(--card); border:1px solid var(--line); color:var(--text-2); border-radius:8px; padding:8px 11px; cursor:pointer; font:inherit; line-height:1.3; white-space:nowrap; }}
+button.help-tab:hover {{ color:var(--strong); background:#0c2238; }}
+button.help-tab.on {{ color:var(--strong); border-color:var(--accent); background:#0c2238; }}
+.help-scroll {{ min-height:0; overflow:auto; border:1px solid var(--line); border-radius:8px; background:var(--card); padding:16px 20px 24px; }}
+.help-article {{ color:var(--text-2); line-height:1.58; max-width:820px; }}
+.help-article h1 {{ margin:0 0 10px; font-size:1.35rem; color:var(--strong); }}
+.help-article h2 {{ margin:20px 0 8px; font-size:1.08rem; color:var(--strong); }}
+.help-article h3 {{ margin:14px 0 6px; font-size:.98rem; color:var(--strong); }}
+.help-article p, .help-article li {{ margin:0 0 8px; overflow-wrap:break-word; }}
+.help-article ul, .help-article ol {{ margin:0 0 10px; padding-left:1.35em; }}
+.help-article a {{ color:var(--link); }}
+.help-article code {{ background:#10243a; padding:1px 5px; border-radius:4px; font-size:.92em; }}
+.help-pre {{ background:#07111c; border:1px solid var(--line); border-radius:8px; padding:10px 12px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; color:var(--text-2); font-size:.9rem; line-height:1.45; margin:0 0 10px; }}
+.help-table {{ width:100%; border-collapse:collapse; margin:8px 0 12px; display:block; overflow-x:auto; }}
+.help-table th, .help-table td {{ text-align:left; padding:5px 8px; border-bottom:1px solid var(--line); vertical-align:top; }}
 .help-table th {{ color:var(--strong); }}
-.help-table th:first-child, .help-table td:first-child {{ white-space:nowrap; }}
-.meta {{ color:var(--dim); font-size:.9rem; margin-bottom:2rem; }}
-hr.chap {{ border:0; border-top:1px solid var(--line); margin:2.5rem 0; }}
+.empty {{ color:var(--dim); margin:6px 0; }}
+mark.help-hit {{ background:#5a4214; color:var(--warn-strong); padding:0 2px; border-radius:3px; }}
+.pager {{ display:flex; justify-content:space-between; gap:10px; margin-top:22px; padding-top:12px; border-top:1px solid var(--line); }}
+.pager button {{ background:var(--panel); border:1px solid var(--line); color:var(--text-2); border-radius:8px; padding:7px 12px; cursor:pointer; font:inherit; font-size:.9rem; }}
+.pager button:hover {{ color:var(--strong); border-color:var(--accent); background:#0c2238; }}
 @media (max-width: 860px) {{
-  .layout {{ display:block; }}
-  aside.sidebar {{ position:static; width:100%; height:auto; max-height:none; border-right:0; border-bottom:1px solid var(--line); padding:12px 14px; }}
-  .mob-toggle {{ display:flex; align-items:center; justify-content:space-between; width:100%; padding:8px 10px; border-radius:6px; border:1px solid var(--line); background:var(--bg); color:var(--strong); font:600 .95rem inherit; cursor:pointer; margin-top:8px; }}
-  .nav-list {{ display:none; margin-top:10px; }}
-  aside.sidebar.open .nav-list {{ display:block; }}
-  main {{ padding:20px 16px 60px; }}
-  h1, h2 {{ scroll-margin-top:12px; }}
+  .wrap {{ padding:12px 10px 20px; }}
+  .help-layout {{ grid-template-columns:minmax(0, 1fr); }}
+  .help-tabs {{ flex-direction:row; flex-wrap:wrap; min-width:0; }}
+  button.help-tab {{ width:auto; flex:1 1 auto; text-align:center; padding:7px 10px; font-size:.9rem; }}
+  .help-scroll {{ padding:12px 14px 20px; }}
 }}
-</style></head><body><div class="layout">
-<aside class="sidebar" id="sidebar">
-  <div class="brand">FoilGateway Network</div>
-  <div class="ver">Help Manual · {html.escape(note)}</div>
-  <button class="mob-toggle" type="button" onclick="document.getElementById('sidebar').classList.toggle('open')"><span>Menu · Chapters</span><span>▾</span></button>
-  <div class="nav-list">
-    <input id="nav-search" type="search" placeholder="Filter topics..." aria-label="Filter topics">
-    <nav id="toc">{nav_html}</nav>
+</style></head><body><div class="wrap">
+  <div class="top">
+    <h1>FoilGateway Network · Help</h1>
+    <p class="meta">Copyright (C) 2026 iBGeek · {html.escape(note)}</p>
   </div>
-</aside>
-<main><h1>FoilGateway Network - Help Manual</h1><p class="meta">Copyright (C) 2026 iBGeek · {html.escape(note)}</p>"""
+  <section class="panel">
+    <div class="help-tools">
+      <h2>Help</h2>
+      <input id="help-q" type="search" placeholder="Search Help" aria-label="Search Help">
+    </div>
+    <div class="help-layout">
+      <div class="help-tabs" id="help-tabs" role="tablist">{first_tabs}</div>
+      <div class="help-scroll" id="help-scroll">
+        <article class="help-article" id="help-body">{first_html}</article>
+        <div class="pager" id="help-pager"></div>
+      </div>
+    </div>
+  </section>
+</div>
+<script>
+(function(){{
+  const PAGES = {pages_json};
+  const tabsEl = document.getElementById("help-tabs");
+  const bodyEl = document.getElementById("help-body");
+  const scrollEl = document.getElementById("help-scroll");
+  const pagerEl = document.getElementById("help-pager");
+  const qEl = document.getElementById("help-q");
+  let activeId = (location.hash || "").replace(/^#/, "") || PAGES[0].id;
+  if (!PAGES.some(p => p.id === activeId)) activeId = PAGES[0].id;
 
-    script = """<script>
-(function(){
-  const sb = document.getElementById("sidebar");
-  const inp = document.getElementById("nav-search");
-  const groups = Array.from(document.querySelectorAll(".nav-group"));
-  const chaps = Array.from(document.querySelectorAll(".nav-chap"));
-  const secs = Array.from(document.querySelectorAll("main > section[id]"));
-  inp.addEventListener("input", () => {
-    const q = inp.value.trim().toLowerCase();
-    groups.forEach(g => {
-      const chap = g.querySelector(".nav-chap");
-      const subs = Array.from(g.querySelectorAll(".nav-sub"));
-      const chapMatch = !q || chap.textContent.toLowerCase().includes(q);
-      let anySub = false;
-      subs.forEach(s => {
-        const ok = !q || chapMatch || s.textContent.toLowerCase().includes(q);
-        s.style.display = ok ? "" : "none";
-        if (ok) anySub = true;
-      });
-      g.style.display = (chapMatch || anySub) ? "" : "none";
-    });
-  });
-  document.getElementById("toc").addEventListener("click", (e) => {
-    if (e.target.tagName === "A") sb.classList.remove("open");
-  });
-  function markActive() {
-    let cur = secs[0] && secs[0].id;
-    for (const s of secs) {
-      if (s.getBoundingClientRect().top <= 90) cur = s.id;
-    }
-    chaps.forEach(a => a.classList.toggle("active", a.getAttribute("href") === "#" + cur));
-  }
-  window.addEventListener("scroll", markActive, { passive: true });
-  markActive();
-})();
-</script>"""
+  function highlight(htmlStr, q) {{
+    if (!q) return htmlStr;
+    const esc = q.replace(/[.*+?^${{}}()|[\\]\\\\]/g, "\\\\$&");
+    try {{
+      return htmlStr.replace(/(<[^>]+>)|([^<]+)/g, (m, tag, text) => {{
+        if (tag) return tag;
+        const re = new RegExp("(" + esc + ")", "ig");
+        return text.split(/(&(?:[a-z]+|#\\d+);)/i).map((part, i) => i % 2 ? part : part.replace(re, '<mark class="help-hit">$1</mark>')).join("");
+      }});
+    }} catch (e) {{ return htmlStr; }}
+  }}
 
-    manual = head + '<hr class="chap">'.join(sections) + "</main></div>" + script + "</body></html>\n"
+  function render() {{
+    const q = qEl.value.trim().toLowerCase();
+    const matches = !q ? PAGES : PAGES.filter(p => (p.title + " " + p.search).toLowerCase().includes(q));
+    let cur = matches.find(p => p.id === activeId) || matches[0] || null;
+    if (cur) activeId = cur.id;
+    tabsEl.innerHTML = "";
+    if (!matches.length) {{
+      const p = document.createElement("p");
+      p.className = "empty";
+      p.textContent = "No matches.";
+      tabsEl.appendChild(p);
+      bodyEl.innerHTML = '<p class="empty">No matches.</p>';
+      pagerEl.innerHTML = "";
+      return;
+    }}
+    matches.forEach(p => {{
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "help-tab" + (p.id === activeId ? " on" : "");
+      b.setAttribute("role", "tab");
+      b.setAttribute("aria-selected", String(p.id === activeId));
+      b.textContent = p.title;
+      b.onclick = () => {{ activeId = p.id; history.replaceState(null, "", "#" + p.id); render(); scrollEl.scrollTop = 0; window.scrollTo(0, 0); }};
+      tabsEl.appendChild(b);
+    }});
+    bodyEl.innerHTML = highlight(cur.html, q);
+    const idx = matches.findIndex(p => p.id === activeId);
+    pagerEl.innerHTML = "";
+    const prev = idx > 0 ? matches[idx - 1] : null;
+    const next = idx >= 0 && idx < matches.length - 1 ? matches[idx + 1] : null;
+    if (prev) {{
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = "← " + prev.title;
+      b.onclick = () => {{ activeId = prev.id; history.replaceState(null, "", "#" + prev.id); render(); scrollEl.scrollTop = 0; window.scrollTo(0, 0); }};
+      pagerEl.appendChild(b);
+    }} else {{
+      pagerEl.appendChild(document.createElement("span"));
+    }}
+    if (next) {{
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = next.title + " →";
+      b.onclick = () => {{ activeId = next.id; history.replaceState(null, "", "#" + next.id); render(); scrollEl.scrollTop = 0; window.scrollTo(0, 0); }};
+      pagerEl.appendChild(b);
+    }}
+  }}
+
+  qEl.addEventListener("input", render);
+  window.addEventListener("hashchange", () => {{
+    const id = (location.hash || "").replace(/^#/, "");
+    if (PAGES.some(p => p.id === id)) {{ activeId = id; render(); scrollEl.scrollTop = 0; }}
+  }});
+  render();
+}})();
+</script></body></html>
+"""
     help_dir.joinpath("manual.html").write_text(manual)
     (ROOT / "assets/manual.html").write_text(manual)
     print(f"regen-help: {note}")
