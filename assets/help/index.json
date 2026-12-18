@@ -7,13 +7,18 @@
       "file": "01-getting-started.md"
     },
     {
-      "id": "daily-use",
-      "title": "Daily Use",
-      "file": "02-daily-use.md"
+      "id": "setup-guides",
+      "title": "Network Setup Guides",
+      "file": "02-setup-guides.md"
+    },
+    {
+      "id": "dashboard-devices",
+      "title": "Dashboard, Devices & Log",
+      "file": "02b-dashboard-devices.md"
     },
     {
       "id": "protection",
-      "title": "Protection",
+      "title": "Firewall & Protection",
       "file": "03-protection.md"
     },
     {
@@ -23,12 +28,12 @@
     },
     {
       "id": "router",
-      "title": "Router",
+      "title": "Router & DHCP",
       "file": "04a-router.md"
     },
     {
       "id": "dns",
-      "title": "DNS",
+      "title": "DNS Server",
       "file": "04b-dns.md"
     },
     {

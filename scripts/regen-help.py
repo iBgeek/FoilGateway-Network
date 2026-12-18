@@ -10,11 +10,12 @@ help_dir = ROOT / "assets/help"
 
 CHAPTERS = [
     ("getting-started", "Getting Started", "01-getting-started.md"),
-    ("daily-use", "Daily Use", "02-daily-use.md"),
-    ("protection", "Protection", "03-protection.md"),
+    ("setup-guides", "Network Setup Guides", "02-setup-guides.md"),
+    ("dashboard-devices", "Dashboard, Devices & Log", "02b-dashboard-devices.md"),
+    ("protection", "Firewall & Protection", "03-protection.md"),
     ("ports", "Ports", "04-ports.md"),
-    ("router", "Router", "04a-router.md"),
-    ("dns", "DNS", "04b-dns.md"),
+    ("router", "Router & DHCP", "04a-router.md"),
+    ("dns", "DNS Server", "04b-dns.md"),
     ("settings", "Settings", "05-settings.md"),
     ("breaks", "If Something Breaks", "06-if-something-breaks.md"),
     ("limits", "Limits", "07-limits.md"),
