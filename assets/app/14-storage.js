@@ -1,5 +1,5 @@
   function storagePage() {
-    const err = h("p.err");
+    let errText = "";
     const where = { drive: "on the USB drive", builtin: "on built-in storage", ram: "in memory, which is cleared at restart" };
     const pbar = (pct) => h("div.pbar", { role: "progressbar", "aria-valuenow": pct || 0, "aria-valuemin": 0, "aria-valuemax": 100 }, h("span", { style: "width:" + Math.max(0, Math.min(100, pct || 0)) + "%" }));
     const size = (n) => { n = Number(n) || 0; const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; } return (i ? n.toFixed(1) : Math.round(n)) + " " + u[i]; };
@@ -9,7 +9,7 @@
     every(5000, async () => {
       const [st, d] = await Promise.all([api("/api/status"), api("/api/storage")]);
       statusBox(st);
-      const post = async (body) => { err.textContent = ""; try { await api("/api/storage", body); } catch (e) { err.textContent = e.message; } refresh(); };
+      const post = async (body) => { errText = ""; try { await api("/api/storage", body); } catch (e) { errText = e.message; } refresh(); };
       const D = d.drive || {}, dest = d.dest || {};
       const nowLine = () => h("p.hint", "Logs are " + (where[dest.logs] || where.builtin) + ". Backups are " + (where[dest.backups] || where.builtin) + ".");
       const stopAsk = () => ask("Stop Using This Drive?", "Logs and backups move back to built-in storage. Nothing on the drive is erased.", "Stop Using It", () => post({ action: "off" }));
@@ -109,7 +109,7 @@
             h("span", h("button.small.quiet", { disabled: busy, onclick: () => restoreAsk(b) }, "Restore")))))
             : h("p.empty", "No backups kept yet."));
       };
-      render(header("Settings · Storage and Backups", st), err,
+      render(header("Settings · Storage and Backups", st), errText ? h("p.err", errText) : null,
         h("div.body.two",
           h("div.col", { "data-k": "stor-l" }, panel("External Storage", null, sw, body)),
           h("div.col", { "data-k": "stor-r" }, schedPanel(d.schedule || {}), keptPanel(d.backups || {}), panel("About External Storage", null,
@@ -119,7 +119,7 @@
   }
 
   function notifyPage() {
-    const err = h("p.err");
+    let errText = "";
     let sel = null, draft = null, showEditor = false;
     every(5000, async () => {
       const [st, d] = await Promise.all([api("/api/status"), api("/api/notify")]);
@@ -127,10 +127,10 @@
       if (sel !== "new" && !d.dests.some((x) => x.id === sel)) { sel = d.dests.length ? d.dests[0].id : "new"; draft = null; }
       const saved = d.dests.find((x) => x.id === sel) || { id: "", name: "", url: "", events: ["new_device", "look", "settings", "update", "started"], secret_made: 0 };
       if (!draft) draft = { name: saved.name, url: saved.url, pin: saved.pin || "", events: saved.events.slice(), local_ok: !!saved.local_ok };
-      const pick = (id) => { sel = id; draft = null; err.textContent = ""; showEditor = true; refresh(); };
+      const pick = (id) => { sel = id; draft = null; errText = ""; showEditor = true; refresh(); };
       const post = async (body) => {
-        err.textContent = "";
-        try { const r = await api("/api/notify", body); return r; } catch (e) { err.textContent = e.message; refresh(); return null; }
+        errText = "";
+        try { const r = await api("/api/notify", body); return r; } catch (e) { errText = e.message; refresh(); return null; }
       };
       const secretBox = (sec) => copyNowBox("Copy the Signing Secret Now", "This is the only time the secret is shown. Paste it into the receiver, such as Home Assistant or your own script, so it can check each message.", sec);
       const dests = d.dests.map((x) => h("tr" + (x.id === sel ? ".on" : ""), { "data-key": x.id },
@@ -171,7 +171,7 @@
         else { draft = null; refresh(); }
       };
       render(
-        header("Settings · Notifications", st), pendingNote(st), err.textContent ? err : null,
+        header("Settings · Notifications", st), pendingNote(st), errText ? h("p.err", errText) : null,
         h("div.body.two",
           h("div.col", { "data-k": "notify-l" },
             panel("Where Notifications Go", h("button", { onclick: () => pick("new") }, "Add Destination"),
@@ -191,7 +191,7 @@
               h("label", "Send these"), evs,
               h("div.row", { style: "margin-top:14px;justify-content:flex-end" },
                 isNew ? null : h("button.danger", { onclick: () => ask("Remove " + saved.name + "?", "Nothing more is sent to this address.", "Remove", async () => { if (await post({ action: "remove", id: saved.id })) { sel = null; draft = null; refresh(); } }) }, "Remove"),
-                h("button.quiet", { onclick: () => { if (isNew) sel = null; draft = null; err.textContent = ""; refresh(); } }, "Cancel"),
+                h("button.quiet", { onclick: () => { if (isNew) sel = null; draft = null; errText = ""; refresh(); } }, "Cancel"),
                 h("button", { onclick: save }, "Save")))))));
       if (showEditor) { showEditor = false; const ed = document.querySelector('[data-k="notify-r"]'); if (ed && ed.getBoundingClientRect().top > window.innerHeight - 80) ed.scrollIntoView({ behavior: "smooth", block: "start" }); }
     });

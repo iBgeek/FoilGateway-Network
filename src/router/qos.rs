@@ -73,45 +73,265 @@ fn link_exists(dev: &str) -> bool {
     std::path::Path::new(&format!("/sys/class/net/{dev}")).exists()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QosTier {
+    CakeIfb,
+    CakeBridge,
+    HtbFqCodel,
+    Unsupported,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Capabilities {
+    pub supported: bool,
+    pub tier: QosTier,
+    pub label: String,
+    pub download_via: String,
+    pub use_tbf: bool,
+    pub ctinfo: bool,
+    pub note: Option<String>,
+    pub missing: Vec<String>,
+}
+
+pub fn capabilities_from(p: &super::kcap::Probe) -> Capabilities {
+    let mut missing_tools = vec![];
+    if !p.has_tc { missing_tools.push("tc".to_string()); }
+    if !p.has_nft { missing_tools.push("nft".to_string()); }
+    if !missing_tools.is_empty() {
+        return Capabilities {
+            supported: false,
+            tier: QosTier::Unsupported,
+            label: "Unavailable".into(),
+            download_via: "none".into(),
+            use_tbf: false,
+            ctinfo: false,
+            note: Some(format!("Required traffic control tools ({}) are not installed on this gateway.", missing_tools.join(", "))),
+            missing: missing_tools,
+        };
+    }
+
+    let mut missing_ifb = vec![];
+    if !p.ifb { missing_ifb.push("ifb".to_string()); }
+    if !p.sch_ingress { missing_ifb.push("sch_ingress".to_string()); }
+    if !p.cls_matchall { missing_ifb.push("cls_matchall".to_string()); }
+    if !p.act_mirred { missing_ifb.push("act_mirred".to_string()); }
+    let ifb_ok = missing_ifb.is_empty();
+
+    if p.sch_cake && ifb_ok {
+        let missing = if p.act_ctinfo { vec![] } else { vec!["act_ctinfo".to_string()] };
+        let note = if p.act_ctinfo {
+            None
+        } else {
+            Some("Download DSCP priority restoration needs act_ctinfo, which is missing from this kernel; bandwidth shaping and fair queuing still work.".into())
+        };
+        return Capabilities {
+            supported: true,
+            tier: QosTier::CakeIfb,
+            label: "CAKE + IFB".into(),
+            download_via: "ifb".into(),
+            use_tbf: false,
+            ctinfo: p.act_ctinfo,
+            note,
+            missing,
+        };
+    }
+
+    if p.sch_cake {
+        return Capabilities {
+            supported: true,
+            tier: QosTier::CakeBridge,
+            label: "CAKE (WAN + LAN bridge)".into(),
+            download_via: "lan_bridge".into(),
+            use_tbf: false,
+            ctinfo: false,
+            note: Some(format!("This kernel does not include {}, so download shaping runs on the LAN bridge ({}) instead of an IFB redirect.", missing_ifb.join(", "), crate::bridge::NAME)),
+            missing: missing_ifb,
+        };
+    }
+
+    if (p.sch_htb || p.sch_tbf) && p.sch_fq_codel {
+        let use_tbf = !p.sch_htb;
+        let label = if use_tbf { "TBF + fq_codel" } else { "HTB + fq_codel" };
+        let mut missing = vec!["sch_cake".to_string()];
+        if !ifb_ok {
+            missing.extend(missing_ifb.clone());
+        }
+        let note = if ifb_ok {
+            format!("This kernel does not include CAKE (sch_cake), so traffic shaping uses {label}.")
+        } else {
+            format!("This kernel does not include CAKE or IFB redirection ({}), so traffic shaping uses {label} with download shaping on the LAN bridge ({}).", missing_ifb.join(", "), crate::bridge::NAME)
+        };
+        return Capabilities {
+            supported: true,
+            tier: QosTier::HtbFqCodel,
+            label: label.into(),
+            download_via: if ifb_ok { "ifb".into() } else { "lan_bridge".into() },
+            use_tbf,
+            ctinfo: ifb_ok && p.act_ctinfo,
+            note: Some(note),
+            missing,
+        };
+    }
+
+    let mut missing = vec![];
+    if !p.sch_cake { missing.push("sch_cake".to_string()); }
+    if !p.sch_htb { missing.push("sch_htb".to_string()); }
+    if !p.sch_tbf { missing.push("sch_tbf".to_string()); }
+    if !p.sch_fq_codel { missing.push("sch_fq_codel".to_string()); }
+    missing.extend(missing_ifb);
+    Capabilities {
+        supported: false,
+        tier: QosTier::Unsupported,
+        label: "Unavailable".into(),
+        download_via: "none".into(),
+        use_tbf: false,
+        ctinfo: false,
+        note: Some("This device's Linux kernel does not include traffic shaping modules (CAKE or HTB/TBF + fq_codel). Your network works normally without SQM.".into()),
+        missing,
+    }
+}
+
+pub fn capabilities() -> Capabilities {
+    capabilities_from(&super::kcap::probe())
+}
+
 fn modules() {
-    for m in ["sch_cake", "ifb", "act_mirred", "act_ctinfo", "cls_matchall", "sch_ingress"] {
+    for m in ["sch_cake", "sch_htb", "sch_tbf", "sch_fq_codel", "ifb", "act_mirred", "act_ctinfo", "cls_matchall", "sch_ingress"] {
         quiet("modprobe", &[m]);
     }
 }
 
+fn tbf_burst(mbps: u32) -> u64 {
+    ((mbps as u64 * 125_000) / 250).max(16_384)
+}
+
+fn htb_or_tbf_cmds(dev: &str, mbps: u32, use_tbf: bool) -> Vec<(String, Vec<String>)> {
+    let rate = format!("{mbps}mbit");
+    if use_tbf {
+        let burst = tbf_burst(mbps).to_string();
+        vec![
+            ("tc".into(), vec!["qdisc".into(), "replace".into(), "dev".into(), dev.into(), "root".into(), "handle".into(), "1:".into(), "tbf".into(), "rate".into(), rate, "burst".into(), burst, "latency".into(), "50ms".into()]),
+            ("tc".into(), vec!["qdisc".into(), "replace".into(), "dev".into(), dev.into(), "parent".into(), "1:".into(), "handle".into(), "10:".into(), "fq_codel".into()]),
+        ]
+    } else {
+        vec![
+            ("tc".into(), vec!["qdisc".into(), "replace".into(), "dev".into(), dev.into(), "root".into(), "handle".into(), "1:".into(), "htb".into(), "default".into(), "10".into()]),
+            ("tc".into(), vec!["class".into(), "replace".into(), "dev".into(), dev.into(), "parent".into(), "1:".into(), "classid".into(), "1:10".into(), "htb".into(), "rate".into(), rate.clone(), "ceil".into(), rate]),
+            ("tc".into(), vec!["qdisc".into(), "replace".into(), "dev".into(), dev.into(), "parent".into(), "1:10".into(), "handle".into(), "10:".into(), "fq_codel".into()]),
+        ]
+    }
+}
+
+fn ingress_filter_args(up: &str, ctinfo: bool) -> Vec<String> {
+    let mut a: Vec<String> = ["filter", "add", "dev", up, "parent", "ffff:", "protocol", "all", "prio", "10", "matchall"]
+        .into_iter().map(String::from).collect();
+    if ctinfo {
+        a.extend(["action", "ctinfo", "dscp", "0xfc000000", "0x01000000", "pipe"].into_iter().map(String::from));
+    }
+    a.extend(["action", "mirred", "egress", "redirect", "dev", IFB].into_iter().map(String::from));
+    a
+}
+
+pub fn shape_plan(caps: &Capabilities, up: &str, lan_br: &str, down_mbps: u32, up_mbps: u32) -> Result<Vec<(String, Vec<String>)>, String> {
+    if !caps.supported {
+        return Err(caps.note.clone().unwrap_or_else(|| "Traffic shaping isn't supported by this kernel.".into()));
+    }
+    let up_rate = format!("{up_mbps}mbit");
+    let down_rate = format!("{down_mbps}mbit");
+    let mut cmds: Vec<(String, Vec<String>)> = vec![];
+    match caps.tier {
+        QosTier::CakeIfb => {
+            cmds.push(("tc".into(), vec!["qdisc".into(), "replace".into(), "dev".into(), up.into(), "root".into(), "cake".into(), "bandwidth".into(), up_rate, "diffserv4".into(), "nat".into(), "dual-srchost".into()]));
+            cmds.push(("ip".into(), vec!["link".into(), "set".into(), IFB.into(), "up".into()]));
+            cmds.push(("tc".into(), vec!["qdisc".into(), "replace".into(), "dev".into(), IFB.into(), "root".into(), "cake".into(), "bandwidth".into(), down_rate, "diffserv4".into(), "nat".into(), "dual-dsthost".into(), "ingress".into()]));
+            cmds.push(("tc".into(), vec!["qdisc".into(), "add".into(), "dev".into(), up.into(), "handle".into(), "ffff:".into(), "ingress".into()]));
+            cmds.push(("tc".into(), ingress_filter_args(up, caps.ctinfo)));
+        }
+        QosTier::CakeBridge => {
+            cmds.push(("tc".into(), vec!["qdisc".into(), "replace".into(), "dev".into(), up.into(), "root".into(), "cake".into(), "bandwidth".into(), up_rate, "diffserv4".into(), "nat".into(), "dual-srchost".into()]));
+            cmds.push(("tc".into(), vec!["qdisc".into(), "replace".into(), "dev".into(), lan_br.into(), "root".into(), "cake".into(), "bandwidth".into(), down_rate, "diffserv4".into(), "nat".into(), "dual-dsthost".into()]));
+        }
+        QosTier::HtbFqCodel => {
+            cmds.extend(htb_or_tbf_cmds(up, up_mbps, caps.use_tbf));
+            if caps.download_via == "ifb" {
+                cmds.push(("ip".into(), vec!["link".into(), "set".into(), IFB.into(), "up".into()]));
+                cmds.extend(htb_or_tbf_cmds(IFB, down_mbps, caps.use_tbf));
+                cmds.push(("tc".into(), vec!["qdisc".into(), "add".into(), "dev".into(), up.into(), "handle".into(), "ffff:".into(), "ingress".into()]));
+                cmds.push(("tc".into(), ingress_filter_args(up, caps.ctinfo)));
+            } else {
+                cmds.extend(htb_or_tbf_cmds(lan_br, down_mbps, caps.use_tbf));
+            }
+        }
+        QosTier::Unsupported => {
+            return Err(caps.note.clone().unwrap_or_else(|| "Traffic shaping isn't supported by this kernel.".into()));
+        }
+    }
+    Ok(cmds)
+}
+
 pub fn prepare() -> Result<(), (u32, String, String)> {
+    let caps = capabilities();
+    if !caps.supported {
+        return Err((1, "find kernel traffic shaping support".into(), caps.note.unwrap_or_else(|| "This kernel does not include traffic shaping modules.".into())));
+    }
     let step = |n: u32, label: &'static str| set_live(|l| { l.state = Some("preparing"); l.prep = (n, label, (n - 1) * 100 / PREP_STEPS); });
     let cleanup = || quiet("ip", &["link", "del", TEST_DEV]);
     step(1, "Checking the traffic control tools");
     run("tc", &["-V"]).map_err(|e| (1, "run the traffic control tool (tc)".into(), e))?;
     run("nft", &["-v"]).map_err(|e| (1, "run the packet marking tool (nft)".into(), e))?;
-    step(2, "Loading the CAKE shaper");
+    step(2, if caps.tier == QosTier::HtbFqCodel { "Loading the HTB/TBF + fq_codel shaper" } else { "Loading the CAKE shaper" });
     modules();
     cleanup();
     run("ip", &["link", "add", TEST_DEV, "type", "dummy"]).map_err(|e| (2, "make a test device".into(), e))?;
-    let r = run("tc", &["qdisc", "add", "dev", TEST_DEV, "root", "cake", "bandwidth", "10mbit", "diffserv4", "nat"]);
-    if let Err(e) = r {
-        cleanup();
-        return Err((2, "load the CAKE shaper".into(), e));
-    }
-    step(3, "Loading the download redirect");
-    let r = (|| {
-        if !link_exists(IFB) {
-            run("ip", &["link", "add", IFB, "type", "ifb"])?;
+    let r = match caps.tier {
+        QosTier::CakeIfb | QosTier::CakeBridge => {
+            run("tc", &["qdisc", "add", "dev", TEST_DEV, "root", "cake", "bandwidth", "10mbit", "diffserv4", "nat"]).map(|_| ())
         }
-        run("tc", &["qdisc", "add", "dev", TEST_DEV, "handle", "ffff:", "ingress"])?;
-        run("tc", &["filter", "add", "dev", TEST_DEV, "parent", "ffff:", "protocol", "all", "prio", "10", "matchall", "action", "mirred", "egress", "redirect", "dev", IFB])
-    })();
+        QosTier::HtbFqCodel => {
+            (|| -> Result<(), String> {
+                for (cmd, args) in htb_or_tbf_cmds(TEST_DEV, 10, caps.use_tbf) {
+                    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                    run(&cmd, &refs)?;
+                }
+                Ok(())
+            })()
+        }
+        QosTier::Unsupported => Err("unsupported".into()),
+    };
     if let Err(e) = r {
         cleanup();
-        return Err((3, "set up the download redirect".into(), e));
+        return Err((2, format!("load the {} shaper", caps.label), e));
+    }
+    step(3, if caps.download_via == "ifb" { "Loading the download redirect" } else { "Checking the LAN bridge shaper path" });
+    if caps.download_via == "ifb" {
+        let r = (|| {
+            if !link_exists(IFB) {
+                run("ip", &["link", "add", IFB, "type", "ifb"])?;
+            }
+            run("tc", &["qdisc", "add", "dev", TEST_DEV, "handle", "ffff:", "ingress"])?;
+            run("tc", &["filter", "add", "dev", TEST_DEV, "parent", "ffff:", "protocol", "all", "prio", "10", "matchall", "action", "mirred", "egress", "redirect", "dev", IFB])
+        })();
+        if let Err(e) = r {
+            cleanup();
+            return Err((3, "set up the download redirect".into(), e));
+        }
+    } else if !link_exists(crate::bridge::NAME) {
+        cleanup();
+        return Err((3, "find the LAN bridge for download shaping".into(), format!("bridge {} does not exist", crate::bridge::NAME)));
     }
     step(4, "Loading download priorities");
-    let r = run("tc", &["filter", "add", "dev", TEST_DEV, "parent", "ffff:", "protocol", "all", "prio", "5", "matchall", "action", "ctinfo", "dscp", "0xfc000000", "0x01000000", "pipe", "action", "mirred", "egress", "redirect", "dev", IFB]);
+    if caps.download_via == "ifb" && caps.ctinfo {
+        let r = (|| {
+            quiet("tc", &["filter", "del", "dev", TEST_DEV, "parent", "ffff:"]);
+            run("tc", &["filter", "add", "dev", TEST_DEV, "parent", "ffff:", "protocol", "all", "prio", "10", "matchall", "action", "ctinfo", "dscp", "0xfc000000", "0x01000000", "pipe", "action", "mirred", "egress", "redirect", "dev", IFB])
+        })();
+        if let Err(e) = r {
+            cleanup();
+            return Err((4, "load download priorities".into(), e));
+        }
+    }
     cleanup();
-    r.map_err(|e| (4, "load download priorities (ctinfo)".into(), e))?;
-    run("sysctl", &["-qw", "net.netfilter.nf_conntrack_acct=1"]).map_err(|e| (4, "turn on connection byte counts".into(), e))?;
-    set_live(|l| l.prep = (PREP_STEPS, "Done", 100));
     Ok(())
 }
 
@@ -126,24 +346,47 @@ fn class(level: &str) -> Option<(&'static str, u32)> {
 
 fn set(level: &str) -> String {
     let (d, m) = class(level).unwrap();
-    format!("meta nfproto ipv4 ip dscp set {d} ct mark set ct mark and 0x00ffffff or 0x{m:08x}\n    meta nfproto ipv6 ip6 dscp set {d} ct mark set ct mark and 0x00ffffff or 0x{m:08x}")
+    format!("meta nfproto ipv4 ip dscp set {d} ct mark set ct mark and 0x00ffffff or 0x{m:08x}
+    meta nfproto ipv6 ip6 dscp set {d} ct mark set ct mark and 0x00ffffff or 0x{m:08x}")
 }
 
 pub fn ruleset(up: &str, r: &RouterCfg) -> String {
     let mut m = String::new();
-    m += &format!("    ct bytes > 50000000 {}\n", set("low").replace("\n    meta", "\n    ct bytes > 50000000 meta"));
+    m += &format!("    ct bytes > 50000000 {}
+", set("low").replace("
+    meta", "
+    ct bytes > 50000000 meta"));
     let games = "meta l4proto { tcp, udp } th dport { 3074, 27000-27100 }";
-    m += &format!("    {games} {}\n", set("high").replace("\n    meta", &format!("\n    {games} meta")));
+    m += &format!("    {games} {}
+", set("high").replace("
+    meta", &format!("
+    {games} meta")));
     let calls = "meta l4proto udp th dport { 3478-3497, 8801-8810, 19302-19309 }";
-    m += &format!("    {calls} {}\n", set("highest").replace("\n    meta", &format!("\n    {calls} meta")));
+    m += &format!("    {calls} {}
+", set("highest").replace("
+    meta", &format!("
+    {calls} meta")));
     for (mac, lvl) in &r.qos_of {
         if class(lvl).is_none() || !crate::dhcp::mac_bytes(mac).is_some() {
             continue;
         }
         let who = format!("ether saddr {mac}");
-        m += &format!("    {who} {}\n", set(lvl).replace("\n    meta", &format!("\n    {who} meta")));
+        m += &format!("    {who} {}
+", set(lvl).replace("
+    meta", &format!("
+    {who} meta")));
     }
-    format!("table inet {TABLE}\ndelete table inet {TABLE}\ntable inet {TABLE} {{\n  chain out_hook {{\n    type filter hook forward priority mangle; policy accept;\n    oifname \"{up}\" jump set_prio\n  }}\n  chain set_prio {{\n{m}  }}\n}}\n")
+    format!("table inet {TABLE}
+delete table inet {TABLE}
+table inet {TABLE} {{
+  chain out_hook {{
+    type filter hook forward priority mangle; policy accept;
+    oifname \"{up}\" jump set_prio
+  }}
+  chain set_prio {{
+{m}  }}
+}}
+")
 }
 
 fn nft_load(text: &str) -> Result<(), String> {
@@ -154,21 +397,28 @@ fn nft_load(text: &str) -> Result<(), String> {
 }
 
 pub fn shape(up: &str, down_mbps: u32, up_mbps: u32) -> Result<(), String> {
+    let caps = capabilities();
+    let cmds = shape_plan(&caps, up, crate::bridge::NAME, down_mbps, up_mbps)?;
     modules();
-    run("tc", &["qdisc", "replace", "dev", up, "root", "cake", "bandwidth", &format!("{up_mbps}mbit"), "diffserv4", "nat", "dual-srchost"])?;
-    if !link_exists(IFB) {
-        run("ip", &["link", "add", IFB, "type", "ifb"])?;
+    if caps.download_via == "ifb" {
+        if !link_exists(IFB) {
+            run("ip", &["link", "add", IFB, "type", "ifb"])?;
+        }
+        quiet("tc", &["qdisc", "del", "dev", up, "ingress"]);
     }
-    run("ip", &["link", "set", IFB, "up"])?;
-    run("tc", &["qdisc", "replace", "dev", IFB, "root", "cake", "bandwidth", &format!("{down_mbps}mbit"), "diffserv4", "nat", "dual-dsthost", "ingress"])?;
-    quiet("tc", &["qdisc", "del", "dev", up, "ingress"]);
-    run("tc", &["qdisc", "add", "dev", up, "handle", "ffff:", "ingress"])?;
-    run("tc", &["filter", "add", "dev", up, "parent", "ffff:", "protocol", "all", "prio", "10", "matchall", "action", "ctinfo", "dscp", "0xfc000000", "0x01000000", "pipe", "action", "mirred", "egress", "redirect", "dev", IFB])?;
+    for (cmd, args) in cmds {
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        run(&cmd, &refs)?;
+    }
     Ok(())
 }
 
+fn root_is_shaper(dev: &str) -> bool {
+    run("tc", &["qdisc", "show", "dev", dev, "root"]).is_ok_and(|t| t.contains("cake") || t.contains("htb") || t.contains("tbf"))
+}
+
 pub fn unshape(up: &str) {
-    if !up.is_empty() && run("tc", &["qdisc", "show", "dev", up, "root"]).is_ok_and(|t| t.contains("cake")) {
+    if !up.is_empty() && root_is_shaper(up) {
         quiet("tc", &["qdisc", "del", "dev", up, "root"]);
     }
     if !up.is_empty() && run("tc", &["qdisc", "show", "dev", up, "ingress"]).is_ok_and(|t| t.contains("ingress")) {
@@ -176,6 +426,9 @@ pub fn unshape(up: &str) {
     }
     if link_exists(IFB) {
         quiet("ip", &["link", "del", IFB]);
+    }
+    if link_exists(crate::bridge::NAME) && root_is_shaper(crate::bridge::NAME) {
+        quiet("tc", &["qdisc", "del", "dev", crate::bridge::NAME, "root"]);
     }
 }
 
@@ -185,13 +438,45 @@ pub fn unmark() {
     }
 }
 
-pub fn shaped(up: &str, down_mbps: u32, up_mbps: u32) -> bool {
-    let has = |dev: &str, mbps: u32| {
-        let Ok(t) = run("tc", &["-j", "qdisc", "show", "dev", dev, "root"]) else { return false };
+fn has_cake(dev: &str, mbps: u32) -> bool {
+    let Ok(t) = run("tc", &["-j", "qdisc", "show", "dev", dev, "root"]) else { return false };
+    let v: Vec<serde_json::Value> = serde_json::from_str(&t).unwrap_or_default();
+    v.iter().any(|q| q["kind"] == "cake" && q["options"]["bandwidth"].as_u64() == Some(mbps as u64 * 125_000))
+}
+
+fn has_htb_or_tbf(dev: &str, mbps: u32, use_tbf: bool) -> bool {
+    let want = mbps as u64 * 125_000;
+    if use_tbf {
+        let Ok(t) = run("tc", &["-j", "qdisc", "show", "dev", dev]) else { return false };
         let v: Vec<serde_json::Value> = serde_json::from_str(&t).unwrap_or_default();
-        v.iter().any(|q| q["kind"] == "cake" && q["options"]["bandwidth"].as_u64() == Some(mbps as u64 * 125_000))
-    };
-    has(up, up_mbps) && has(IFB, down_mbps) && run("tc", &["filter", "show", "dev", up, "parent", "ffff:"]).is_ok_and(|t| t.contains("mirred"))
+        let has_tbf = v.iter().any(|q| q["kind"] == "tbf" && q["options"]["rate"].as_u64() == Some(want));
+        let has_fq = v.iter().any(|q| q["kind"] == "fq_codel");
+        has_tbf && has_fq
+    } else {
+        let Ok(t) = run("tc", &["-j", "class", "show", "dev", dev]) else { return false };
+        let v: Vec<serde_json::Value> = serde_json::from_str(&t).unwrap_or_default();
+        let has_cls = v.iter().any(|c| c["kind"] == "htb" && c["options"]["rate"].as_u64() == Some(want));
+        let Ok(qt) = run("tc", &["-j", "qdisc", "show", "dev", dev]) else { return false };
+        let qv: Vec<serde_json::Value> = serde_json::from_str(&qt).unwrap_or_default();
+        let has_fq = qv.iter().any(|q| q["kind"] == "fq_codel");
+        has_cls && has_fq
+    }
+}
+
+pub fn shaped(up: &str, down_mbps: u32, up_mbps: u32) -> bool {
+    let caps = capabilities();
+    let has_mirred = || run("tc", &["filter", "show", "dev", up, "parent", "ffff:"]).is_ok_and(|t| t.contains("mirred"));
+    match caps.tier {
+        QosTier::CakeIfb => has_cake(up, up_mbps) && has_cake(IFB, down_mbps) && has_mirred(),
+        QosTier::CakeBridge => has_cake(up, up_mbps) && has_cake(crate::bridge::NAME, down_mbps),
+        QosTier::HtbFqCodel => {
+            let down_dev = if caps.download_via == "ifb" { IFB } else { crate::bridge::NAME };
+            has_htb_or_tbf(up, up_mbps, caps.use_tbf)
+                && has_htb_or_tbf(down_dev, down_mbps, caps.use_tbf)
+                && (caps.download_via != "ifb" || has_mirred())
+        }
+        QosTier::Unsupported => false,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -592,6 +877,70 @@ mod tests {
         assert_eq!(median(vec![f64::NAN, 4.0, f64::INFINITY]), Some(4.0), "a broken ping sample must not panic the QoS latency check");
         assert_eq!(median(vec![f64::NAN]), None);
     }
+
+
+    #[test]
+    fn qos_capabilities_all_four_tiers_and_shape_plans() {
+        let full = crate::router::kcap::Probe {
+            has_tc: true, has_nft: true, sch_cake: true, sch_htb: true, sch_tbf: true,
+            sch_fq_codel: true, sch_ingress: true, ifb: true, cls_act: true, cls_matchall: true,
+            cls_flower: true, act_mirred: true, act_ctinfo: true, act_vlan: true, act_gact: true,
+        };
+        let c1 = capabilities_from(&full);
+        assert!(c1.supported && c1.tier == QosTier::CakeIfb && c1.download_via == "ifb" && c1.ctinfo && c1.missing.is_empty());
+        let p1 = shape_plan(&c1, "eth0", "fgw-br0", 200, 50).unwrap();
+        assert!(p1.iter().any(|(_, a)| a.contains(&"cake".to_string()) && a.contains(&"50mbit".to_string())));
+        assert!(p1.iter().any(|(_, a)| a.contains(&IFB.to_string()) && a.contains(&"200mbit".to_string())));
+        assert!(p1.iter().any(|(_, a)| a.contains(&"ctinfo".to_string())));
+
+        let mut no_ctinfo = full.clone();
+        no_ctinfo.act_ctinfo = false;
+        let c1b = capabilities_from(&no_ctinfo);
+        assert!(c1b.supported && c1b.tier == QosTier::CakeIfb && !c1b.ctinfo);
+        let p1b = shape_plan(&c1b, "eth0", "fgw-br0", 200, 50).unwrap();
+        assert!(!p1b.iter().any(|(_, a)| a.contains(&"ctinfo".to_string())));
+        assert!(p1b.iter().any(|(_, a)| a.contains(&"mirred".to_string())));
+
+        let mut edge = full.clone();
+        edge.ifb = false;
+        edge.sch_ingress = false;
+        let c2 = capabilities_from(&edge);
+        assert!(c2.supported && c2.tier == QosTier::CakeBridge && c2.download_via == "lan_bridge");
+        assert!(c2.missing.contains(&"ifb".to_string()) && c2.missing.contains(&"sch_ingress".to_string()));
+        let p2 = shape_plan(&c2, "eth0", "fgw-br0", 200, 50).unwrap();
+        assert_eq!(p2.len(), 2);
+        assert!(p2[0].1.contains(&"eth0".to_string()) && p2[0].1.contains(&"50mbit".to_string()));
+        assert!(p2[1].1.contains(&"fgw-br0".to_string()) && p2[1].1.contains(&"200mbit".to_string()));
+
+        let mut htb_only = full.clone();
+        htb_only.sch_cake = false;
+        let c3 = capabilities_from(&htb_only);
+        assert!(c3.supported && c3.tier == QosTier::HtbFqCodel && !c3.use_tbf && c3.download_via == "ifb");
+        let p3 = shape_plan(&c3, "eth0", "fgw-br0", 100, 20).unwrap();
+        assert!(p3.iter().any(|(_, a)| a.contains(&"htb".to_string()) && a.contains(&"20mbit".to_string())));
+        assert!(p3.iter().any(|(_, a)| a.contains(&"fq_codel".to_string()) && a.contains(&IFB.to_string())));
+
+        let mut tbf_bridge = htb_only.clone();
+        tbf_bridge.sch_htb = false;
+        tbf_bridge.ifb = false;
+        let c3b = capabilities_from(&tbf_bridge);
+        assert!(c3b.supported && c3b.tier == QosTier::HtbFqCodel && c3b.use_tbf && c3b.download_via == "lan_bridge");
+        let p3b = shape_plan(&c3b, "eth0", "fgw-br0", 100, 20).unwrap();
+        assert!(p3b.iter().any(|(_, a)| a.contains(&"tbf".to_string()) && a.contains(&"fgw-br0".to_string())));
+
+        let r2s_cur = crate::router::kcap::Probe {
+            has_tc: true, has_nft: true, sch_fq_codel: true, ..Default::default()
+        };
+        let c4 = capabilities_from(&r2s_cur);
+        assert!(!c4.supported && c4.tier == QosTier::Unsupported && c4.download_via == "none");
+        assert!(c4.missing.contains(&"sch_cake".to_string()) && c4.missing.contains(&"sch_htb".to_string()));
+        assert!(shape_plan(&c4, "eth0", "fgw-br0", 100, 20).is_err());
+
+        let no_tc = crate::router::kcap::Probe { has_nft: true, sch_cake: true, ..Default::default() };
+        let c4b = capabilities_from(&no_tc);
+        assert!(!c4b.supported && c4b.missing == vec!["tc".to_string()]);
+    }
+
 
     #[test]
     #[ignore]

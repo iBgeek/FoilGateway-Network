@@ -37,6 +37,27 @@
         onclick: () => rollbackAsk({ previous: u.previous, current: u.current, lost: (d.release && d.release.lost) || [], schema_differs: !!(d.release && d.release.schema_differs) })
       }, "Roll Back To Previous Version");
       const notes = (u.notes || "").trim();
+      const recentRaw = Array.isArray(u.recent_notes) && u.recent_notes.length
+        ? u.recent_notes.slice(0, 3)
+        : (notes || u.latest ? [{ version: u.latest || "", published_at: u.published_at || "", notes }] : []);
+      const recent = recentRaw.filter((r) => r && (r.version || (r.notes || "").trim()));
+      const notesPill = recent.length > 1
+        ? h("span.mute", "Last " + recent.length + " builds")
+        : (u.latest ? h("span.mute", u.latest) : null);
+      const notesBody = recent.length
+        ? h("div", { "data-k": "rn-list" }, recent.map((r, i) => {
+            const body = (r.notes || "").trim();
+            const dt = r.published_at ? r.published_at.slice(0, 10) : "";
+            const ver = r.version ? (String(r.version).startsWith("v") ? r.version : "v" + r.version) : "Release";
+            return h("div", {
+              "data-k": "rn-" + (r.version || i),
+              style: i > 0 ? "margin-top:12px;padding-top:12px;border-top:1px solid var(--line)" : ""
+            },
+              h("div.kv-row", { style: "margin-bottom:4px" }, h("b", ver), dt ? h("span.mute", dt) : null),
+              body ? h("pre.help-pre", { style: "white-space:pre-wrap;max-height:none;margin:0" }, body)
+                : h("p.hint", { style: "margin:0" }, "No release notes."));
+          }))
+        : h("p.empty", "Check Now to load the latest release notes.");
       render(
         header("Settings · Updates", st),
         h("div.body.two",
@@ -53,9 +74,7 @@
               u.pending ? h("p.notice", "This update is waiting to be kept. Stay on this page so FoilGateway knows it came back; if nobody signs in within 10 minutes of the update, the previous version comes back.") : null,
               h("div.row.same", { style: "margin-top:12px;gap:8px;flex-wrap:wrap" }, checkBtn, installBtn, rollBtn))),
           h("div.col", { "data-k": "upd-notes" },
-            grow(panel("Release Notes", u.latest ? h("span.mute", u.latest) : null,
-              notes ? h("pre.help-pre", { style: "white-space:pre-wrap;max-height:none" }, notes)
-                : h("p.empty", "Check Now to load the latest release notes."))),
+            grow(panel("Release Notes", notesPill, notesBody)),
             panel("About Updates", null,
               h("p.hint", "FoilGateway checks GitHub Releases shortly after it starts, every hour after that, and when you tap Check Now. If a check fails it tries again sooner. Installs only when you ask. After Install Update, the previous version is kept for Roll Back To Previous Version. If nobody signs in within 10 minutes after the restart (for example because the new version can't start), the previous version is put back automatically.")))));
     });

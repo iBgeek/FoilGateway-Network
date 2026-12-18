@@ -56,7 +56,9 @@
         const m = RWIZ.vals.mode;
         body = [h("label", "WAN connection type"), segPick([["dhcp", "DHCP"], ["fixed", "Static IP"], ["pppoe", "PPPoE"]], m, (v) => { keepWiz(); RWIZ.vals.mode = v; draw(); }),
           m === "fixed" ? h("div.grid2", { style: "margin-top:8px" }, field("z-ip", "Address"), field("z-mask", "Subnet mask"), field("z-gw", "Gateway"))
-          : m === "pppoe" ? h("div.grid2", { style: "margin-top:8px" }, field("z-user", "Username", { autocomplete: "off" }), field("z-pass", "Password", { type: "password", autocomplete: "new-password" })) : null,
+          : m === "pppoe" ? [
+              c.pppd_installed === false ? h("div.notice.warn", { style: "margin-top:8px" }, h("b", "PPPoE isn't ready on this gateway. "), "Install the ppp package (pppd) on this device to use PPPoE.") : null,
+              h("div.grid2", { style: "margin-top:8px" }, field("z-user", "Username", { autocomplete: "off" }), field("z-pass", "Password", { type: "password", autocomplete: "new-password" }))] : null,
           h("p.hint", "Most cable and fiber modems use DHCP. PPPoE is for DSL and some fiber. Your provider tells you which."),
           h("label", "IPv6"), segPick([["pd", "DHCPv6-PD"], ["static", "Static"], ["off", "Off"]], RWIZ.vals.v6, (v) => { keepWiz(); RWIZ.vals.v6 = v; draw(); }),
           RWIZ.vals.v6 === "static" ? h("div.grid2", { style: "margin-top:8px" }, field("z-v6a", "IPv6 address"), field("z-v6g", "IPv6 gateway")) : null];

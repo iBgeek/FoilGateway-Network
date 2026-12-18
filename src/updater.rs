@@ -36,6 +36,11 @@ pub fn latest_api_url() -> Result<String, String> {
     Ok(format!("https://api.github.com/repos/{slug}/releases/latest"))
 }
 
+pub fn releases_api_url() -> Result<String, String> {
+    let slug = repo_slug().ok_or("No GitHub repository is set in this build.")?;
+    Ok(format!("https://api.github.com/repos/{slug}/releases?per_page=10"))
+}
+
 pub fn arch_asset() -> Result<&'static str, String> {
     match std::env::consts::ARCH {
         "x86_64" => Ok("foilgw-x86_64"),
@@ -165,6 +170,17 @@ pub fn asset_url(assets: &[Value], name: &str) -> Result<String, String> {
     Err(format!("Release has no asset named {name}."))
 }
 
+const RECENT_NOTES_LIMIT: usize = 3;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReleaseNote {
+    pub version: String,
+    #[serde(default)]
+    pub published_at: String,
+    #[serde(default)]
+    pub notes: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CheckState {
     pub last_checked: i64,
@@ -173,6 +189,8 @@ pub struct CheckState {
     pub newer: bool,
     pub published_at: String,
     pub notes: String,
+    #[serde(default)]
+    pub recent_notes: Vec<ReleaseNote>,
     pub html_url: String,
     pub bin_url: String,
     pub web_url: String,
@@ -283,12 +301,22 @@ pub fn status_json(dir: &str) -> Value {
     let s = mutex(&state()).clone();
     let prev = release::previous();
     let pending = read_pending(dir);
+    let recent_notes = if s.recent_notes.is_empty() && !s.latest.is_empty() {
+        vec![ReleaseNote {
+            version: s.latest.clone(),
+            published_at: s.published_at.clone(),
+            notes: s.notes.clone(),
+        }]
+    } else {
+        s.recent_notes.clone()
+    };
     serde_json::json!({
         "current": release::VERSION,
         "latest": s.latest,
         "newer": s.newer,
         "published_at": s.published_at,
         "notes": s.notes,
+        "recent_notes": recent_notes,
         "html_url": s.html_url,
         "last_checked": s.last_checked,
         "error": s.error,
@@ -445,7 +473,7 @@ fn api_client() -> Result<(String, ureq::Agent), String> {
         let agent = check_agent().tls_config(std::sync::Arc::new(cfg)).build();
         return Ok((url, agent));
     }
-    Ok((latest_api_url()?, check_agent().build()))
+    Ok((releases_api_url()?, check_agent().build()))
 }
 
 fn wait_hint(resp: &ureq::Response) -> Option<u64> {
@@ -523,10 +551,37 @@ fn fetch_latest() -> Result<CheckState, CheckError> {
     };
     let mut body = String::new();
     resp.into_reader().take(2_000_000).read_to_string(&mut body).map_err(|e| format!("Could not read the release reply: {e}"))?;
-    let v: Value = serde_json::from_str(&body).map_err(|_| "GitHub's reply was not valid JSON.".to_string())?;
-    if let Some(msg) = v["message"].as_str() {
+    let parsed: Value = serde_json::from_str(&body).map_err(|_| "GitHub's reply was not valid JSON.".to_string())?;
+    if let Some(msg) = parsed["message"].as_str() {
         return Err(format!("GitHub said: {msg}").into());
     }
+    let (v, recent_notes) = if let Some(arr) = parsed.as_array() {
+        let mut latest_val: Option<&Value> = None;
+        let mut notes_out = Vec::new();
+        for item in arr {
+            if item["draft"].as_bool() == Some(true) || item["prerelease"].as_bool() == Some(true) {
+                continue;
+            }
+            let tag = item["tag_name"].as_str().unwrap_or("").trim().trim_start_matches('v').to_string();
+            if tag.is_empty() || !tag.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())) {
+                continue;
+            }
+            if latest_val.is_none() {
+                latest_val = Some(item);
+            }
+            if notes_out.len() < RECENT_NOTES_LIMIT && !notes_out.iter().any(|r: &ReleaseNote| r.version == tag) {
+                notes_out.push(ReleaseNote {
+                    version: tag,
+                    published_at: item["published_at"].as_str().unwrap_or("").to_string(),
+                    notes: item["body"].as_str().unwrap_or("").trim().to_string(),
+                });
+            }
+        }
+        let first = latest_val.ok_or_else(|| CheckError::from("No release was found for this repository yet.".to_string()))?;
+        (first.clone(), notes_out)
+    } else {
+        (parsed, Vec::new())
+    };
     let tag = v["tag_name"].as_str().unwrap_or("").trim().trim_start_matches('v').to_string();
     if tag.is_empty() || !tag.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())) {
         return Err(String::from("Release has no valid version tag.").into());
@@ -540,13 +595,25 @@ fn fetch_latest() -> Result<CheckState, CheckError> {
     if local_feed().is_some() && ![&bin_url, &web_url, &sums_url].iter().all(|u| loopback_http(u)) || local_feed().is_some() && !sig_url.is_empty() && !loopback_http(&sig_url) {
         return Err(String::from("A local test feed may only point at http://127.0.0.1.").into());
     }
+    let published_at = v["published_at"].as_str().unwrap_or("").to_string();
+    let notes = v["body"].as_str().unwrap_or("").to_string();
+    let recent_notes = if recent_notes.is_empty() {
+        vec![ReleaseNote {
+            version: tag.clone(),
+            published_at: published_at.clone(),
+            notes: notes.trim().to_string(),
+        }]
+    } else {
+        recent_notes
+    };
     Ok(CheckState {
         last_checked: unix_now(),
         newer: compare_versions(release::VERSION, &tag) < 0,
         latest: tag,
         current: release::VERSION.into(),
-        published_at: v["published_at"].as_str().unwrap_or("").to_string(),
-        notes: v["body"].as_str().unwrap_or("").to_string(),
+        published_at,
+        notes,
+        recent_notes,
         html_url: v["html_url"].as_str().unwrap_or("").to_string(),
         bin_url,
         web_url,
@@ -555,6 +622,32 @@ fn fetch_latest() -> Result<CheckState, CheckError> {
         error: String::new(),
         error_at: 0,
     })
+}
+
+pub fn parse_recent_notes(body: &str, limit: usize) -> Result<Vec<ReleaseNote>, String> {
+    let items: Vec<Value> = serde_json::from_str(body).map_err(|_| "GitHub's release list was not valid JSON.".to_string())?;
+    let mut out = Vec::new();
+    for item in items {
+        if item["draft"].as_bool() == Some(true) || item["prerelease"].as_bool() == Some(true) {
+            continue;
+        }
+        let tag = item["tag_name"].as_str().unwrap_or("").trim().trim_start_matches('v').to_string();
+        if tag.is_empty() || !tag.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())) {
+            continue;
+        }
+        if out.iter().any(|r: &ReleaseNote| r.version == tag) {
+            continue;
+        }
+        out.push(ReleaseNote {
+            version: tag,
+            published_at: item["published_at"].as_str().unwrap_or("").to_string(),
+            notes: item["body"].as_str().unwrap_or("").trim().to_string(),
+        });
+        if out.len() >= limit {
+            break;
+        }
+    }
+    Ok(out)
 }
 
 pub fn check_now(dir: &str) -> Result<CheckState, String> {
@@ -1523,16 +1616,82 @@ mod check_schedule {
     }
 
     #[test]
+    fn releases_api_url_uses_repo_slug() {
+        let url = releases_api_url().unwrap();
+        assert!(url.ends_with("/releases?per_page=10"), "{url}");
+    }
+
+    #[test]
+    fn parse_recent_notes_keeps_latest_three_and_skips_drafts_and_prereleases() {
+        let raw = serde_json::json!([
+            {"tag_name": "v2.0.3-rc1", "draft": false, "prerelease": true, "published_at": "2026-12-19T00:00:00Z", "body": "rc"},
+            {"tag_name": "v2.0.3", "draft": true, "prerelease": false, "published_at": "2026-12-19T00:00:00Z", "body": "draft"},
+            {"tag_name": "v2.0.2", "draft": false, "prerelease": false, "published_at": "2026-12-18T09:00:00Z", "body": "improved kernel handling.\n"},
+            {"tag_name": "v2.0.1", "draft": false, "prerelease": false, "published_at": "2026-12-18T04:37:41Z", "body": "Updated help documents."},
+            {"tag_name": "v2.0.0", "draft": false, "prerelease": false, "published_at": "2026-12-18T02:47:43Z", "body": "Modular architecture"},
+            {"tag_name": "v1.3.0", "draft": false, "prerelease": false, "published_at": "2026-11-29T23:17:55Z", "body": "Older release"}
+        ]).to_string();
+        let got = parse_recent_notes(&raw, 3).unwrap();
+        assert_eq!(got.len(), 3);
+        assert_eq!(got[0].version, "2.0.2");
+        assert_eq!(got[0].notes, "improved kernel handling.");
+        assert_eq!(got[1].version, "2.0.1");
+        assert_eq!(got[1].notes, "Updated help documents.");
+        assert_eq!(got[2].version, "2.0.0");
+        assert_eq!(got[2].notes, "Modular architecture");
+    }
+
+    #[test]
+    fn check_now_reads_three_recent_release_notes_from_releases_array() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = fixture("recent3");
+        let a = |t: &str, body: &str| serde_json::json!({
+            "tag_name": t,
+            "draft": false,
+            "prerelease": false,
+            "published_at": "2026-12-18T09:00:00Z",
+            "body": body,
+            "html_url": format!("https://example.invalid/releases/{t}"),
+            "assets": [
+                {"name": "foilgw-x86_64", "browser_download_url": "https://example.invalid/foilgw-x86_64"},
+                {"name": "foilgw-riscv64", "browser_download_url": "https://example.invalid/foilgw-riscv64"},
+                {"name": "foilgw-web.tar.gz", "browser_download_url": "https://example.invalid/foilgw-web.tar.gz"},
+                {"name": "SHA256SUMS", "browser_download_url": "https://example.invalid/SHA256SUMS"},
+                {"name": "SHA256SUMS.sig", "browser_download_url": "https://example.invalid/SHA256SUMS.sig"}
+            ]
+        });
+        let arr = serde_json::json!([
+            {"tag_name": "v99.9.9", "draft": true, "prerelease": false, "body": "skip draft"},
+            a("v99.0.2", "improved kernel handling."),
+            a("v99.0.1", "Updated help documents."),
+            a("v99.0.0", "Modular architecture"),
+            a("v98.0.0", "Older release")
+        ]).to_string();
+        *mutex(&f.reply) = (200, vec![], arr);
+        let s = check_now(&f.dir).unwrap();
+        assert_eq!(s.latest, "99.0.2");
+        assert_eq!(s.notes, "improved kernel handling.");
+        assert_eq!(s.recent_notes.len(), 3);
+        assert_eq!(s.recent_notes.iter().map(|r| r.version.as_str()).collect::<Vec<_>>(), vec!["99.0.2", "99.0.1", "99.0.0"]);
+        let st = status_json(&f.dir);
+        assert_eq!(st["recent_notes"].as_array().unwrap().len(), 3);
+        assert_eq!(st["recent_notes"][0]["notes"], "improved kernel handling.");
+        assert_eq!(st["recent_notes"][1]["version"], "99.0.1");
+        assert_eq!(st["recent_notes"][2]["version"], "99.0.0");
+    }
+
+    #[test]
     #[ignore]
     fn live_github_release_asset_download_follows_the_302() {
+        let tag = std::env::var("FOILGW_LIVE_302_TAG").unwrap_or_else(|_| "v2.0.2".into());
         let d = fresh_dir("live-302");
         for name in ["SHA256SUMS", "SHA256SUMS.sig"] {
-            let url = format!("https://github.com/iBgeek/FoilGateway-Network/releases/download/v2.0.0/{name}");
+            let url = format!("https://github.com/iBgeek/FoilGateway-Network/releases/download/{tag}/{name}");
             let path = d.join(name);
             let n = download_asset_to(&url, &path, 1_000_000, &|_, _| {}).unwrap_or_else(|e| panic!("{name}: {e}"));
             println!("LIVE302 OK {url} -> {} bytes, sha256 {}", n, sha256_file(&path).unwrap());
         }
         verify_release_files(&d.join("SHA256SUMS"), &d.join("SHA256SUMS.sig")).unwrap();
-        println!("LIVE302 signature OK");
+        println!("LIVE302 signature OK for {tag}");
     }
 }

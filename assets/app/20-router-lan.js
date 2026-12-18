@@ -159,7 +159,12 @@
               picking ? picker(picking) : null,
               ON.length ? xlink("/dns/lists", "Turn lists on or off on DNS, Blocklists") : h("p.hint", "Turn on lists on ", xlink("/dns/lists", "DNS, Blocklists")))
           : panel("DNS Filtering By VLAN", null, h("p.hint", { style: "margin:0" }, "Every VLAN uses the DNS servers set on ", xlink("/router/dhcp", "DHCP"), " The DNS module is off, so there's no ", h("span.nowrap", "per-VLAN"), " blocking. Turn it on in ", xlink("/settings/modules", "Settings, Modules")));
-        const move = panel("Move A Device", null, h("p.hint", { style: "margin:0" }, "Pick a device's VLAN on its card on Devices. ", xlink("/devices", "Open Devices")));
+        const move = panel("Move A Device", null,
+          d.mac_vlan_supported === false
+            ? h("div.notice", h("b", "Per-MAC VLAN assignment isn't supported by this kernel. "),
+                "Tagged 802.1Q VLANs through a managed switch or access point still work normally.",
+                (d.mac_vlan_missing && d.mac_vlan_missing.length) ? h("p.hint", { style: "margin:6px 0 0" }, "Missing: " + d.mac_vlan_missing.join(", ") + ".") : null)
+            : h("p.hint", { style: "margin:0" }, "Pick a device's VLAN on its card on Devices. ", xlink("/devices", "Open Devices")));
         page(d, failNote(st.err), h("div.body.two", h("div.col", left, reach), h("div.col", dnsp, move)));
       };
     }

@@ -128,6 +128,12 @@ pub(super) fn device_change(app: &App, req: &Req) -> Resp {
     }
     if !b["vlan_id"].is_null() {
         let Some(id) = b["vlan_id"].as_u64().and_then(|n| u32::try_from(n).ok()) else { return bad("Pick a VLAN.") };
+        if id != crate::router::cfg::MAIN_VLAN {
+            let caps = crate::router::vlans::mac_vlan_caps();
+            if !caps.supported {
+                return bad(format!("Per-MAC VLAN assignment isn't supported by this kernel (missing: {}). Tagged 802.1Q VLANs via a managed switch or access point still work.", caps.missing.join(", ")));
+            }
+        }
         let label = pol.devices.get(&mac).map(|d| App::device_label(d, &mac)).unwrap_or_else(|| mac.clone());
         let mut r = crate::router::cfg::load(&app.dir);
         if let Err(e) = crate::router::vlans::assign(&mut r, &mac, id) {

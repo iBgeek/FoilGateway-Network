@@ -121,7 +121,10 @@
       });
       function draw() {
         const f = d.fixed || {}, P = d.pppoe || {}, I = d.ipv6 || {}, M = d.multi || {};
-        const fields = mode === "pppoe" ? [h("div.grid2", field("w-user", "Username", P.user, { autocomplete: "off" }), field("w-pass", "Password", "", { type: "password", autocomplete: "new-password", placeholder: P.has_password ? "Stored. Type to replace it." : "" }), field("w-mtu", "MTU", d.mtu, { inputmode: "numeric" })), h("p.hint", "The password is stored on the gateway only and never shown again.")]
+        const fields = mode === "pppoe" ? [
+            d.pppd_installed === false ? h("div.notice.warn", { style: "margin-bottom:8px" }, h("b", "PPPoE isn't ready on this gateway. "), "Install the ppp package (pppd) on this device to use PPPoE.") : null,
+            h("div.grid2", field("w-user", "Username", P.user, { autocomplete: "off" }), field("w-pass", "Password", "", { type: "password", autocomplete: "new-password", placeholder: P.has_password ? "Stored. Type to replace it." : "" }), field("w-mtu", "MTU", d.mtu, { inputmode: "numeric" })),
+            h("p.hint", "The password is stored on the gateway only and never shown again.")]
           : mode === "fixed" ? h("div.grid2", field("w-ip", "Address", f.ip), field("w-mask", "Subnet mask", f.mask), field("w-gw", "Gateway", f.gateway), field("w-mtu", "MTU", d.mtu, { inputmode: "numeric" }))
           : h("div.grid2", field("w-mtu", "MTU", d.mtu, { inputmode: "numeric" }), field("w-mac", "MAC address clone (optional)", d.mac_clone, { placeholder: "Only if your ISP locks to one MAC" }));
         const save4 = () => {

@@ -170,7 +170,9 @@
       h("div.sect", h("h4", "DHCP Reservation"),
         h("div.kv", h("span", "IP"), h("span", R.ip ? R.ip + (R.reserved ? " · reserved" : "") : h("span.mute", "No address yet")), R.ipv6 ? [h("span", "IPv6"), h("span", v6(R.ipv6))] : null),
         R.ip ? h("label.check", h("input", { type: "checkbox", disabled: !canAct, checked: !!R.reserved, onchange: (e) => set({ reserve: e.target.checked }) }), "Reserve " + R.ip + " for this device") : null),
-      V.length > 1 ? h("div.sect", h("h4", "VLAN"), h("div.seg.choice", V.map((x) => h("button" + (x.id === R.vlan_id ? ".on" : ""), { disabled: !canAct, onclick: () => set({ vlan_id: x.id }) }, x.name)))) : null,
+      V.length > 1 ? h("div.sect", h("h4", "VLAN"),
+        h("div.seg.choice", V.map((x) => h("button" + (x.id === R.vlan_id ? ".on" : ""), { disabled: !canAct || (R.mac_vlan_supported === false && x.id !== 1), onclick: () => set({ vlan_id: x.id }) }, x.name))),
+        R.mac_vlan_supported === false ? h("p.hint", { style: "margin:6px 0 0" }, "Per-MAC VLAN assignment isn't supported by this kernel" + ((R.mac_vlan_missing && R.mac_vlan_missing.length) ? " (missing: " + R.mac_vlan_missing.join(", ") + ")" : "") + ". Tagged 802.1Q VLANs still work.") : null) : null,
       h("div.sect", h("h4", "QoS Priority"), h("div.seg.choice", [["highest", "Highest"], ["high", "High"], ["normal", "Normal"], ["low", "Low"]].map(([k, t]) => h("button" + ((R.qos || "normal") === k ? ".on" : ""), { disabled: !canAct, onclick: () => set({ qos: k }) }, t)))),
     ];
   }

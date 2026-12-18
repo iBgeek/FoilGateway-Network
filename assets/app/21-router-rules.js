@@ -92,14 +92,21 @@
         st.draw();
       });
       const post = (b) => tryChange("/api/router/qos", b, st);
-      const pr = panel("QoS Priorities", null, h("table.rtab", h("thead", h("tr", h("th", "Priority"), h("th", "Traffic"))),
+      const pr = () => panel("QoS Priorities", null, h("table.rtab", h("thead", h("tr", h("th", "Priority"), h("th", "Traffic"))),
         h("tbody", [["Highest", "Calls and video meetings"], ["High", "Games"], ["Normal", "Everything else"], ["Low", "Big downloads and updates"]].map(([a, b]) => h("tr", h("td", { "data-l": "Priority" }, a), h("td", { "data-l": "Traffic" }, b))))),
         h("p.hint", "QoS priority per device is on its card on Devices. ", xlink("/devices", "Open Devices")));
       const bar = (pct) => h("div.pbar", { role: "progressbar", "aria-valuenow": pct || 0, "aria-valuemin": 0, "aria-valuemax": 100 }, h("span", { style: "width:" + Math.max(0, Math.min(100, pct || 0)) + "%" }));
       st.draw = () => {
         const d = st.d;
+        const caps = d.capabilities || null;
+        const capNote = caps && caps.supported && caps.note ? h("p.hint", { style: "margin-top:8px" }, "Shaper: " + caps.label + ". " + caps.note) : null;
         let body;
-        if (d.state === "preparing") {
+        if (d.state === "unsupported" || (caps && !caps.supported && d.state !== "preparing" && d.state !== "measuring")) {
+          const miss = (caps && caps.missing && caps.missing.length) ? "Missing kernel modules or tools: " + caps.missing.join(", ") + "." : "";
+          body = h("div.notice", h("b", "Traffic shaping isn't available on this kernel. "),
+            (caps && caps.note) || "This device's Linux kernel does not include traffic shaping modules (CAKE or HTB/TBF + fq_codel). Your network works normally without SQM.",
+            miss ? h("p.hint", { style: "margin:8px 0 0" }, miss) : null);
+        } else if (d.state === "preparing") {
           const P = d.prep || {};
           body = h("div.prep", h("b", "Preparing traffic shaping"), h("p", "The gateway is building the parts SQM needs for this hardware. It takes a few minutes and only happens once. Your network keeps working."),
             bar(P.pct), h("p.mute", "Step " + P.step + " of " + P.steps + ": " + P.label + (P.pct != null ? " · " + P.pct + "%" : "")));
@@ -111,26 +118,26 @@
             st.details ? h("pre", { style: "white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0 0;font-size:var(--fs-small)" }, F.details || "No details were given.") : null);
         } else if (d.state === "setup") {
           body = h("div.prep", h("b", "One-click setup"), h("p", "FoilGateway measures your connection, sets the SQM limits just under your real speed, and keeps them tuned. You don't need to know your plan speeds."),
-            h("div.row", { style: "margin-top:8px" }, h("button", { perm: "admin", onclick: () => post({ action: "setup" }) }, "Set Up SQM For Me")), h("p.hint", "The test uses your full connection for about 20 seconds."));
+            h("div.row", { style: "margin-top:8px" }, h("button", { perm: "admin", onclick: () => post({ action: "setup" }) }, "Set Up SQM For Me")), h("p.hint", "The test uses your full connection for about 20 seconds."), capNote);
         } else if (d.state === "measuring") {
           const M = d.measure || {};
           body = h("div.prep", h("b", spinner(), "Measuring your connection"), h("p", M.phase === "upload" ? "Download done: " + num(M.down_mbps) + " Mb/s. Measuring upload now." : "Measuring download now."), bar(M.pct));
         }
-        if (body) return page(d, failNote(st.err), h("div.body.two", h("div.col", panel("SQM", null, body)), h("div.col", pr)));
+        if (body) return page(d, failNote(st.err), h("div.body.two", h("div.col", panel("SQM", null, body)), h("div.col", pr())));
         const p = "q-";
         const save = (over) => { keepIn(st.draft, p); post(Object.assign({ action: "save", on: !!d.on, down_mbps: Number(vOf(p + "down_mbps")), up_mbps: Number(vOf(p + "up_mbps")), auto_tune: !!d.auto_tune }, over)); };
         const s = panel("SQM", null,
           qs(swBtn(!!d.on, () => save({ on: !d.on })), "SQM", "Smart queue management keeps calls and games smooth while something big downloads (fixes bufferbloat).",
             h("div.grid2", { style: "margin-top:6px" }, inp(st.draft, st.err, p + "down_mbps", "Download limit (Mb/s)", d.down_mbps, { inputmode: "numeric" }), inp(st.draft, st.err, p + "up_mbps", "Upload limit (Mb/s)", d.up_mbps, { inputmode: "numeric" }))),
           qs(swBtn(!!d.auto_tune, () => save({ auto_tune: !d.auto_tune })), "Auto-Tune", "Re-measures every night at 3 AM and adjusts the limits if your speed changed."),
-          h("div.row", h("button.small", { perm: "admin", onclick: () => save({}) }, "Save"), h("button.small.quiet", { perm: "admin", onclick: () => post({ action: "test" }) }, "Run Speed Test")));
+          h("div.row", h("button.small", { perm: "admin", onclick: () => save({}) }, "Save"), h("button.small.quiet", { perm: "admin", onclick: () => post({ action: "test" }) }, "Run Speed Test")), capNote);
         const L = d.latency;
         const ms = (n, cls) => n == null ? h("b.mute", "Not measured") : h("b" + (cls ? "." + cls : ""), n + " ms");
         const lat = panel("Latency Under Load", null, L
           ? [h("div.lat", h("div", h("span.mute", "Idle"), ms(L.idle_ms)), h("div", h("span.mute", "Loaded, SQM off"), ms(L.loaded_off_ms, "bad")), h("div", h("span.mute", "Loaded, SQM on"), ms(L.loaded_on_ms, "ok"))),
              h("p.mute", "Last test: " + (L.at ? when(L.at).replace(/^Today/, "today") : "unknown"))]
           : h("p.empty", "No speed test yet. Run one to see how much SQM helps."));
-        page(d, failNote(st.err), h("div.body.two", h("div.col", s), h("div.col", lat, pr)));
+        page(d, failNote(st.err), h("div.body.two", h("div.col", s), h("div.col", lat, pr())));
       };
     }
 

@@ -155,6 +155,7 @@ fn check(app: &App, req: &Req) -> Resp {
         "reserved": reserved_list(app, &l),
         "plan": { "lan_ip": l.lan_ip, "prefix_len": l.prefix_len, "start": l.start, "end": l.end, "lease_secs": l.lease_secs, "dns_ip": dns_ip_text(&l),
                   "addr_after": format!("https://{}:{}", l.lan_ip, port_of(req)) },
+        "pppd_installed": crate::router::pppoe::pppd_path().is_some(),
         "ready": switch::networkd_ready(), "warnings": warn,
     }))
 }
@@ -304,7 +305,8 @@ fn vlan_devices(app: &App, r: &cfg::RouterCfg) -> BTreeMap<u32, usize> {
 fn vlan_get(app: &App, st: Value) -> Resp {
     use crate::router::vlans;
     let r = cfg::load(&app.dir);
-    let mut v = json!({ "status": st, "vlans": [], "rules": {} });
+    let caps = vlans::mac_vlan_caps();
+    let mut v = json!({ "status": st, "vlans": [], "rules": {}, "mac_vlan_supported": caps.supported, "mac_vlan_missing": caps.missing });
     if r.vlans.is_empty() {
         return ok(v);
     }
@@ -618,7 +620,7 @@ fn wan_get(app: &App, st: Value) -> Resp {
     let Some(c) = read_lock(&app.cfg).clone() else { return bad("The gateway isn't set up yet.") };
     let r = cfg::load(&app.dir);
     let mode = match r.wan.mode { cfg::WanMode::Dhcp => "dhcp", cfg::WanMode::Fixed => "fixed", cfg::WanMode::Pppoe => "pppoe" };
-    let mut v = json!({ "status": st, "port": c.wan, "mode": mode, "mac_clone": r.wan.mac_clone });
+    let mut v = json!({ "status": st, "port": c.wan, "mode": mode, "mac_clone": r.wan.mac_clone, "pppd_installed": crate::router::pppoe::pppd_path().is_some() });
     if r.wan.mtu > 0 {
         v["mtu"] = json!(r.wan.mtu);
     }
@@ -1235,7 +1237,9 @@ pub fn device_view(app: &App, mac: &str, seen_ip: &str) -> Option<Value> {
     let reserved = ip.is_some() && l.reservations.get(mac).copied() == ip;
     let ipv6 = crate::net::neighbours().into_iter().find(|n| n.mac == mac && n.ip.contains(':') && !n.ip.starts_with("fe80")).map(|n| n.ip);
     let vlans: Vec<Value> = crate::router::vlans::ids(&r).into_iter().map(|v| json!({ "id": v, "name": crate::router::vlans::name_of(&r, v) })).collect();
+    let mcaps = crate::router::vlans::mac_vlan_caps();
     Some(json!({ "ip": ip, "ipv6": ipv6, "reserved": reserved, "vlan_id": id, "vlans": vlans,
+        "mac_vlan_supported": mcaps.supported, "mac_vlan_missing": mcaps.missing,
         "qos": r.qos_of.get(mac).map(String::as_str).unwrap_or("normal") }))
 }
 
@@ -1292,9 +1296,14 @@ fn qos_get(app: &App, st: Value) -> Resp {
     let r = cfg::load(&app.dir);
     let q = &r.qos;
     let l = qos::live();
-    let state = l.state.unwrap_or(if q.down_mbps > 0 && q.up_mbps > 0 { "ready" } else { "setup" });
+    let caps = qos::capabilities();
+    let state = if !caps.supported && !matches!(l.state, Some("preparing") | Some("measuring")) {
+        "unsupported"
+    } else {
+        l.state.unwrap_or(if q.down_mbps > 0 && q.up_mbps > 0 { "ready" } else { "setup" })
+    };
     let mut v = json!({ "status": st, "state": state, "on": q.on, "down_mbps": q.down_mbps, "up_mbps": q.up_mbps,
-                        "auto_tune": q.auto_tune, "latency": q.latency });
+                        "auto_tune": q.auto_tune, "latency": q.latency, "capabilities": caps });
     if state == "preparing" {
         v["prep"] = json!({ "step": l.prep.0, "steps": qos::PREP_STEPS, "label": l.prep.1, "pct": l.prep.2 });
     }
@@ -1405,6 +1414,10 @@ pub fn qos_post(app: &Arc<App>, req: &Req) -> Resp {
         if qos::busy() {
             return bad("A setup or speed test is already running.");
         }
+        let caps = qos::capabilities();
+        if !caps.supported {
+            return bad(caps.note.unwrap_or_else(|| "Traffic shaping isn't supported by this kernel.".into()));
+        }
         let r = cfg::load(&app.dir);
         if action == "test" && (r.qos.down_mbps == 0 || r.qos.up_mbps == 0) {
             return bad("Set up SQM first.");
@@ -1428,6 +1441,12 @@ pub fn qos_post(app: &Arc<App>, req: &Req) -> Resp {
     let Some(u) = lim("up_mbps") else { return field_err("up_mbps", "Use a whole number from 1 to 100000.") };
     let on_ = b["on"].as_bool().unwrap_or(r.qos.on);
     let tune = b["auto_tune"].as_bool().unwrap_or(r.qos.auto_tune);
+    if on_ {
+        let caps = qos::capabilities();
+        if !caps.supported {
+            return bad(caps.note.unwrap_or_else(|| "Traffic shaping isn't supported by this kernel.".into()));
+        }
+    }
     if let Err(e) = qos_save(&app.dir, |q| { q.on = on_; q.down_mbps = d; q.up_mbps = u; q.auto_tune = tune; }) {
         return bad(format!("Couldn't save: {e}"));
     }
@@ -1663,6 +1682,40 @@ mod tests {
         none["lan"].as_object_mut().unwrap().remove("lease_secs");
         let r = parse_plan(&none, &old).unwrap();
         assert_eq!((r.lan.prefix_len, r.lan.lease_secs), (24, 86400));
+    }
+
+    #[test]
+    fn check_wan_vlan_qos_and_device_view_expose_capabilities() {
+        let dir = std::env::temp_dir().join(format!("fgw-ra-caps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let conf = dir.join("gateway.conf");
+        std::fs::write(&conf, "mode=router\nlan=eth1\nwan=eth0\nsafety_hosts=192.168.1.2\nadmin_port=8443\n").unwrap();
+        let app = Arc::new(App::open_in(conf.to_str().unwrap(), &dir.display().to_string()));
+        let req = Req {
+            method: "GET".into(), path: "/api/router/check".into(), query: std::collections::HashMap::new(),
+            headers: std::collections::HashMap::new(), body: vec![], ip: "127.0.0.1".into(), local: "127.0.0.1".into(), local_port: 8443,
+        };
+        let chk: Value = serde_json::from_slice(&check(&app, &req).body).unwrap();
+        assert_eq!(chk["pppd_installed"], crate::router::pppoe::pppd_path().is_some());
+
+        let wan: Value = serde_json::from_slice(&wan_get(&app, json!({})).body).unwrap();
+        assert_eq!(wan["pppd_installed"], crate::router::pppoe::pppd_path().is_some());
+
+        let vl: Value = serde_json::from_slice(&vlan_get(&app, json!({})).body).unwrap();
+        assert!(vl["mac_vlan_supported"].is_boolean());
+        assert!(vl["mac_vlan_missing"].is_array());
+
+        let dv = device_view(&app, "aa:bb:cc:dd:ee:01", "192.168.1.50").unwrap();
+        assert!(dv["mac_vlan_supported"].is_boolean());
+        assert!(dv["mac_vlan_missing"].is_array());
+
+        let q: Value = serde_json::from_slice(&qos_get(&app, json!({})).body).unwrap();
+        assert!(q["capabilities"]["supported"].is_boolean());
+        assert!(q["capabilities"]["tier"].is_string());
+        assert!(q["capabilities"]["missing"].is_array());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

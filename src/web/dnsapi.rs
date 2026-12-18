@@ -356,7 +356,7 @@ pub fn settings(app: &Arc<App>, user: &str) -> Resp {
         "dnssec": s.dnssec,
         "encrypted_only": s.encrypted_only,
         "order": s.order,
-        "router_on": false,
+        "router_on": super::routerapi::on(app),
         "via": s.via,
         "cache_on": s.cache_on,
         "cache_size": s.cache_size,
@@ -378,7 +378,7 @@ pub fn settings_post(app: &Arc<App>, req: &Req) -> Resp {
     match s(&b, "action").as_str() {
         "set" => {
             let mut pol = read_lock(&app.policy).clone();
-            match set_fields(&b, &mut pol) {
+            match set_fields(&b, &mut pol, super::routerapi::on(app)) {
                 Ok(what) => done(app.change(None, pol, &what.join(", "))),
                 Err(e) => bad(&e),
             }
@@ -486,7 +486,7 @@ pub(crate) fn rebind_list(v: &Value) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-pub(crate) fn set_fields(b: &Value, pol: &mut crate::policy::Policy) -> Result<Vec<String>, String> {
+pub(crate) fn set_fields(b: &Value, pol: &mut crate::policy::Policy, router_on: bool) -> Result<Vec<String>, String> {
     let mut what = vec![];
     let d = &mut pol.dns;
     if let Some(v) = b["dnssec"].as_bool() {
@@ -510,9 +510,13 @@ pub(crate) fn set_fields(b: &Value, pol: &mut crate::policy::Policy) -> Result<V
     }
     if b["via"].is_string() {
         let v = s(b, "via");
-        if v != "caught" {
-            return Err("Handing out DNS needs the Router module, which isn't in this version.".into());
+        if !matches!(v.as_str(), "handed" | "caught" | "both") {
+            return Err("Pick Handed Out, Caught or Both.".into());
         }
+        if v != "caught" && !router_on {
+            return Err("Handing out DNS needs the Router module to be on.".into());
+        }
+        what.push(format!("set DNS delivery to {}", match v.as_str() { "handed" => "Handed Out", "both" => "Both", _ => "Caught" }));
         d.via = v;
     }
     if let Some(v) = b["cache_on"].as_bool() {
@@ -818,4 +822,39 @@ mod tests {
         let long: Vec<Record> = (0..20).map(|i| rec(&format!("c{i}.home"), "CNAME", &format!("c{}.home", i + 1))).collect();
         assert!(cname_ok(&long, "start.home", "c0.home").unwrap_err().contains("longer"));
     }
+    #[test]
+    fn settings_get_reflects_real_router_mode_and_via_changes() {
+        let dir = std::env::temp_dir().join(format!("fgw-dns-router-on-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let conf = dir.join("gateway.conf");
+        std::fs::write(&conf, "mode=bridge\nlan=eth1\nwan=eth0\nsafety_hosts=192.168.1.2\nadmin_port=8443\n").unwrap();
+        let app = Arc::new(App::open_in(conf.to_str().unwrap(), &dir.display().to_string()));
+        let r1 = settings(&app, "admin");
+        let j1: Value = serde_json::from_slice(&r1.body).unwrap();
+        assert_eq!(j1["router_on"], false);
+
+        {
+            let mut c = crate::locks::write_lock(&app.cfg);
+            if let Some(ref mut cfg) = *c {
+                cfg.mode = crate::config::NetMode::Router;
+            }
+        }
+        let r2 = settings(&app, "admin");
+        let j2: Value = serde_json::from_slice(&r2.body).unwrap();
+        assert_eq!(j2["router_on"], true);
+
+        let mut pol = crate::policy::Policy::default();
+        assert!(set_fields(&json!({ "via": "handed" }), &mut pol, false).is_err());
+        assert!(set_fields(&json!({ "via": "handed" }), &mut pol, true).is_ok());
+        assert_eq!(pol.dns.via, "handed");
+        assert!(set_fields(&json!({ "via": "both" }), &mut pol, true).is_ok());
+        assert_eq!(pol.dns.via, "both");
+        assert!(set_fields(&json!({ "via": "caught" }), &mut pol, false).is_ok());
+        assert_eq!(pol.dns.via, "caught");
+        assert!(set_fields(&json!({ "via": "bogus" }), &mut pol, true).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }

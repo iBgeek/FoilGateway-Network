@@ -217,7 +217,7 @@ fn dns_rebinding_switch_and_allow_list_round_trip_through_the_settings_api() {
     let a=app();
     let token=a.auth.login("tester","local-fixture-password","127.0.0.1").unwrap();
     let call=|method:&str,body:Option<Value>|{let mut r=req(method,&token,"");r.path="/api/dns/settings".into();if let Some(b)=body{r.body=b.to_string().into_bytes();}let g=route(&a,&r);(g.status,serde_json::from_slice::<Value>(&g.body).unwrap_or(Value::Null),String::from_utf8_lossy(&g.body).to_string())};
-    let set=|b:Value|->Result<Vec<String>,String>{let mut p=read_lock(&a.policy).clone();let w=crate::web::dnsapi::set_fields(&b,&mut p)?;let text=serde_json::to_string(&p).unwrap();*write_lock(&a.policy)=serde_json::from_str(&text).unwrap();Ok(w)};
+    let set=|b:Value|->Result<Vec<String>,String>{let mut p=read_lock(&a.policy).clone();let w=crate::web::dnsapi::set_fields(&b,&mut p,crate::web::routerapi::on(&a))?;let text=serde_json::to_string(&p).unwrap();*write_lock(&a.policy)=serde_json::from_str(&text).unwrap();Ok(w)};
     let (st,d,body)=call("GET",None);
     assert_eq!(st,200,"{body}");
     assert_eq!(d["rebind_protect"],json!(true),"on by default: {body}");

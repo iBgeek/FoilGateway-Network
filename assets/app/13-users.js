@@ -11,7 +11,7 @@
     copyNowBox("Copy the Key Now", "This is the only time the whole key is shown. Paste it where the API will be used, such as Home Assistant or your own script.", key);
   }
   function usersPage() {
-    const err = h("p.err");
+    let errText = "";
     every(5000, async () => {
       const [st, d] = await Promise.all([api("/api/status"), api("/api/users")]);
       statusBox(st);
@@ -28,7 +28,7 @@
         h("td", u.name), h("td", u.key_hint), h("td", u.key_used ? when(u.key_used) : "never"), h("td", u.key_from || h("span.mute", "-")),
         h("td.num", h("button.small.danger", { onclick: () => ask("Revoke the key for " + u.name + "?", "Anything using this key stops working at once.", "Revoke", () => userPost({ action: "revoke_key", name: u.name })) }, "Revoke"))));
       render(
-        header("Settings · Users", st), pendingNote(st), err.textContent ? err : null,
+        header("Settings · Users", st), pendingNote(st), errText ? h("p.err", errText) : null,
         h("div.body.two",
           h("div.col", { "data-k": "users-l" },
             panel("Users", h("button", { onclick: () => userEdit(d, null) }, "Add User"),
@@ -44,9 +44,9 @@
               h("p.hint", "Every key has the same access: it can read everything and change protection settings, but never users, keys, passwords, certificates, backups, updates, restart or setup. A key works until it's revoked or its user is removed. Send it in the Authorization header as ", h("b", "Bearer fgk_…")),
               h("div.row", { style: "margin-top:8px" }, h("a.btn.quiet", { href: "/settings/api" }, "Open the API Reference")))))));
       async function userPost(body) {
-        err.textContent = "";
+        errText = "";
         try { await api("/api/users", body); refresh(); return true; }
-        catch (e) { err.textContent = e.message; return false; }
+        catch (e) { errText = e.message; refresh(); return false; }
       }
     });
   }
@@ -148,40 +148,3 @@
     const today = local(Math.floor(Date.now() / 1000)).toISOString().slice(0, 10);
     return local(t).toISOString().slice(0, 10) === today ? fmtTime(local(t)) : when(t);
   };
-  const hostOf = (u) => { try { return new URL(u).host; } catch (e) { return u; } };
-  function sendResult(r) {
-    const cell = (cls, word) => h("span.s-res." + cls, word);
-    if (r.result === "delivered") return r.tries > 1 ? cell("warn", "Retried, delivered " + shortWhen(r.done_at)) : cell("ok", "Delivered");
-    if (r.result === "retrying") return cell("warn", "Retrying", r.error);
-    if (r.result === "failed") return cell("bad", "Not delivered", r.error);
-    return cell("bad", "Dropped", r.error);
-  }
-  function sendLines(what, events) {
-    const full = shortIp6(what);
-    const ev = (events || []).find((e) => full.startsWith(e.title + ": ")) || null;
-    if (!ev) return [full, "", full];
-    let rest = full.slice(ev.title.length + 2), sum = ev.title, more = "";
-    const grouped = rest.match(/^(\d+) more like this in 5 minutes\. Latest: ([\s\S]*)$/);
-    if (grouped) { more = (Number(grouped[1]) + 1) + " in 5 min"; rest = grouped[2]; }
-    let who = "", det = rest;
-    const blocked = ev.id === "blocked" && rest.match(/^(.+?) to (.+): ([^:]+)$/);
-    const look = !blocked && rest.match(/^([^:]+): ([\s\S]+)$/);
-    if (blocked) { who = blocked[1]; det = "To " + blocked[2] + ": " + blocked[3]; }
-    else if (look && (ev.id === "look" || ev.id === "new_device")) { who = look[1]; det = look[2]; }
-    det = det
-      .replace(/^TCP attempts (to|from) (\d+) different addresses on port (\d+) were refused or unanswered within 60 seconds \(.*\)\.?$/, (m, dir, n, port) => dir === "to" ? "Tried port " + port + " on " + n + " addresses in 60 seconds; none answered" : n + " addresses tried port " + port + " in 60 seconds; none answered")
-      .replace(/^too many new connections (to|from) (.+) to check one by one \((\d+) at once, possibly a scan\)\.?$/, (m, dir, remote, n) => n + " new connections " + dir + " " + remote + " at once, possibly a scan")
-      .replace(/^(\d+) distinct TCP destination ports (to|from) (.+) in 60 seconds\.?$/, (m, n, dir, remote) => n + " different TCP ports " + dir + " " + remote + " in 60 seconds")
-      .replace(/^(\d+) TCP attempts (to|from) (.+) were refused or had no SYN-ACK within 10 seconds\.?$/, (m, n, dir, remote) => n + " TCP attempts " + dir + " " + remote + " got no answer in 10 seconds");
-    const nb = (t) => t.replace(/-/g, "\u2011");
-    return [nb(sum + (who ? ": " + who : "")), nb(det), full, more];
-  }
-  function shortIp6(text) {
-    return String(text || "").replace(/\b[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){7}\b/gi, (a) => {
-      const g = a.split(":").map((x) => x.replace(/^0+(?=.)/, "").toLowerCase());
-      let best = -1, len = 0;
-      for (let i = 0; i < 8; i++) { let j = i; while (j < 8 && g[j] === "0") j++; if (j - i > len && j - i > 1) { best = i; len = j - i; } }
-      if (best < 0) return g.join(":");
-      return g.slice(0, best).join(":") + "::" + g.slice(best + len).join(":");
-    });
-  }

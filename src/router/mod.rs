@@ -1,6 +1,7 @@
 pub mod cfg;
 pub mod dhcpd;
 pub mod forwards;
+pub mod kcap;
 pub mod net;
 pub mod pppoe;
 pub mod qos;

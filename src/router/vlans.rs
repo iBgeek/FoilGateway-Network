@@ -309,6 +309,27 @@ pub fn bridge_lines(r: &RouterCfg) -> (String, String) {
     (br + "\n" + self_vlans.trim_start_matches('\n') , ports)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MacVlanCaps {
+    pub supported: bool,
+    pub missing: Vec<String>,
+}
+
+pub fn mac_vlan_caps_from(p: &super::kcap::Probe) -> MacVlanCaps {
+    let mut missing = vec![];
+    if !p.has_tc { missing.push("tc".to_string()); }
+    if !p.cls_act { missing.push("cls_act".to_string()); }
+    if !p.cls_matchall { missing.push("cls_matchall".to_string()); }
+    if !p.cls_flower { missing.push("cls_flower".to_string()); }
+    if !p.act_vlan { missing.push("act_vlan".to_string()); }
+    if !p.act_gact { missing.push("act_gact".to_string()); }
+    MacVlanCaps { supported: missing.is_empty(), missing }
+}
+
+pub fn mac_vlan_caps() -> MacVlanCaps {
+    mac_vlan_caps_from(&super::kcap::probe())
+}
+
 pub fn tc_batch(ports: &[String], tags: &[(String, u16)]) -> String {
     let mut b = String::new();
     for p in ports {
@@ -445,16 +466,21 @@ pub fn sync(r: &RouterCfg, ports: &[String], uplink: &str, closed_tcp: &[u16], w
         }
     }
     let tags = if on { mac_tags(r) } else { vec![] };
-    let batch = if tags.is_empty() { String::new() } else { tc_batch(ports, &tags) };
-    let key = format!("{}|{batch}", ports.join(","));
-    if key != last.1 {
-        for p in ports {
-            let _ = run("tc", &["qdisc", "del", "dev", p, "clsact"], None);
-        }
-        let res = if batch.is_empty() { Ok(String::new()) } else { run("tc", &["-batch", "-"], Some(&batch)) };
-        match res {
-            Ok(_) => last.1 = key,
-            Err(e) => errs.push(format!("VLAN by MAC: {e}")),
+    let caps = if tags.is_empty() { MacVlanCaps { supported: true, missing: vec![] } } else { mac_vlan_caps() };
+    if !tags.is_empty() && !caps.supported {
+        errs.push(format!("Per-MAC VLAN assignment isn't supported by this kernel (missing: {}). Tagged 802.1Q VLANs still work.", caps.missing.join(", ")));
+    } else {
+        let batch = if tags.is_empty() { String::new() } else { tc_batch(ports, &tags) };
+        let key = format!("{}|{batch}", ports.join(","));
+        if key != last.1 {
+            for p in ports {
+                let _ = run("tc", &["qdisc", "del", "dev", p, "clsact"], None);
+            }
+            let res = if batch.is_empty() { Ok(String::new()) } else { run("tc", &["-batch", "-"], Some(&batch)) };
+            match res {
+                Ok(_) => last.1 = key,
+                Err(e) => errs.push(format!("VLAN by MAC: {e}")),
+            }
         }
     }
     *mutex(&FAILED) = if errs.is_empty() { None } else { Some(errs.join("; ")) };
@@ -687,4 +713,25 @@ mod tests {
         assert_eq!(unicast_macs(&r, 2).len(), 1);
         assert!(unicast_macs(&r, 1).is_empty());
     }
+    #[test]
+    fn mac_vlan_capability_probe_reports_missing_kernel_modules() {
+        let full = crate::router::kcap::Probe {
+            has_tc: true, cls_act: true, cls_matchall: true, cls_flower: true, act_vlan: true, act_gact: true,
+            ..Default::default()
+        };
+        let c1 = mac_vlan_caps_from(&full);
+        assert!(c1.supported && c1.missing.is_empty());
+
+        let mut no_flower = full.clone();
+        no_flower.cls_flower = false;
+        no_flower.act_vlan = false;
+        let c2 = mac_vlan_caps_from(&no_flower);
+        assert!(!c2.supported);
+        assert_eq!(c2.missing, vec!["cls_flower".to_string(), "act_vlan".to_string()]);
+
+        let minimal = crate::router::kcap::Probe { has_tc: true, ..Default::default() };
+        let c3 = mac_vlan_caps_from(&minimal);
+        assert!(!c3.supported && c3.missing.len() == 5);
+    }
+
 }
