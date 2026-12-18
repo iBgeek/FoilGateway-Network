@@ -13,6 +13,8 @@ CHAPTERS = [
     ("daily-use", "Daily Use", "02-daily-use.md"),
     ("protection", "Protection", "03-protection.md"),
     ("ports", "Ports", "04-ports.md"),
+    ("router", "Router", "04a-router.md"),
+    ("dns", "DNS", "04b-dns.md"),
     ("settings", "Settings", "05-settings.md"),
     ("breaks", "If Something Breaks", "06-if-something-breaks.md"),
     ("limits", "Limits", "07-limits.md"),

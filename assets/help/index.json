@@ -22,6 +22,16 @@
       "file": "04-ports.md"
     },
     {
+      "id": "router",
+      "title": "Router",
+      "file": "04a-router.md"
+    },
+    {
+      "id": "dns",
+      "title": "DNS",
+      "file": "04b-dns.md"
+    },
+    {
       "id": "settings",
       "title": "Settings",
       "file": "05-settings.md"

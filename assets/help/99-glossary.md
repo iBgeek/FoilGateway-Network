@@ -2,38 +2,48 @@
 
 Copyright (C) 2026 iBGeek
 
-- **WAN** - the port toward your router or modem.
-- **LAN** - the side toward your switch, Wi-Fi, and devices.
-- **SSH** - a way to log in to the gateway from a terminal.
-- **MAC** - a device's hardware address on the network. Phones may randomize it.
-- **CIDR** - a way to write a range of addresses, like 10.0.0.0/8.
-- **HTTPS** - the encrypted web address for this settings page.
-- **DHCP** - how devices get their network address automatically, usually from your router.
-- **DNS** - how devices turn names like example.com into addresses.
-- **IPv4 / IPv6** - the older and newer kinds of internet address. Most homes use both.
-- **Port** - a numbered door on a device for one kind of connection (for example 443 for secure websites).
-- **Forwarded traffic** - traffic passing through the gateway between your devices and the internet, rather than to the gateway itself.
-- **Bridge** - FoilGateway passes traffic through; your router still hands out addresses.
-- **Audit** - lets traffic through and logs what would have been blocked. Safety rules still apply.
-- **Normal** - Protection Mode that applies the Normal protection level; also the name of that level (Threat Lists On, Block All Telemetry Off, Block Encrypted DNS Off); also a device policy that follows network Hardening, lists, geo, and Ports.
-- **FortNox** - Protection Level with Block Encrypted DNS On, Block All Telemetry On, Strict Outbound On, and Remote Desktop blocked on the LAN.
-- **Custom** - Protection Level when a Hardening setting differs from Normal and FortNox.
-- **Local Network Only** - blocks traffic between the LAN and the internet.
-- **Block Everything** - blocks all traffic to and through the gateway. Safety computers can open the settings pages and connect over SSH. Both require signing in.
-- **Trusted** - device policy that skips Blacklist, threat lists, and countries.
-- **Block All** - device policy that cuts that device from traffic to and through the gateway.
-- **Safety** - computers that can open the settings pages and connect over SSH. Both require signing in.
-- **Telemetry** - usage and diagnostic data devices send to makers or third parties.
-- **Threat Lists** - downloaded bad-network and botnet lists (Spamhaus DROP / DROPv6, Feodo, and related feeds).
-- **Geo-Blocking** - stop traffic to and from ticked countries.
-- **Whitelist** - always allow listed hosts or nets.
-- **Blacklist** - always stop listed hosts or nets.
-- **Strict Outbound** - allow only new outbound that matches your rules.
-- **Block IPv6** - when On, no IPv6 passes the gateway onto the LAN; when Off, IPv6 is allowed with IPv4-matching hardening. Default Off.
-- **Block Encrypted DNS** - Hardening setting that stops DNS over TLS on port 853. Off by default and in Normal; On in FortNox. While On, devices set to require DNS over TLS cannot look up names.
-- **DoT / DoH** - DNS over TLS (853) / DNS over HTTPS (often 443).
-- **Stronger Identity** - remembers hostname and DHCP fingerprint hints when a phone rotates its MAC. Default Off.
-- **Needs a Look** - Capture Log filter for rows worth a glance.
-- **Undo / Rollback Timer** - if the browser loses the gateway after a risky change, the change undoes itself within the timer.
-- **FoilGateway Network** - this product.
-- **iBGeek** - copyright holder, Copyright (C) 2026.
+- **Audit** - Mode that lets traffic through while logging what would have been blocked.
+- **Blacklist** - Domains, URLs, or IP addresses that are always blocked in both directions.
+- **Block All** - Device policy that cuts one device off from all traffic to and through the gateway.
+- **Block Everything** - Protection Mode that stops all traffic to and through the gateway except Safety computers.
+- **Bridge** - Default mode where FoilGateway filters traffic between your existing router and your devices.
+- **CGNAT** - Carrier-Grade NAT, where an ISP shares one public IP among customers (blocks incoming port forwards and VPN).
+- **CIDR** - Shorthand for a range of IP addresses, such as `10.0.0.0/24`.
+- **DHCP** - Hands out IP addresses automatically to devices on your network.
+- **DNS** - Turns domain names like `example.com` into IP addresses.
+- **DNS Blocklist** - A downloaded list of ad, tracker, or malware domains for the DNS module to block.
+- **DNS Rebinding Protection** - Stops public domain names from returning private local IP addresses.
+- **DNSSEC** - Cryptographic check that a DNS answer is genuine.
+- **DoH / DoT** - Encrypted DNS: DNS over HTTPS (port 443) and DNS over TLS (port 853).
+- **Double NAT** - Two routers running in a row (for example an ISP router ahead of FoilGateway in Router mode).
+- **ext4** - Linux drive format used for external storage drives on FoilGateway.
+- **Failover** - Multi-WAN mode that switches to a backup internet line if the main line drops.
+- **FortNox** - Strict Protection Level with telemetry blocking, DoT blocking, Strict Outbound, and LAN Remote Desktop blocking turned on.
+- **Geo-Blocking** - Blocks traffic to and from selected countries in both directions.
+- **HTTPS** - Encrypted web connection used to open FoilGateway settings.
+- **IPv4 / IPv6** - The two versions of internet addresses.
+- **LAN** - The network side toward your switch, Wi-Fi, and devices.
+- **Local Network Only** - Blocks internet access while keeping local network access.
+- **Local Record** - A custom local domain name (like `nas.home`) pointing to a device on your network.
+- **MAC** - A device's hardware network address. Phones may rotate it for privacy.
+- **NAT Loopback** - Lets local devices reach your own port-forwarded services using your public IP or domain name.
+- **Needs a Look** - Capture Log filter showing unhandled alerts and events.
+- **Port** - A numbered channel for a service (for example `443` for HTTPS or `3389` for Remote Desktop).
+- **Port Forward** - Sends incoming internet traffic on a chosen port to a specific device on your LAN.
+- **PPPoE** - Username/password internet login used by some ISPs on the WAN port.
+- **QoS / SQM** - Traffic prioritization and Smart Queue Management to keep calls and gaming smooth under heavy load.
+- **Router Mode** - Optional module that makes FoilGateway your router (DHCP, WAN, VLANs, Port Forwards, VPN, QoS).
+- **Safety** - List of IP addresses that can always reach the settings pages and SSH.
+- **SSH** - Command-line terminal login to the gateway.
+- **Static IP** - A manually entered fixed IP address instead of automatic DHCP.
+- **Strict Outbound** - Allows new outbound connections only on previously used ports, DNS, Allows, Whitelist, and Trusted devices.
+- **Telemetry** - Usage and diagnostic data devices send back to manufacturers or third parties.
+- **Threat Lists** - Daily-updated lists of known malicious networks and botnet servers.
+- **Trusted** - Device policy that skips Blacklist, Threat Lists, and Geo-Blocking.
+- **Undo / Rollback Timer** - Countdown that automatically reverts a risky network change if you do not confirm it.
+- **UPnP** - Lets local devices request temporary port forwards automatically.
+- **Upstream DNS** - The external DNS server FoilGateway asks when looking up a domain.
+- **VLAN** - A virtual local network that separates groups of devices (such as Guest or IoT) on the same hardware.
+- **WAN** - The port connected toward your modem or router.
+- **Whitelist** - Domains, URLs, or IP addresses that are always allowed.
+- **WireGuard** - Built-in VPN server in Router mode for connecting to your home network from away.

@@ -4,7 +4,7 @@ Copyright (C) 2026 iBGeek
 
 ## Product
 
-**FoilGateway Network** by **iBGeek**. Version, OS, architecture, and board (when the box reports one) show on Settings → About.
+**FoilGateway Network** by **iBGeek**. Open **Settings → About** to view the installed version, OS, architecture, and board details.
 
 ## Software License
 
@@ -28,7 +28,7 @@ OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
 MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND
 NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
 LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF, OR IN CONNECTION
+OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 For commercial licensing, contact iBGeek.
@@ -40,4 +40,4 @@ For commercial licensing, contact iBGeek.
 
 ## Download Manual
 
-Use Download Manual on Help or About for a standalone copy of this manual.
+Click **Download Manual** on **Settings → Help** or **Settings → About** to save an offline HTML copy of this manual.

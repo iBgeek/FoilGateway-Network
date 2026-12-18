@@ -4,47 +4,48 @@ Copyright (C) 2026 iBGeek
 
 ## What FoilGateway Does
 
-**FoilGateway Network** - a bridge between the WAN port and the LAN port. Traffic that crosses that path can be watched, logged, and blocked. Your router still hands out addresses. The gateway gets its own address from the router.
+**FoilGateway Network** sits on your network between your internet connection and your devices. It watches, logs, and blocks unwanted traffic for everything behind its **LAN** port (switches, Wi-Fi, and devices). Anything plugged in upstream of the **WAN** port is not covered.
 
-Everything downstream of the LAN port (switches, Wi-Fi, and all devices behind FoilGateway) is protected. Anything upstream of the WAN port is not.
+You can run FoilGateway in two ways:
+
+- **Bridge (default)** - Sits between your existing router and your switch or Wi-Fi. Your router keeps handing out IP addresses while FoilGateway filters traffic.
+- **Router** - Replaces your router. FoilGateway connects to your modem, hands out IP addresses (DHCP), and adds VLANs, port forwards, WireGuard VPN, and QoS. Turn it on under **Settings → Modules**.
+
+You can also turn on the **DNS** module under **Settings → Modules** to block ads and trackers by domain name across your network.
 
 ## First Setup
 
-Open the gateway in a browser over HTTPS. The certificate is made on the box, so the browser warns once for each address. Trust it for this device, or install the gateway certificate authority from Settings → Certificates later.
+Open the gateway in a browser over HTTPS (for example `https://10.10.10.3:8443`). Your browser will show a certificate warning the first time. Continue past the warning, or install the gateway certificate later under **Settings → Certificates**.
 
-Setup steps, in order:
+Follow the setup steps in order:
 
-1. **Welcome** - shows the product name and short product description.
-2. **Admin** (first install) - creates the first sign-in name and a password of at least 10 characters.
-3. **Mode** - sets placement to Between Internet And Switch or Between Router And Switch. The gateway runs as a bridge.
-4. **Ports** - sets WAN (toward the router or modem) and one or more LAN ports. Blink flashes a socket's link light so you can identify it.
-5. **Settings Port** - sets the HTTPS port for these pages (8443 unless you choose another).
-6. **Safety** - turns Safety on and lists always-allowed IPv4 addresses. Add at least the computer you are using now. Sets what New Devices get: Normal or Local Network Only.
-7. **Review** - shows WAN, LAN, Safety, and new-device policy for confirmation.
-8. **Apply** - joins the ports into one bridge. The page must reach the gateway again. If it cannot within the rollback timer (usually about 3 minutes), the bridge comes apart and ports go back.
+1. **Welcome** - Click **Start**.
+2. **Admin** - Enter a sign-in name and a password of at least 10 characters.
+3. **Mode** - Pick where FoilGateway sits: **Between Internet And Switch** or **Between Router And Switch**.
+4. **Ports** - Pick your **WAN** port (cable to your router or modem) and one or more **LAN** ports (cable to your switch, Wi-Fi, or devices). Click **Blink** to flash a port's light so you can tell which socket it is.
+5. **Settings Port** - Pick the HTTPS port for these pages (`8443` by default).
+6. **Safety** - Leave **Management Safety** on, check that your current computer's IP address is in the list (add others separated by commas), and choose what **New Devices** get (**Normal** or **Local Network Only**).
+7. **Review** - Check your choices.
+8. **Apply** - Saves your setup and connects the ports. When the page reloads, sign in and open the **Dashboard**.
 
-After Apply you land on Done. Sign in and open the Dashboard.
+## Management Safety
 
-## Safety
+**Safety** keeps a list of computers (by IPv4 or IPv6 address) that can always open these settings pages and connect over SSH, even if a firewall mode blocks everything else. Signing in is still required.
 
-**Safety** - Safety computers can open the settings pages and connect over SSH. Both require signing in.
-
-**During setup:** Keep Management Safety On (Recommended), list always-allowed computers by IPv4 address (comma separated; the wizard fills in the computer you are on), and pick what New Devices get (Normal or Local Network Only).
-
-**Later:** Settings → Network & Access.
+To edit the list later, go to **Settings → Network & Access**.
 
 ## Undo Timer
 
-Many changes that could lock you out arm a rollback timer (often about 3 minutes). If this browser cannot reach the gateway afterwards, the change undoes itself. Those confirms link to If You Can't Reach This Page.
+Changes that could cut off your access start an undo countdown (about 3 minutes). Click **Keep** to confirm the change. If your browser loses the gateway before you confirm, the change undoes itself automatically.
 
-## After Setup
+## What to Do Right After Setup
 
-1. Sign in. Open the Dashboard.
-2. Leave Protection Mode on Audit while you watch traffic (fresh installs start in Audit).
-3. Open Devices. Name anything that shows only a maker string (Give It a Name).
-4. When you are ready to block for real, use Leave Audit · Apply Normal. A list of the settings that will change is shown with OK or Cancel. That applies the Normal protection level.
-5. Open Firewall → Best Practices if you want guided suggestions.
-6. When setup from the router side is finished, switch Who Can Open This Page to only devices behind the gateway (Settings → Network & Access).
+1. Open **Dashboard**. Fresh installs start in **Audit** mode (watches traffic and logs what would be blocked without blocking yet).
+2. Open **Devices**, click unnamed devices, and give them clear names (**Save Name**).
+3. When you are ready to start blocking, click **Leave Audit · Apply Normal** and confirm.
+4. Open **Firewall → Best Practices** to answer a few quick questions and apply recommended settings.
+5. Optional: Open **Settings → Modules** to turn on the **Router** module or the **DNS** module.
+6. When you no longer need to open settings from the router side, go to **Settings → Network & Access** and set **Who Can Open This Page** to **Only Devices Behind the Gateway**.
 
 
 # Daily Use
@@ -53,265 +54,161 @@ Copyright (C) 2026 iBGeek
 
 ## Dashboard
 
-**Dashboard** - home screen after sign-in. Status cards across the top (on or off under Settings → View):
+**Dashboard** is the home screen after sign-in. Turn individual top cards on or off under **Settings → View**.
 
-- **Mode** - current Protection Mode, and whether telemetry is blocked network-wide.
-- **Traffic Path** - In path or Not in path, and whether filtering is on.
-- **WAN Speed** / **LAN Speed** - in and out rates, two lines each.
-- **Countries Now** - countries with fresh forwarded traffic. Click for the country names.
-- **Devices Online** - count of devices seen recently.
-- **CPU Load**, **CPU Temperature** (caption only when hot), **Disk**, **Memory**
-- **Blocked Today** - packets blocked today. Click to open the log.
+- **Mode** - Current Protection Mode and whether telemetry blocking is on.
+- **Traffic Path** - Shows whether traffic is passing through the gateway and whether filtering is active.
+- **WAN Speed / LAN Speed** - Live upload and download rates.
+- **Countries Now** - Number of countries with active traffic. Click to see the list.
+- **Devices Online** - Number of devices seen recently.
+- **CPU Load, CPU Temperature, Disk, Memory** - Gateway hardware status.
+- **Blocked Today** - Total packets blocked today. Click to open today's blocked entries in **Capture Log**.
 
-Below the cards are the map and the connections table. Connections are observed tracking entries; a listed connection alone does not prove that packets are still passing.
+Below the cards are the **Map** and the live **Connections** table.
 
 ### Map
 
-**Map** - shows traffic and stopped connection attempts by location.
+Shows active traffic or recent blocked attempts by country.
 
-- **Traffic Only** - shows traffic currently passing through the gateway. Selected when you open the Dashboard. Hovering a dot shows its current speed in bytes per second.
-- **Blocked Connection Attempts** - shows recently logged stopped attempts. Counts cover the last one to two minutes.
-
-Only one mode is On. Hover over a location for devices, destinations and direction. Traffic counts show active device/address paths.
-
-**Buttons:**
-
-- **Pause Motion** - stops the map animation.
-- **Play Motion** - starts the map animation.
-- **Full Screen** - expands the map. Press Escape to leave full screen.
-
-**Using it:** Open Dashboard and choose a map mode. Traffic updates every few seconds. Quiet paths disappear as samples refresh. Public addresses with a known location appear on the map. Device uptime and FoilGateway uptime stay in the sidebar.
+- **Traffic Only** - Shows live traffic passing through the gateway. Hover over a dot to see devices, destinations, direction, and speed.
+- **Blocked Connection Attempts** - Shows blocked attempts from the last 1 to 2 minutes.
+- **Pause Motion / Play Motion** - Pauses or resumes the map animation.
+- **Full Screen** - Expands the map. Press `Esc` to exit.
 
 ### Alerts
 
-Alerts show things that still need attention, such as a new device, an allowed threat-list match in Audit, or a filtering failure. Already stopped traffic does not create a suspicious, new-port or volume-spike warning. Resolved warnings leave Alerts and Needs a Look. Raw history remains under Capture Log → All, and stopped attempts remain under Blocked.
+Alerts list items that need attention, such as a new device, an Audit match, or a rule problem.
 
-**Clear** on an alert row takes it off the dashboard. **Clear All Shown** clears every alert the list shows right now, so search or filter first to clear only those; it asks before it clears. Cleared alerts stay in the Capture Log, marked handled. Only alerts can be cleared, and only by users allowed to mark alerts handled.
-
-On a blocked, audit, or alert line with a device, address and port, **Mark Handled** and **Keep It Blocked** stop further alerts for that exact device, address and port. The history stays in the Capture Log. A later attempt to a different port or address still alerts. **Hear About This Again** on that line starts alerts for it again. Changing the device's policy, or using Allow or a list change for that address, does the same.
-
-Refused calls show as one alert per user per 10 minutes, with the count. Each refused call is in the Capture Log. Old port observations without an outcome stay unclassified unless matching inbound drop evidence or a handled decision is available; they are not assumed stopped.
-
-### Blocked Today
-
-The number is every packet the gateway dropped today, counted by the kernel. It includes drops beyond the log's limit of 20 lines a second, so it can be higher than the number of rows in the Capture Log. If the count can't be read, the card shows the logged count instead. It does not turn high block volume into an attack warning. Click it to open today's blocked rows in the Capture Log.
+- **Clear** - Removes one alert from the Dashboard (it stays in **Capture Log**).
+- **Clear All Shown** - Clears every alert currently shown in the list. Filter first if you only want to clear a subset.
+- **Mark Handled / Keep It Blocked** - Stops repeat alerts for that exact device, address, and port.
+- **Hear About This Again** - Turns alerts back on for that device, address, and port.
 
 ## Devices
 
-**Devices → All Devices** - everything FoilGateway has seen. Search, filter (Online, New, Blocked or Local Network Only, Trusted), and sort. Scroll loads more in batches of 100.
+Go to **Devices → All Devices** to see every device on your network. Use the search box and filters (**Online**, **New**, **Blocked or Local Network Only**, **Trusted**) to find a device.
 
-Each row shows a label, address, maker when known, policy label, and optional new / telemetry blocked labels. Unnamed devices get Give It a Name.
+Click any device to manage it:
 
-Open a device for:
-
-- **Policy** - Trusted, Normal, Local Network Only, or Block All.
-- **Audit** - lets that device's traffic through while writing down what would have been blocked.
-- **Telemetry** - stops known telemetry for this device only.
-- **Websites and Addresses** - Block It (default) or Allow It per entry.
-- **Connections Now** - live connections for that device.
-- **More** - Forget, Block All, and related actions.
+- **Name** - Type a name and click **Save Name**.
+- **Policy** - Choose **Trusted**, **Normal**, **Local Network Only**, or **Block All**, then confirm.
+- **DHCP Reservation** (when Router module is on) - Tick **Reserve** to always give this device the same IP address.
+- **VLAN** (when Router module is on and multiple VLANs exist) - Move the device to a different VLAN.
+- **QoS Priority** (when Router module is on) - Set priority to **Highest**, **High**, **Normal**, or **Low**.
+- **Telemetry** - Choose **Follow Firewall**, **Always Block**, or **Never Block**.
+- **DNS Blocklists** (when DNS module is on) - Tick which blocklists apply to this device, or pause DNS blocking for **15 Min**, **1 Hour**, or **Until I Resume**.
+- **Audit** - Put just this device in Audit mode to log what would be blocked without stopping it.
+- **Websites and Addresses** - Add entries to **Block It** or **Allow It** for this device only.
+- **Connections Now** - View live connections for this device.
+- **Ports** - Jump to **Port Settings For This Device**.
+- **More** - Forget the device or block it immediately.
 
 ## Troubleshooter
 
-**Devices → Troubleshooter** - shows why a device's traffic is being blocked and lets you allow it.
+Use **Devices → Troubleshooter** when an app or website stops working on a device.
 
-Pick a device, then choose a filter beside the device picker:
-
-- **All attempts** - shows stopped attempts and traffic allowed during Audit.
-- **Stopped only** - shows traffic FoilGateway blocked.
-- **Audit allowed only** - shows traffic that Audit let through and would otherwise have blocked.
-
-The page shows status notes, a likely-cause strip when one is known, and Allow actions beside that line. Stopped and Audit-allowed attempts stay on separate lines, even for the same address. Blocked apps can be allowed from here.
+1. Pick the device from the list.
+2. Choose a filter: **All attempts**, **Stopped only**, or **Audit allowed only**.
+3. Check the likely-cause line at the top.
+4. Click **Allow** beside the blocked site, address, or port to let it through.
 
 ## Capture Log
 
-**Capture Log** - searchable history of blocks, device events, alerts, audit rows, DHCP, settings changes, and list downloads.
+Go to **Capture Log** to search and download past events.
 
-Filters: Needs a Look; kind (All, Blocked, Devices, Alerts, Audit, DHCP, Settings, Downloads); search; Today; date range; sort; Download.
-
-Retention and download controls also sit under Settings → Capture Log.
+- Filter by **Needs a Look**, event kind (**All**, **Blocked**, **Devices**, **Alerts**, **Audit**, **DHCP**, **Settings**, **Downloads**), search text, **Today**, or a custom date range.
+- Click **Download** to export matching rows.
+- Change how many days of history are kept under **Settings → Capture Log**.
 
 
 # Protection
 
 Copyright (C) 2026 iBGeek
 
-## Firewall Home
+## Firewall Status
 
-**Firewall → Status** shows:
-
-- **Protection** - Protection Mode and Protection Level.
-- **Hardening settings** - Threat Lists, Telemetry Block, Encrypted DNS (DoT 853), Strict Outbound, Block VPN Ports, Block IPv6, Whitelist Expiry, Stronger Identity, Deeper Detection, Remote Desktop Outside, Remote Desktop On LAN.
-- **Network Health**
-  - **In Path** - Yes when traffic is crossing the gateway; Not Yet when it is not.
-  - **Filtering** - On when filtering rules are loaded; Off when they are not.
-  - **Bridge** - Up when the bridge is up; None when there is no bridge.
-  - **Settings Reachable From** - Local Network Only, or Home Network Or Router Side.
-  - **Pending Undo** - the change waiting to be kept and seconds left, or None.
-  - **Device uptime** and **FoilGateway uptime**.
-
-When Threat Lists or Block Encrypted DNS (Port 853) are On, a notice about encrypted DNS on port 443 appears. Some apps still use encrypted DNS on port 443. FoilGateway often misses those names. Names already on your lists still become address blocks. When Block Encrypted DNS is On, the notice also states that encrypted DNS on port 853 is blocked.
+Go to **Firewall → Status** to see your current **Protection Mode**, **Protection Level**, **Hardening** switches, and **Network Health** (In Path, Filtering, Bridge, Settings Reachable From, Pending Undo, and uptime).
 
 ## Protection Mode
 
-**Protection Mode** - sets how much traffic is allowed to and through the gateway.
+Go to **Firewall → Protection Mode** to choose how the gateway handles traffic, then confirm the change:
 
-- **Normal** - applies the Normal protection level. Settings can be changed afterward.
-- **Audit** - lets all traffic through and logs what would have been blocked. Safety rules still apply. Fresh installs start here.
-- **Local Network Only** - blocks traffic between the LAN and the internet. Devices can still reach FoilGateway. Trusted devices are included.
-- **Block Everything** - blocks all traffic to and through the gateway. Safety computers can open the settings pages and connect over SSH. Both require signing in.
+- **Normal** - Blocks traffic according to your active Protection Level, lists, geo-blocking, and ports.
+- **Audit** - Lets all traffic through and logs what would have been blocked. Fresh installs start here.
+- **Local Network Only** - Blocks all internet traffic while keeping local network access to the gateway. Applies to Trusted devices too.
+- **Block Everything** - Stops all traffic to and through the gateway. Only Safety computers can reach the settings page and SSH. Requires typing `BLOCK` to confirm.
 
-**Changing the mode:** Firewall → Protection Mode, choose a mode. A list of the settings that will change is shown with OK or Cancel. Block Everything also asks you to type BLOCK.
-
-**Leave Audit · Apply Normal** applies the Normal protection level. A list of the settings that will change is shown with OK or Cancel.
+To leave Audit and start normal protection, click **Leave Audit · Apply Normal** and confirm.
 
 ## Protection Levels
 
-**Protection Level** - a named set of Hardening settings. Applying a level also sets Protection Mode to Normal.
+Go to **Firewall → Protection Levels** to apply a preset group of Hardening settings (this also sets Protection Mode to **Normal**):
 
-- **Normal** - Threat Lists On, Block All Telemetry Off, Block Encrypted DNS (Port 853) Off, Whitelist Expiry On, Strict Outbound Off, Block VPN Ports Off, Block IPv6 Off. Remote Desktop from outside is blocked. Remote Desktop on the LAN is allowed.
-- **FortNox** - the Normal settings, plus Block Encrypted DNS (Port 853) On, Block All Telemetry On, Strict Outbound On, and Remote Desktop on the LAN blocked.
-- **Custom** - at least one Hardening setting differs from Normal and from FortNox.
+- **Normal** - Threat Lists On, Whitelist Expiry On, Remote Desktop from outside blocked, Remote Desktop on LAN allowed. All other hardening switches Off.
+- **FortNox** - Everything in Normal, plus Block All Telemetry On, Block Encrypted DNS (Port 853) On, Strict Outbound On, and Remote Desktop on LAN blocked.
+- **Custom** - Shown automatically when you change any individual Hardening switch.
 
-**Applying a level:** Firewall → Protection Levels, Review And Apply. A list of the settings that will change is shown with OK or Cancel. Reset To Normal applies the Normal level the same way. Settings can be changed afterward under Hardening.
+Click **Review And Apply** to preview the changes and confirm. Click **Reset To Normal** to return to the Normal preset.
 
 ## Hardening
 
-**Hardening** - the individual settings that Normal and FortNox set. Changing one moves the Protection Level to Custom.
+Go to **Firewall → Hardening** to turn individual protections on or off:
 
-**Opening it:** Firewall → Hardening.
-
-**Block All Telemetry** - stops known tracking and telemetry addresses for every device, both ways.
-
-- **On** - those addresses are blocked.
-- **Off** - telemetry addresses pass unless a device has its own telemetry block.
-
-**Threat Lists** - stops known bad networks (Spamhaus DROP and DROPv6) and botnet servers (abuse.ch Feodo), both ways. Lists download about once a day.
-
-- **On** - threat list addresses are blocked.
-- **Off** - connections to threat-list addresses pass unless another rule stops them.
-
-**Block Encrypted DNS (Port 853)** - stops DNS over TLS on port 853. Off by default and in the Normal protection level. On in FortNox. It applies to every device, including Trusted devices, Whitelist addresses and Allows.
-
-- **On** - port 853 is blocked through the gateway. Devices set to require DNS over TLS (for example Android Private DNS set to a provider name) cannot look up names.
-- **Off** - port 853 passes through the gateway.
-
-**Strict Outbound** - devices can start new connections only for DNS, the ports they were already using when it was turned on (the last 30 days), their own Allows, the Whitelist, and Trusted devices. Anything new, such as a new app using a different port, is blocked until you add an Allow on the Troubleshooter (Allow This Address). Black, Threat, Country, VPN and DoT blocks still apply to the ports kept open. Turning it on shows how many ports stay open and asks first. Turning it off and on again takes a fresh list.
-
-- **On** - new outbound that matches no rule is blocked. Blocked apps can be allowed from Devices → Troubleshooter.
-- **Off** - new outbound follows Whitelist, Blacklist, threat lists, geo, Ports, and the other Hardening settings only.
-
-**Block VPN Ports** - stops VPNs that use their standard ports: WireGuard (UDP 51820), OpenVPN (UDP 1194) and IPsec (UDP 500 and 4500). It does not stop every VPN: many VPN apps use other ports, such as 443, and still work. It applies to every device, including Trusted devices, Whitelist addresses and Allows.
-
-- **On** - those ports are blocked through the gateway.
-- **Off** - those ports pass through the gateway.
-
-**Block IPv6** - controls IPv6 through the gateway onto the LAN. Default Off.
-
-- **On** - no IPv6 traffic is forwarded across the gateway, including neighbour discovery and DHCPv6. Neighbour discovery to the gateway itself still works for local management.
-- **Off** - IPv6 is allowed through the gateway with the same hardening that applies to IPv4.
-
-**Whitelist Expiry For Auto Allows** - time limit for Allows created from Audit or the Troubleshooter. Default Off.
-
-- **On** - Allows for an address expire after 30 days. Opening a port for a device, or taking an entry off its deny list, never expires, so those show a single Allow button.
-- **Off** - those Allows stay until you remove them.
-
-**Allow · Permanent** - creates an Allow that stays until you remove it, whether Whitelist Expiry is On or Off.
-
-**Stronger Device Identity** - when a phone switches to a new private MAC address, it keeps its earlier name sooner: once the old address has been quiet for 30 seconds instead of 60. It matches by the same IP address or host name. The device's setting is not copied. Default Off.
-
-- **On** - those hints are used for returning devices.
-
-**Deeper Detection** - looks for port sweeps and repeated TCP connection failures in traffic passing through the gateway. Default Off.
-
-- **On** - checks forwarded TCP connections for port sweeps, repeated connection failures and fan-outs (one port tried across many addresses).
-- **Off** - stops new checks and clears pending attempts. Capture Log history stays.
-
-A port sweep is twelve different ports tried on one remote address within sixty seconds. Repeated connection failures are eight refused or unanswered attempts to one service within sixty seconds. A fan-out is one port tried on twenty or more different addresses within sixty seconds, with every attempt refused or unanswered: the way worms and network scans spread. An unanswered attempt has had no observed connection reply for ten seconds while observation is healthy. Retransmissions count as the same attempt. Detection checks up to about 500 new connections at a time. A burst bigger than that, such as a fast scan, is too much to check one by one: alerts already found stay, and one possible-scan alert names the device and remote address that sent the most (at most one per source per hour).
-
-Already blocked traffic and traffic covered by an Allow, Trusted, Whitelist, infrastructure or open-port rule are excluded. Traffic allowed by Audit is still checked.
-
-**Observation** - the current state, shown below the switch. Watching means observation is active. A degraded or unavailable state includes a message about the problem. Interrupted observation clears pending checks.
-
-New warnings for the same subject have a five-minute cooldown. A later successful reply resolves the matching failed attempt. Alerts show the attempts still needing attention; Capture Log keeps the original record.
-
-**Using it:** Firewall → Hardening, Deeper Detection. Default Off.
-
-**New Devices** - what a device gets the first time its MAC shows up. The device is flagged as new either way.
-
-- **Normal** - the device starts with the Normal device policy.
-- **Local Network Only** - the device starts with the Local Network Only device policy.
+- **Block All Telemetry** - Blocks known tracking and diagnostic addresses for all devices, both ways.
+- **Threat Lists** - Blocks known malicious networks and botnet servers (updated daily), both ways.
+- **Block Encrypted DNS (Port 853)** - Blocks DNS over TLS on port 853 for all devices (including Trusted and Whitelisted). Devices set to require Private DNS / DoT will stop resolving names while this is On.
+- **Strict Outbound** - Allows new outbound connections only for DNS, ports your devices used in the last 30 days, device Allows, Whitelist entries, and Trusted devices. New apps using other ports are blocked until you allow them in **Devices → Troubleshooter**. Turning it off and back on refreshes the learned port list.
+- **Block VPN Ports** - Blocks standard VPN ports: WireGuard (`UDP 51820`), OpenVPN (`UDP 1194`), and IPsec (`UDP 500` and `4500`) for all devices. VPNs using other ports (such as `443`) still work.
+- **Block IPv6** - Blocks all IPv6 traffic crossing the gateway. Local IPv6 access to the gateway itself stays working.
+- **Whitelist Expiry For Auto Allows** - Automatically removes Allows created from Audit or the Troubleshooter after 30 days. Use **Allow · Permanent** when you want an Allow to stay until you remove it.
+- **Stronger Device Identity** - Re-matches phones and devices that rotate their private MAC address using their IP address or hostname. Does not copy the device's policy.
+- **Deeper Detection** - Watches forwarded TCP traffic for port sweeps, repeated failed connections, and network scans, and raises alerts when seen. Check the **Observation** line under the switch to verify it is watching.
+- **New Devices** - Sets the starting policy for newly seen devices: **Normal** or **Local Network Only**.
 
 ## Other Traffic
 
-**Other Traffic** - frames that aren't IP, such as LLDP, Spanning Tree, 802.1X or Wake-on-LAN. The page lists each type seen, which devices sent it, how many packets and how much data, and when it was last seen. Hover over Sent By to see each device's own counts.
+Go to **Firewall → Other Traffic** to see non-IP network traffic (such as LLDP, Spanning Tree, 802.1X, or Wake-on-LAN).
 
-- **Allowed** - the default for every type. Click to block it; a confirmation lists the devices that use it.
-- **Blocked** - every port drops the type, both ways. Click to allow it again.
-
-IPv4, IPv6, ARP, VLAN and PPPoE aren't listed because the IP rules already check them. Block Everything blocks every type. The first time a device sends a new type, the Log gets a note.
-
-**Opening it:** Firewall → Other Traffic.
+- Every type starts **Allowed**.
+- Click a type to switch it to **Blocked** (drops it both ways on all ports) or back to **Allowed**.
 
 ## Best Practices
 
-**Best Practices** - Firewall → Best Practices. You will be presented with several questions. After which you will be given a list of best practices that match your answers and an opportunity to instate those changes or ignore the recommendations.
+Go to **Firewall → Best Practices**, answer the short questions about your network, and review the tailored recommendations. Apply the ones you want or dismiss them.
 
 ## Geo-Blocking
 
-**Geo-Blocking** - stops traffic to and from ticked countries, both ways. Trusted devices skip geo-blocking.
+Go to **Firewall → Geo-Blocking** and tick any country you want to block in both directions. Changes apply as you tick. Trusted devices skip geo-blocking.
 
-**Using it:** Firewall → Geo-Blocking. Tick a country to block it. Changes apply as you tick. Country blocking needs the location database. If the database is Off, the page links to Settings → Time and Location.
+If the location database is off, follow the link on the page to **Settings → Time and Location** to turn it on.
 
 ## Whitelist and Blacklist
 
-**Whitelist** - always lets the listed hosts, URLs, or addresses through. Whitelist beats telemetry blocks, Blacklist, threat lists, and countries. Local Network Only and Block Everything still apply when a Whitelist entry is present. Names are looked up again every few minutes. A name becomes the addresses it resolves to, and an address not seen for 30 days is dropped. Sites on shared servers (big hosting and CDN companies) can share addresses, so listing one can also block or allow another site on the same servers; the list says when two listed sites share addresses. When Whitelist Expiry is On, Allows created from Audit or the Troubleshooter expire after 30 days unless you used Allow · Permanent.
+- **Whitelist** (**Firewall → Whitelist**) - Always allows the listed domains, URLs, or IP addresses. Overrides telemetry blocks, Blacklist, threat lists, and Geo-Blocking (but not Local Network Only or Block Everything).
+- **Blacklist** (**Firewall → Blacklist**) - Always blocks the listed domains, URLs, or IP addresses in both directions. Trusted devices skip the Blacklist.
 
-**Blacklist** - always stops the listed hosts, URLs, or addresses, both ways. Trusted devices skip the Blacklist.
-
-**Editing lists:** Firewall → Whitelist or Firewall → Blacklist.
+Domain names are re-checked every few minutes. If two listed sites share servers, the page shows a note.
 
 ## Audit
 
-**Audit** - while Audit is on for the whole network or for one device, the list shows traffic that would have been blocked but was let through.
+Go to **Firewall → Audit** while Audit mode is active for the network or a device to review traffic that would have been blocked.
 
-**Buttons on each row:**
-
-- **Allow · Permanent** - keeps that destination allowed. The Allow stays until you remove it.
-- **Mark Handled** - marks those lines as looked at without allowing anything. When Audit is off, the normal rules block that destination again.
-
-**Leave Audit · Apply Normal** applies the Normal protection level. A list of the settings that will change is shown with OK or Cancel.
-
-**Opening it:** Firewall → Audit.
+- **Allow · Permanent** - Keeps that destination allowed after you leave Audit.
+- **Mark Handled** - Marks the entry reviewed without allowing it (normal rules will block it once Audit ends).
+- **Leave Audit · Apply Normal** - Turns off Audit and applies the Normal protection level.
 
 ## Rules as Loaded
 
-**Rules as Loaded** - shows the live rules FoilGateway has loaded.
-
-**Opening it:** Firewall → Rules as Loaded.
+Go to **Firewall → Rules as Loaded** to view the live firewall rules currently active on the gateway (useful for support).
 
 ## Device Policies
 
-**Device Policy** - per-device setting on the device page.
+Set a device's policy on **Devices → All Devices**:
 
-- **Trusted** - skips Blacklist, threat lists, and countries. Telemetry blocking can still apply. Local Network Only and Block Everything still apply at the network level.
-- **Normal** - follows the network Protection Mode, Hardening settings, Whitelist, Blacklist, threat lists, geo-blocking, and Ports.
-- **Local Network Only** - that device cannot reach the internet through the gateway.
-- **Block All** - that device is cut from traffic to and through the gateway.
-
-## DNS Proxy (Addon)
-
-A DNS Proxy addon for FoilGateway Network is in development and will be available in the future.
-
-**Fits when**
-
-- You have no DNS filter such as Pi-hole and want FoilGateway to own DNS filtering and learn which names devices look up.
-- Clients resolve over HTTPS on port 443, so ordinary DNS on port 53 never shows those names to FoilGateway.
-
-**Already covered when**
-
-- You already run a DNS filter such as Pi-hole.
-- LAN↔WAN blocking alone is enough (threat lists, telemetry addresses, ports, geo, Strict Outbound).
+- **Trusted** - Skips Blacklist, threat lists, and Geo-Blocking. Telemetry blocking and network-wide modes still apply.
+- **Normal** - Follows all network protection settings, lists, Geo-Blocking, and Ports.
+- **Local Network Only** - Blocks internet access for this device while keeping local access.
+- **Block All** - Blocks all traffic to and through the gateway for this device.
 
 
 # Ports
@@ -320,209 +217,352 @@ Copyright (C) 2026 iBGeek
 
 ## What Ports Control
 
-**Ports** - whether the router side (WAN) may start connections into your devices on a TCP or UDP port, and whether your devices may start those ports toward the router side. A device's own setting wins over the Global setting for that port. The Global tab shows how many devices have their own setting.
+**Ports** controls whether connections on a specific TCP or UDP port are allowed into or out of your devices across the gateway.
 
-In Normal and Audit, these choices apply. In Local Network Only or Block Everything, those modes block traffic to and through the gateway; the Ports page shows a notice.
+- **Incoming** - A connection started from the internet / WAN side toward a device behind FoilGateway.
+- **Outgoing** - A connection started by a device behind FoilGateway toward the internet / WAN side.
+- Unset ports default to **Block Incoming**.
+- A device's own port setting overrides the **Global** setting.
+- In **Local Network Only** or **Block Everything** mode, all traffic is blocked regardless of port settings.
 
 ## Global and Per Device
 
-- **Global** - one setting for every device on that port.
-- **Per Device** - every device listed; open a row for overrides. Filter All / With Own / Same as Global. Same as Global clears an override.
-
-Per-device choices: Same as Global, Allow, Block Incoming, Block Outgoing, Block Both.
+- **Ports → Global** - Sets one rule for all devices on each port. Shows if any individual devices override that port.
+- **Ports → Per Device** - Sets rules for one device at a time. Filter by **All**, **With Own**, or **Same as Global**. Choose **Same as Global** to clear a device override.
 
 ## Choices
 
-"Incoming" means the internet (router side) starting a connection to a device behind FoilGateway. "Outgoing" means a device behind FoilGateway starting a connection out to the internet (router side).
+- **Allow** - Open both ways (incoming and outgoing).
+- **Block Incoming** - Blocks connections started from outside; your devices can still connect out.
+- **Block Outgoing** - Blocks your devices from starting connections out; incoming stays open.
+- **Block Both** - Closed in both directions.
 
-- **Allow** - open both ways.
-- **Block Incoming** - the internet cannot start connections to your devices on that port. Your devices can still connect out.
-- **Block Outgoing** - your devices cannot start connections out on that port. Incoming stays open, so the internet can still connect in. To close the port both ways, choose **Block Both**.
-- **Block Both** - closed both ways.
-
-Hover over a choice to see what it does.
-
-FoilGateway only controls traffic that passes through it. Devices behind it talk to each other through your switch or Wi-Fi, so these choices never block one of your devices from reaching another.
-
-Unset ports are treated as Block Incoming until you set them.
-
-**Adding a port:** Add a Port by Hand (protocol + number + choice). Custom ports can be removed.
-
-## WAN and LAN
-
-**WAN** - the port toward your router or modem. **LAN** - toward your switch, Wi-Fi, and devices. From the router side means something on the WAN side of FoilGateway trying to reach in.
+To add a port not shown in the list, click **Add a Port by Hand**, enter the protocol (`TCP` or `UDP`), port number, and choice, then save. Custom ports can be removed at any time.
 
 ## Remote Desktop (TCP 3389)
 
-Remote Desktop from outside starts blocked. Devices behind the LAN port can still use it. FortNox also blocks Remote Desktop from your devices to the router side and between devices on different gateway ports. Devices on the same switch or Wi-Fi reach each other directly, so FoilGateway cannot block Remote Desktop between them.
-
-**Opening it for one device:** Ports, that device, set the port as needed.
+- **Normal** blocks Remote Desktop from outside and allows it behind the LAN port.
+- **FortNox** also blocks Remote Desktop from your devices toward the WAN side and between devices on different gateway ports.
+- To allow Remote Desktop for one device, open **Ports → Per Device**, select the device, and set **TCP 3389**.
 
 ## Risky Ports and Alerts
 
-Other ports show risk notes when known. When a new port shows up in traffic, the Dashboard can alert. Open Ports or the Troubleshooter from the alert.
+Known risky ports display a warning note. When a new port appears in traffic, the Dashboard can raise an alert with a direct link to **Ports** or **Troubleshooter**.
 
-## Placement
 
-Everything downstream of the LAN port (switches, Wi-Fi, and all devices behind FoilGateway) is protected. Anything upstream of the WAN port is not.
+# Router
+
+Copyright (C) 2026 iBGeek
+
+## Turning On the Router Module
+
+Turn on **Router** when you want FoilGateway to replace your existing router and hand out IP addresses on your network.
+
+1. Go to **Settings → Modules** and click **Turn On Router**.
+2. Follow the 5-step wizard:
+   - **Check** - Confirms your WAN and LAN ports are ready.
+   - **WAN** - Pick how your internet connects (**DHCP**, **Static IP**, or **PPPoE**).
+   - **DHCP** - Pick your LAN IP address and the IP range to hand out to devices.
+   - **Review** - Check all settings before switching.
+   - **Switch Over** - Applies Router mode and starts a 5-minute countdown.
+3. Move your modem cable to FoilGateway's **WAN** port if needed, open the new LAN address shown on screen, sign in, and click **Keep Router Mode**. If you do not confirm before the timer ends, FoilGateway returns to Bridge mode automatically.
+
+To turn Router off later, go to **Settings → Modules** and switch **Router** off.
+
+## Overview
+
+Go to **Router → Overview** to see your WAN link and IP addresses, active DHCP leases, VLAN count, port forwards, WireGuard peers, and SQM status at a glance.
+
+## WAN (Internet Connection)
+
+Go to **Router → WAN** to configure your internet connection:
+
+- **IPv4 Connection Type** - Choose **DHCP** (most home connections), **Static IP** (enter IP, subnet, gateway, and DNS from your ISP), or **PPPoE** (enter ISP username and password). Set **VLAN Tag** or **MTU** only if your ISP requires them, then click **Save**.
+- **IPv6** - Choose **Automatic (DHCPv6-PD)**, **Static**, or **Off**, then click **Save**.
+- **Second WAN (Multi-WAN)** - To use a second internet line, first assign a **WAN 2** port under **Settings → Network & Access**. Then on **Router → WAN**, choose:
+  - **Failover** - Uses WAN 1 normally and switches to WAN 2 automatically if WAN 1 goes down.
+  - **Load Balance** - Shares traffic across both lines according to the weights you set.
+
+### WAN Status Notices
+
+- **Double NAT** - Another router is still sitting ahead of FoilGateway. Put your ISP modem/router into Bridge Mode if you need port forwards or VPN to work cleanly.
+- **CGNAT** - Your ISP shares one public IP among customers. Incoming port forwards and WireGuard VPN cannot be reached from the internet on CGNAT.
+- **169.254.x.x address** - FoilGateway received no IP from the modem. Check the WAN cable and restart the modem.
+
+## DHCP and Leases
+
+Go to **Router → DHCP** to control local IP addresses:
+
+- **DHCP Server** - Set your gateway **LAN IP**, **Subnet**, **Start / End** address range, **Lease Time**, and **DNS Server**, then click **Save**.
+- **DHCP Leases** - Lists every device with an IP lease. Click **Reserve** to always give a device the same IP address, or **Remove Reservation** to make it automatic again. You can also set a reservation on a device's own page under **Devices**.
+
+## VLANs
+
+Go to **Router → VLANs** to separate devices onto isolated networks (for example, Main, Guest, and IoT).
+
+### Add or Edit a VLAN
+
+1. Click **Add VLAN**.
+2. Enter a **VLAN ID** (`2` to `4094`), a **Name**, and a **Subnet / Gateway IP**.
+3. Choose whether **DHCP** is on for this VLAN and assign ports (tagged or untagged).
+4. Click **Save**.
+
+Use **Edit** or **Remove** on any custom VLAN row.
+
+### Inter-VLAN Rules
+
+Use the **Inter-VLAN Rules** grid to control whether devices on one VLAN can reach another VLAN. Click a cell to switch between **Allow** and **Block**.
+
+### DNS Filtering By VLAN
+
+When the **DNS** module is on, tick which VLANs should use FoilGateway DNS filtering.
+
+## Port Forwards, UPnP, and NAT Loopback
+
+Go to **Router → Port Forwards** to let incoming internet traffic reach a specific device on your network:
+
+1. Click **Add Forward**.
+2. Enter a **Name**, **Protocol** (`TCP`, `UDP`, or `TCP + UDP`), **External Port** (or range), **Internal IP** (or pick a device), and **Internal Port**.
+3. Click **Save**.
+
+Toggle any forward on or off, or click **Remove** to delete it.
+
+- **UPnP** - Turn on to let devices (such as game consoles) open temporary port forwards automatically. Active UPnP mappings appear below the switch.
+- **NAT Loopback** - Turn on so devices inside your home network can open your forwarded services using your public IP address or domain name.
+
+## WireGuard VPN
+
+Go to **Router → VPN** to connect to your home network securely when away.
+
+### Set Up the Server
+
+1. Turn **WireGuard** on.
+2. Enter the **Listen Port** (`51820` default) and your **Public Endpoint** (your public IP address or dynamic DNS hostname).
+3. Click **Save**.
+
+### Add a Device (Peer)
+
+1. Click **Add Peer**.
+2. Enter a name (for example `Phone` or `Laptop`) and choose **All Traffic** (sends all internet traffic through home) or **Home Network Only** (only reaches home devices).
+3. Click **Save**.
+4. On a phone or tablet, scan the **QR Code** in the WireGuard app. On a computer, click **Download Config** and import the file into WireGuard.
+
+You can turn a peer off or **Remove** it at any time.
+
+## QoS and SQM
+
+Go to **Router → QoS** to keep video calls, gaming, and browsing smooth when someone downloads or uploads large files.
+
+### Smart Queue Management (SQM)
+
+1. Turn **SQM** on.
+2. Either click **Auto-Tune** to measure your internet speed and fill in limits automatically, or type your **Download** and **Upload** speeds (about 90% to 95% of your real connection speed) and click **Save**.
+3. Check **Latency Under Load** to see responsiveness while traffic is running.
+
+### Device Priorities
+
+Set any device to **Highest**, **High**, **Normal**, or **Low** priority. You can also change a device's priority on its own page under **Devices**.
+
+
+# DNS
+
+Copyright (C) 2026 iBGeek
+
+## Turning On the DNS Module
+
+Go to **Settings → Modules** and turn **DNS** on. A **DNS** tab appears in the top navigation bar.
+
+## Overview
+
+Go to **DNS → Overview** to view total lookups today, percentage blocked, active blocklists, top blocked domains, and top devices.
+
+### Pause Blocking
+
+If a website or app is broken by a blocklist and you need it immediately, click **15 Min**, **1 Hour**, or **Until I Resume** under **Pause Blocking**. Click **Resume** to turn blocking back on early.
+
+You can also pause DNS blocking for a single device on its page under **Devices**.
+
+## Query Log
+
+Go to **DNS → Query Log** to see the newest 500 domain lookups from your devices.
+
+- Filter by search text, device, or result (**All**, **Allowed**, **Blocked**).
+- Click **Allow** on any blocked row to whitelist that domain immediately.
+- Click **Block** on any allowed row to block that domain immediately.
+
+## Blocklists
+
+Go to **DNS → Blocklists** to manage domain blocklists (ads, trackers, malware).
+
+### Add Blocklists
+
+- **Quick start** - Click **Add Starter Set (StevenBlack, OISD Small)** to add a ready-to-use set.
+- **Add your own** - Paste a list URL (hosts file, domain list, or Adblock format), add an optional name, and click **Add List**.
+
+### Manage Blocklists
+
+- Lists update automatically once per day.
+- Click **Update** on a single list or **Update All Now** to fetch fresh copies immediately.
+- Click **Turn off**, **Turn on**, or **Remove** on any list.
+- To pick which blocklists apply to a specific device, open that device under **Devices → All Devices**.
+
+## Upstreams
+
+Go to **DNS → Upstreams** to choose which DNS servers FoilGateway asks when looking up uncached domains.
+
+### Add an Upstream
+
+1. Pick a provider from the dropdown, or choose **Other server, by IP address**.
+2. Pick a protocol: **Plain**, **DNS over TLS**, or **DNS over HTTPS**.
+3. If using a custom encrypted server, enter its IP address and TLS certificate name.
+4. Click **Add**.
+
+Use **Turn off**, **Turn on**, or **Remove** on any upstream row.
+
+### Lookup Security
+
+- **DNSSEC** - Verifies signed DNS answers and drops invalid ones.
+- **Encrypted Only** - Skips Plain upstreams so all lookups stay encrypted.
+- **Which Upstream Answers** - Choose **Share the Load**, **Fastest**, or **In Order**.
+
+## Local Records and Conditional Forwarding
+
+Go to **DNS → Local Records**:
+
+- **Local Records** - Give local devices easy names (like `nas.home`). Enter the name, pick `A` (IPv4), `AAAA` (IPv6), or `CNAME` (alias), enter the IP or target name, and click **Add**. Click **Edit** or **Remove** to update existing records.
+- **Conditional Forwarding** - Send lookups for a specific domain or IP range to a chosen DNS server (such as a work network or another router). Enter the domain or range and the server IP, then click **Add**.
+
+## DNS Settings
+
+Go to **DNS → DNS Settings**:
+
+- **How Devices Use FoilGateway DNS**:
+  - In Bridge mode, this stays on **Caught** (FoilGateway answers all port 53 lookups automatically, even on devices with a hard-coded DNS server).
+  - In Router mode, choose **Handed Out** (given to devices via DHCP), **Caught** (catches port 53 lookups), or **Both**.
+- **Cache** - Turn on to speed up repeat lookups. Set **Cache Size** and click **Save**, or click **Flush Cache** to clear saved answers.
+- **Rate Limit** - Slows down and flags any device that exceeds the queries-per-minute limit.
+- **Keep Query Log** - Choose **1 Day**, **7 Days**, or **30 Days**.
+- **Block Encrypted DNS (Port 853)** - Blocks DNS over TLS on port 853 so devices cannot bypass DNS blocking.
+- **DNS Rebinding Protection** - Blocks public domain names from returning private local IP addresses. Add trusted domain exceptions (one per line) and click **Save** if a local service needs one.
+- **Restart DNS** - Restarts the DNS service if needed.
+- **Encrypted DNS in Browsers** - Follow the on-page steps to turn off Secure DNS / DoH in Chrome, Edge, Firefox, Safari, iOS, or Android so those apps use FoilGateway DNS.
 
 
 # Settings
 
 Copyright (C) 2026 iBGeek
 
-**Settings** - gateway configuration. Sub-topics, in order: Network & Access, Certificates, Time and Location, Capture Log, Users, Notifications, View, Setup, Updates, Help, About (always last). The API Reference opens from Users.
+Open **Settings** from the top bar. Pages in order: **Network & Access**, **Certificates**, **Time and Location**, **Capture Log**, **Storage and Backups**, **Users**, **Notifications**, **View**, **Modules**, **Setup**, **Updates**, **Help**, **About**.
 
 ## Network & Access
 
-**Ports (WAN / LAN)** - which interfaces are WAN and LAN. WAN is locked until you Unlock WAN (confirm; undo timer). Whether this settings page and SSH answer from the router side depends on Who Can Open This Page.
-
-**Gateway Address** - DHCP from the router, or a fixed address with gateway and DNS. After a fixed-address change, open the new URL within the countdown and sign in to keep it.
-
-**Internet speed test** - measures the gateway's internet download speed, upload speed and HTTP response latency using Cloudflare.
-
-The panel shows:
-
-- **Download** and **Upload** - measured speed in Mbps.
-- **HTTP response latency** - the median time from sending a request to the first byte of the reply, in milliseconds. Name lookup, connection and encryption setup are not counted. This is not an ICMP ping.
-- **Progress** and **elapsed time** - the current test stage and time spent running.
-- **Last result** - the most recent completed test and its time. Kept until FoilGateway restarts.
-
-**Buttons:**
-
-- **Run speed test** - starts a test. Needs an admin, or a user with the "Run a speed test" permission.
-- **Cancel** - stops the test. Wait for cleanup to finish before starting another.
-
-A test can transfer up to 64 MiB down and 16 MiB up, plus protocol overhead, and may slow other traffic. Download is measured for up to 8 seconds from its first byte, or until 64 MiB arrives. Upload sends a short trial first, then an upload sized to last about 8 seconds at that rate (up to 16 MiB); the server's reply time after the last byte is not counted. Connection setup is not counted in either speed. It has a forty-second overall limit. If a test fails or is cancelled, the earlier completed result stays.
-
-The gateway uses HTTPS certificate checks. Cloudflare receives its public address and measurement requests. Results estimate the gateway's connection to Cloudflare.
-
-**Using it:** Settings → Network & Access, below Gateway Address.
-
-**Who Can Open This Page**
-
-- **Anyone on the Home Network or the Router Side** - default after the wizard.
-- **Only Devices Behind the Gateway** - the router side cannot reach the sign-in page or SSH. Safety computers can open the settings pages and connect over SSH. Both require signing in.
-
-Pick one and press **Save**. Switching to Only Devices Behind the Gateway asks first, because a browser on the router side loses this page.
-
-**Settings Port** - HTTPS port for these pages. Kept open for Safety computers.
-
-**Safety** - toggle Safety and edit always-allowed IPv4 hosts. Safety computers can open the settings pages and connect over SSH. Both require signing in.
+- **Ports (WAN / LAN)** - Assign which sockets are **WAN** and **LAN** (plus **WAN 2** when the Router module is on). Click **Unlock WAN** and confirm to change the WAN port.
+- **Gateway Address** - Choose automatic (**DHCP**) or a fixed IP address, gateway, and DNS. After setting a fixed IP, open the new URL and sign in before the countdown ends to keep it. When the Router module is on, change the gateway's LAN address under **Router → DHCP** instead.
+- **Internet Speed Test** - Click **Run speed test** to measure Download speed, Upload speed, and HTTP response latency. Click **Cancel** to stop a running test.
+- **Who Can Open This Page** - Pick **Anyone on the Home Network or the Router Side** or **Only Devices Behind the Gateway**, then click **Save**.
+- **SSH** - Controls terminal (SSH) access to the gateway. LAN SSH is always available; use the switch to allow or block SSH from the WAN side.
+- **Settings Port** - Change the HTTPS port used for these pages (`8443` by default).
+- **Management Safety** - Turn Safety on or off and edit the list of always-allowed IPv4 or IPv6 addresses.
 
 ## Certificates
 
-Download the gateway certificate authority and install it so browsers stop warning. Windows, macOS, iPhone/iPad, and Android steps are on the page. The certificate is generated on the gateway. Only install it on your own computers. It is limited to local names (like foilgateway.local) and private addresses, so it can never vouch for other websites, even if someone copied the gateway's files. Gateways that had the older, unlimited certificate authority get a new limited one when they update; admins see a notice, and computers that installed the old one should install the new one.
+Go to **Settings → Certificates** to download the gateway certificate and stop browser security warnings. Follow the Windows, macOS, iPhone/iPad, or Android instructions shown on the page. Install it only on your own devices.
 
 ## Time and Location
 
-Clock display (12/24h, date formats) and the location database used for Geo-Blocking. Progress, retries, errors, and Try Now show if a download stalls.
+Go to **Settings → Time and Location** to set 12/24-hour clock format, date format, and the **Location Database** used for Geo-Blocking. Click **Try Now** if a download stalls. Also shows gateway and FoilGateway uptime.
 
-Also shows Device uptime and FoilGateway uptime.
+## Capture Log
 
-## Capture Log (settings)
+Go to **Settings → Capture Log** to set how many days of log history to keep (up to 500,000 rows max), jump to the full log, or download log files.
 
-Retention, a link into the full log, and download controls.
+## Storage and Backups
 
-Lines are kept for the number of days you choose. Choosing fewer days asks first and says how many old lines will be deleted, because they can't be brought back. Whatever the days say, the log keeps at most 500,000 lines so it can't fill the gateway's disk: past that, the oldest lines (DHCP lines first) are removed early and an alert says so.
+Go to **Settings → Storage and Backups** to store logs and backups on a USB drive or extra internal drive, and to schedule automatic backups.
+
+### Use an Extra Drive
+
+1. Plug in a USB drive or install an extra drive.
+2. Select it under **External Storage**.
+3. If the drive is not formatted as `ext4`, click **Erase and Format** (erases everything on that drive).
+4. Click **Use This Drive**. FoilGateway moves logs and backups onto it.
+
+If the drive is unplugged later, FoilGateway falls back to internal storage and shows a notice until the drive returns or you switch back.
+
+### Scheduled Backups
+
+1. Turn **Scheduled Backups** on.
+2. Pick a schedule (**Daily**, **Weekly**, or **Custom**), time of day, and how many **Backups to Keep**.
+3. Click **Save**.
+
+### Manual Backups and Restore
+
+- Click **Back Up Now** to create a backup immediately.
+- Under **Kept Backups**, click **Download** to save a copy to your computer, **Restore** to load a backup (shows a summary before applying), or **Remove** to delete one.
 
 ## Users
 
-Who can sign in to these pages or use the API. Sign out is top-right on every page.
+Go to **Settings → Users** to manage web accounts and API keys.
 
-- **Users** lists every user with their role, whether they can sign in on the web, and whether they can use an API key. **Add User** and **Edit** open the same dialog.
-- **Admin** users can do everything. **Custom** users get only the permissions ticked for them.
-- Monitoring permissions: status and dashboard, devices, alerts and audit, Capture Log, firewall rules and ports (view only), speed test results, updates (see if one is out).
-- Action permissions: block or allow a device, the Black list, the White list, mark alerts handled, run a speed test, check for updates.
-- A Custom user sees only the pages and buttons their permissions cover. The server refuses anything else anyway.
-- **Sign in on the web** needs a password of 10 or more characters. **Use the API with a key** gives the user an API key.
-- The gateway always keeps one admin who can sign in. You can't make the last one Custom, turn off their web sign-in, or remove the user you are signed in as.
-- **Password** (top right on every page, and **Your Password** here) changes the password of the user you are signed in as. Every user can use it, Custom users too. It asks for your current password and the new one twice, and signs you out everywhere else. When an admin sets a new password for someone in Edit, that user's sign-ins end too.
-- **Signed In** lists open sessions. **Sign out** ends one.
-
-### API keys
-
-- Every key has the same access, whatever its user's role. It can read everything except users, notifications and backups, and it can change protection settings: firewall, lists, ports, devices and Best Practices. It can't manage users, keys, passwords, notifications, certificates, backups, updates, restart or setup; sign in on the web for those.
-- A key starts with `fgk_`. It is shown once, when it is made, with a **Copy** button. The gateway keeps only a fingerprint of it, so a lost key can't be shown again. Make a new one instead.
-- In a user's Edit dialog, **New Key** replaces the old key and **Revoke** stops it. Each asks first; after you confirm, the old key stops working at once.
-- **API Keys** lists each user's key by its first characters, when it was last used, and from which address.
-- Wrong keys count toward the same lockout as wrong passwords: after 5 wrong tries from one address, that address has to wait.
-- Turning off a user's API access stops their key. Turning off web sign-in ends their open sessions.
-
-### Lists and permissions
-
-The Black list and the White list have separate permissions. Adding an address to one list takes it off the other, so that needs both permissions. A user with only one of them is told the address is on the other list, and nothing changes. Taking an entry off a device's deny list from the Troubleshooter also needs both.
-
-### Refused calls
-
-When a user tries something they aren't allowed to do, the call is refused and written to the Capture Log (under Alerts and All). The dashboard gets one alert per user per 10 minutes, such as "3 refused calls from homeassistant", and its count goes up while more come in.
-
-### API Reference
-
-**Open the API Reference** (on Users) lists every call a key can make, the permission it needs, and what it does. It also shows the permission ids and the notification format. Calls not listed are for admins only, except the protection settings a key can change (see API keys). A call that isn't allowed gets 403.
-
-A change made through the API waits to be kept, like a change made on the page. Send `POST /api/confirm` after it. Only the user who made the change, or an admin, can keep it. If nobody keeps it, it is undone when the undo time runs out.
+- **Add User / Edit** - Create **Admin** accounts (full access) or **Custom** accounts (tick only the monitoring and action permissions they need). Web passwords must be at least 10 characters.
+- **Your Password** (also **Password** at the top right of every page) - Change your own password and sign out other sessions.
+- **Signed In** - View active sessions and click **Sign out** to end any session.
+- **API Keys** - Tick **Use the API with a key** in a user's Edit dialog to create an `fgk_` key. Copy it right away (it is shown only once). Use **New Key** to replace it or **Revoke** to disable it.
+- **Open the API Reference** - Lists available API endpoints, required permissions, and notification payload format. Changes made via the API must be confirmed with `POST /api/confirm` before the undo timer expires.
 
 ## Notifications
 
-Sends events to other systems, such as a home assistant, as signed JSON messages.
+Go to **Settings → Notifications** to send signed JSON event webhooks (for example to Home Assistant).
 
-- **Add Destination** takes a name and a web address (http or https). You can have up to 10.
-- When you add one, the gateway shows its **signing secret** once, with a **Copy** button. Each message carries a signature made with that secret, so the receiver can check it came from this gateway. **New Secret** makes a new one, and later messages use only the new secret.
-- **Send these** picks which events go to that destination: new device, needs a look, blocked connections, audit, settings changed, update available, gateway started, sign-ins.
-- **Send Test** sends a test message. **Edit** changes the name, address or events and keeps the secret. **Remove** deletes the destination.
-- New device, needs-a-look and blocked messages go once per device every 5 minutes. The first goes at once. The rest in those 5 minutes arrive as one message that starts with the count, such as "4 more like this in 5 minutes".
-- **Sign-ins** sends each successful sign-in on the settings page, with who and from where. It is off unless you tick it. Every sign-in is also in the Capture Log.
-- An address with plain **http://** that isn't on your home network shows a warning: anyone along the way can read the messages. Use https:// when the receiver supports it.
-- An address on the gateway itself (127.x, localhost, ::1) or a link-local one (169.254.x, fe80::) is refused unless you tick **Send to an address on this gateway or link-local**. Destinations saved before this version keep working.
-- **Recent Sends** shows the last 50 messages: when, to whom, what, and the result. If an address can't be reached, the gateway tries again for 10 minutes and shows **Retrying**. After that the message shows **Not delivered**. A message that got through on a later try shows **Retried, delivered**.
+1. Click **Add Destination**, enter a name and `http://` or `https://` URL (up to 10 destinations), and copy the **signing secret** shown once.
+2. Tick the events you want to send (**new device**, **needs a look**, **blocked connections**, **audit**, **settings changed**, **update available**, **gateway started**, **sign-ins**).
+3. Click **Send Test** to verify delivery.
+
+Use **Edit**, **New Secret**, or **Remove** on any destination. Check **Recent Sends** for the last 50 deliveries (**Delivered**, **Retrying**, **Retried, delivered**, or **Not delivered**). Tick **Send to an address on this gateway or link-local** if your receiver runs on localhost or a link-local address.
 
 ## View
 
-Which Dashboard cards are on. The server stores choices by card id. Turning a card off stops measuring work only that card needs.
+Go to **Settings → View** to turn individual Dashboard status cards on or off.
+
+## Modules
+
+Go to **Settings → Modules** to turn optional modules on or off:
+
+- **Router** - Turns FoilGateway into your network router (DHCP, WAN, Multi-WAN, VLANs, Port Forwards, WireGuard VPN, QoS). Starts the guided 5-step setup wizard when turned on.
+- **DNS** - Turns on built-in DNS ad/tracker blocking, query logging, upstreams, and local DNS records.
 
 ## Setup
 
-- **Run Setup Again** - type YES. Devices keep working until the last step; that step undoes itself if the browser loses the gateway. Users and their keys stay as they are. While setup runs, only admins can open it. Other users see a message to try again later.
-- Restart FoilGateway.
-- Download Backup, restore (summary, Cancel, Download Backup First).
-- Roll Back to the previous release when one is kept.
+Go to **Settings → Setup** to:
+
+- **Run Setup Again** - Type `YES` to re-run the initial setup wizard (keeps users and API keys).
+- **Restart FoilGateway** - Restarts the gateway service.
+- **Download Backup / Restore** - Save a settings backup file or restore one from your computer.
+- **Roll Back** - Return to the previous software version when available.
 
 ## Updates
 
-**Updates** - checks GitHub Releases for a newer FoilGateway Network build and installs it when you ask.
+Go to **Settings → Updates** to check for and install new releases from GitHub.
 
-- **Current Version** - the build running now.
-- **Latest Version** - the newest release on GitHub, with its date and release notes.
-- **Last Checked** - when FoilGateway last asked GitHub.
+- **Check Now** - Checks GitHub immediately for a newer release.
+- **Install Update** - Downloads, verifies the signature, installs, and restarts FoilGateway. Sign in within 10 minutes after restarting; if nobody signs in, FoilGateway rolls back automatically.
+- **Roll Back To Previous Version** - Restores the previous version and restarts.
 
-**Buttons:**
-
-- **Check Now** - asks GitHub for the latest release right away. FoilGateway also checks shortly after it starts and every hour. If a check fails, it tries again sooner.
-- **Install Update** - downloads the matching binary and web package, checks that the publisher signed them (an update without a valid signature is refused, so a tampered download can't be installed), installs into the version slots, and restarts. Shown only when a newer release is available. A confirm lists the version change and that the gateway restarts.
-- **Roll Back To Previous Version** - puts back the version kept from the last update and restarts. Shown when a previous slot exists.
-
-When a newer version is available, a notice shows at the top of every page. Open Updates on the notice goes to this page; it does not install anything.
-
-After Install Update, sign in again within 10 minutes. If nobody signs in by then (for example because the new version can't start), FoilGateway puts the previous version back by itself. Updates never install by themselves.
-
-FoilGateway installs its own updates. If an update ever has a problem, sign in to the gateway over SSH and run this command. It updates FoilGateway and keeps your settings:
+If you ever need to update manually over SSH (keeps all settings):
 
 ```
 curl -fsSL https://github.com/iBgeek/FoilGateway-Network/releases/latest/download/install.sh | sudo sh
 ```
 
-If you are signed in as root, leave out sudo.
-
-**Opening it:** Settings → Updates.
+Omit `sudo` if you are signed in as `root`.
 
 ## Help
 
-Settings → Help. Tabbed categories matching this manual, search, Download Manual.
+Go to **Settings → Help** to browse topics by tab, search across all chapters, or click **Download Manual** for an offline copy.
 
 ## About
 
-Settings → About (always last). Product name, version, OS, architecture, board when known, Software License text, Download Manual. [Support](https://github.com/iBgeek/FoilGateway-Network/discussions/1).
+Go to **Settings → About** to view the version, OS, architecture, board info, software license, **Download Manual**, and [Support](https://github.com/iBgeek/FoilGateway-Network/discussions/1).
 
 
 # If Something Breaks
@@ -531,60 +571,51 @@ Copyright (C) 2026 iBGeek
 
 ## If You Can't Reach This Page
 
-1. **Use a safety computer.** The computer you added during setup can open this page (sign in as usual).
-2. **Wait about 3 minutes.** A change that cuts you off undoes itself within the rollback timer if this browser cannot reach the gateway.
-3. **Log in over SSH, then run** `foilgw rollback` for the last good settings, or `foilgw rollback-version` for the previous release.
-4. **Pulling the power is safe.** Unplug the gateway, wait a few seconds, plug it back in. Settings stay; the running state restarts.
+1. **Use a Safety computer.** Open the settings URL from a computer listed under **Management Safety** and sign in.
+2. **Wait about 3 minutes.** Risky network changes undo themselves automatically if your browser loses contact before you click **Keep**. (Router switch-over uses a 5-minute timer.)
+3. **Use SSH.** Sign in over SSH and run `foilgw rollback` to restore your last working settings, or `foilgw rollback-version` to restore the previous software release.
+4. **Power cycle.** Unplug the gateway, wait a few seconds, and plug it back in. Saved settings stay intact.
 
 ## Red Alert: Traffic Through the Gateway Is Blocked
 
-The gateway never lets traffic through unprotected. From the moment it boots, it holds back everything that crosses it until its protection rules are loaded. If the rules can't load, it keeps holding and shows a red alert on every page, with what failed.
+If firewall rules fail to load, FoilGateway holds traffic and displays a red banner on every page (settings and SSH still work):
 
-- **This page and SSH keep working**, so you can always get in and fix it.
-- **The gateway tries again every 30 seconds** on its own. **Try Again** tries at once.
-- **If it started after an update**, open Settings · Updates and use **Roll Back To Previous Version**.
-- **Let Traffic Through Anyway** (admins only) gives devices the internet back without any protection until the rules load or the gateway restarts. Use it only to get people online while you fix the cause.
-- Over SSH, `journalctl -u foilgw` shows the full error.
+1. Click **Try Again** (the gateway also retries automatically every 30 seconds).
+2. If this happened right after an update, click **Open Updates** and use **Roll Back To Previous Version**.
+3. If you need internet access immediately while troubleshooting, an admin can click **Let Traffic Through Anyway** (turns off filtering until rules load or the gateway restarts).
+4. Over SSH, run `journalctl -u foilgw` to read the error.
 
-## Something Stopped Working After a Block
+## An App or Website Stopped Working
 
-1. Open Devices → Troubleshooter (or follow the alert).
-2. Read the likely-cause line. Use Allow for that site, address, or port if the device needs it.
-3. Check Firewall → Audit if you are still in Audit. Use Allow · Permanent for what should keep working.
-4. If you ticked a country, untick it or whitelist the site.
-5. Check Protection Mode. Local Network Only and Block Everything block traffic to and through the gateway.
-6. If you just applied FortNox, Strict Outbound or LAN Remote Desktop may be blocking the app. Use Devices → Troubleshooter, or Reset To Normal under Protection Levels.
+1. Open **Devices → Troubleshooter** (or click the Dashboard alert).
+2. Check the likely-cause line and click **Allow** beside the blocked site, address, or port.
+3. If **DNS** is on, open **DNS → Query Log**, filter to that device, and click **Allow** on any blocked domain — or use **Pause Blocking** on **DNS → Overview** to test.
+4. If you are in **Audit**, check **Firewall → Audit** and click **Allow · Permanent** for anything that should keep working.
+5. Check **Firewall → Geo-Blocking** (untick a blocked country or add the site to **Whitelist**).
+6. Check **Firewall → Protection Mode** (**Local Network Only** and **Block Everything** stop internet traffic).
+7. If you just turned on **FortNox**, Strict Outbound or LAN Remote Desktop blocking may be the cause. Allow the app in **Troubleshooter**, or click **Reset To Normal** under **Firewall → Protection Levels**.
 
-## Geo or List Download Stuck
+## Download Stuck (Geo-Blocking or Blocklists)
 
-On Settings → Time and Location (geo) or Firewall list panels: wait for the retry schedule, read the error, use Try Now. Lists download when you enable a feature that needs them.
+- For Geo-Blocking: go to **Settings → Time and Location**, read the error message, and click **Try Now**.
+- For DNS Blocklists: go to **DNS → Blocklists**, read the error under the list, and click **Update**. Failed lists keep using their last working copy.
 
-## Wrong Port Roles (WAN / LAN)
+## Wrong WAN or LAN Port
 
-Unlock WAN only when you mean to move it. Confirm and watch the undo timer. If you lose the page, wait for rollback or use a Safety computer / SSH.
+Go to **Settings → Network & Access**, click **Unlock WAN**, fix the port assignment, and confirm before the undo timer runs out. If you lose access, wait 3 minutes for automatic rollback or use a Safety computer / SSH.
 
-## After a Restore or Roll Back
+## Useful SSH Commands
 
-Download a backup before restore or version rollback when the dialog offers it. Restore shows a summary. Version rollback lists what you lose.
-
-## SSH Commands
-
-- `foilgw rollback` - last good settings
-- `foilgw rollback-version` - previous release binary and web
-- `foilgw show` - prints the full firewall rules (nftables) FoilGateway would load from the saved settings; long and technical, useful for support
-- `foilgw apply` - apply rules / config
-- `foilgw version` - print version
-- `foilgw verify-release SHA256SUMS SHA256SUMS.sig` - checks that downloaded release files carry the publisher's signature (then check the files with `sha256sum -c SHA256SUMS --ignore-missing`)
-
-Exact flags follow `foilgw` usage on the box.
-
-## Service Sandbox
-
-FoilGateway runs in a sandbox: it can change only its own files, its install folders and the network settings it manages, and it has only the system permissions a gateway needs. The settings are in `/etc/systemd/system/foilgw.service.d/10-foilgw-sandbox.conf`, which FoilGateway keeps up to date. To use your own settings, delete that file's first line and edit it; FoilGateway then leaves it alone. Run `systemctl daemon-reload` and `systemctl restart foilgw` after any change.
+- `foilgw rollback` - Restore the last working settings.
+- `foilgw rollback-version` - Switch back to the previous installed version.
+- `foilgw apply` - Re-apply saved settings and firewall rules.
+- `foilgw show` - Print the active firewall rules (useful for support).
+- `foilgw version` - Show the installed version.
+- `foilgw verify-release SHA256SUMS SHA256SUMS.sig` - Verify downloaded release signatures.
 
 ## Still Stuck
 
-[Support](https://github.com/iBgeek/FoilGateway-Network/discussions/1)
+Ask for help in [Support](https://github.com/iBgeek/FoilGateway-Network/discussions/1).
 
 
 # Limits
@@ -593,37 +624,35 @@ Copyright (C) 2026 iBGeek
 
 ## Placement
 
-Everything downstream of the LAN port (switches, Wi-Fi, and all devices behind FoilGateway) is protected by FoilGateway. Anything upstream of the WAN port is not.
+FoilGateway only protects devices downstream of its **LAN** port (switches, Wi-Fi, and wired devices behind it). Devices plugged in upstream of the **WAN** port are not protected.
 
-## Encrypted DNS on Port 443
+Traffic between two devices on the same switch or Wi-Fi access point stays local and does not pass through FoilGateway (unless separated onto different VLANs in Router mode).
 
-When Block Encrypted DNS (Port 853) is On, FoilGateway blocks DNS over TLS on port 853. Devices set to require DNS over TLS (for example Android Private DNS set to a provider name) cannot look up names while it is On. Some apps still use encrypted DNS on port 443. FoilGateway often misses new names from those apps. Names already on your lists still become address blocks. IP, port, geo, and threat hardening still apply.
+## Encrypted DNS on Port 443 (DoH)
 
-See Protection → DNS Proxy (Addon).
+- **Block Encrypted DNS (Port 853)** blocks DNS over TLS (port 853). Devices requiring Private DNS / DoT will stop resolving names while it is on.
+- Apps and browsers that use DNS over HTTPS (port 443) can bypass name-based DNS blocking unless you turn off Secure DNS in those apps (see **DNS → DNS Settings** for steps). IP, port, threat-list, and country rules still apply.
 
-## Stopped Traffic and Alerts
+## Country Blocks (Geo-Blocking)
 
-Blocks remain in the Capture Log and the explicit blocked-attempts view. They do not create attack-volume warnings or alerts about traffic the gateway already stopped. Audit is different: it allows the traffic, so an unhandled warning can still appear.
-
-## Country Blocks
-
-Country matches use the installed address database, for both IPv4 and IPv6, in both directions. An unknown or missing country range cannot be matched. A location describes the public endpoint address, not necessarily the service or person's physical location.
-
-DHCP and, when IPv6 is enabled, neighbour-discovery bootstrap exceptions precede country checks. Audit, Trusted devices, device Allow entries and Whitelist entries keep their existing precedence. Explicit router-side open ports also accept new incoming traffic before country checks; an incoming UDP packet can therefore pass from a selected country on an opened port. Selecting a country is therefore not an unconditional deny on an explicitly opened port. These exceptions are unchanged. Non-exempt tracked sessions are rechecked after a country policy or list generation changes.
-
-Use the forwarded map to see recent accepted activity and the stopped-attempts mode or raw log to see drops. A stale connection-tracking entry alone is not evidence that a country rule failed.
+- Country blocking matches public IPv4 and IPv6 addresses using the installed location database. Unlisted IP ranges cannot be matched.
+- A country match reflects the server's registered IP location, not necessarily where a company or person is physically located.
+- **Audit**, **Trusted** devices, device **Allow** entries, **Whitelist** entries, and explicitly opened incoming ports take precedence over country blocks.
 
 ## IPv6
 
-Block IPv6 (Hardening) defaults to Off. Off allows IPv6 through the gateway with the same hardening that applies to IPv4. On blocks all IPv6 forwarding across the gateway, including neighbour discovery and DHCPv6. Neighbour discovery to the gateway itself still works for local management. Threat feeds include DROPv6. Safety hosts can be IPv4 or IPv6 addresses.
+- With **Block IPv6** Off (default), IPv6 traffic passes through with the same protections as IPv4.
+- With **Block IPv6** On, all forwarded IPv6 traffic is blocked (local IPv6 management to the gateway itself still works).
 
 ## VPN Tunnels
 
-Traffic inside a VPN tunnel cannot be read. Geo and threat lists apply to the tunnel endpoints you can see. Block VPN Ports (default Off) stops VPNs on their standard ports only; VPN apps that use other ports, such as 443, still get through.
+- FoilGateway cannot inspect traffic inside an encrypted VPN tunnel; rules apply only to the tunnel endpoint address.
+- **Block VPN Ports** blocks standard VPN ports (`UDP 51820`, `UDP 1194`, `UDP 500`, `UDP 4500`). VPNs that run over port `443` or other ports still connect.
 
 ## Trusted Devices
 
-Trusted skips Blacklist, threat lists, and countries. Telemetry blocking can still apply. Local Network Only and Block Everything still apply at the network level.
+- **Trusted** skips **Blacklist**, **Threat Lists**, and **Geo-Blocking**.
+- Telemetry blocking and network-wide **Local Network Only** or **Block Everything** modes still apply.
 
 
 # About
@@ -632,7 +661,7 @@ Copyright (C) 2026 iBGeek
 
 ## Product
 
-**FoilGateway Network** by **iBGeek**. Version, OS, architecture, and board (when the box reports one) show on Settings → About.
+**FoilGateway Network** by **iBGeek**. Open **Settings → About** to view the installed version, OS, architecture, and board details.
 
 ## Software License
 
@@ -656,7 +685,7 @@ OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
 MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND
 NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
 LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF, OR IN CONNECTION
+OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 For commercial licensing, contact iBGeek.
@@ -668,46 +697,56 @@ For commercial licensing, contact iBGeek.
 
 ## Download Manual
 
-Use Download Manual on Help or About for a standalone copy of this manual.
+Click **Download Manual** on **Settings → Help** or **Settings → About** to save an offline HTML copy of this manual.
 
 
 # Glossary
 
 Copyright (C) 2026 iBGeek
 
-- **WAN** - the port toward your router or modem.
-- **LAN** - the side toward your switch, Wi-Fi, and devices.
-- **SSH** - a way to log in to the gateway from a terminal.
-- **MAC** - a device's hardware address on the network. Phones may randomize it.
-- **CIDR** - a way to write a range of addresses, like 10.0.0.0/8.
-- **HTTPS** - the encrypted web address for this settings page.
-- **DHCP** - how devices get their network address automatically, usually from your router.
-- **DNS** - how devices turn names like example.com into addresses.
-- **IPv4 / IPv6** - the older and newer kinds of internet address. Most homes use both.
-- **Port** - a numbered door on a device for one kind of connection (for example 443 for secure websites).
-- **Forwarded traffic** - traffic passing through the gateway between your devices and the internet, rather than to the gateway itself.
-- **Bridge** - FoilGateway passes traffic through; your router still hands out addresses.
-- **Audit** - lets traffic through and logs what would have been blocked. Safety rules still apply.
-- **Normal** - Protection Mode that applies the Normal protection level; also the name of that level (Threat Lists On, Block All Telemetry Off, Block Encrypted DNS Off); also a device policy that follows network Hardening, lists, geo, and Ports.
-- **FortNox** - Protection Level with Block Encrypted DNS On, Block All Telemetry On, Strict Outbound On, and Remote Desktop blocked on the LAN.
-- **Custom** - Protection Level when a Hardening setting differs from Normal and FortNox.
-- **Local Network Only** - blocks traffic between the LAN and the internet.
-- **Block Everything** - blocks all traffic to and through the gateway. Safety computers can open the settings pages and connect over SSH. Both require signing in.
-- **Trusted** - device policy that skips Blacklist, threat lists, and countries.
-- **Block All** - device policy that cuts that device from traffic to and through the gateway.
-- **Safety** - computers that can open the settings pages and connect over SSH. Both require signing in.
-- **Telemetry** - usage and diagnostic data devices send to makers or third parties.
-- **Threat Lists** - downloaded bad-network and botnet lists (Spamhaus DROP / DROPv6, Feodo, and related feeds).
-- **Geo-Blocking** - stop traffic to and from ticked countries.
-- **Whitelist** - always allow listed hosts or nets.
-- **Blacklist** - always stop listed hosts or nets.
-- **Strict Outbound** - allow only new outbound that matches your rules.
-- **Block IPv6** - when On, no IPv6 passes the gateway onto the LAN; when Off, IPv6 is allowed with IPv4-matching hardening. Default Off.
-- **Block Encrypted DNS** - Hardening setting that stops DNS over TLS on port 853. Off by default and in Normal; On in FortNox. While On, devices set to require DNS over TLS cannot look up names.
-- **DoT / DoH** - DNS over TLS (853) / DNS over HTTPS (often 443).
-- **Stronger Identity** - remembers hostname and DHCP fingerprint hints when a phone rotates its MAC. Default Off.
-- **Needs a Look** - Capture Log filter for rows worth a glance.
-- **Undo / Rollback Timer** - if the browser loses the gateway after a risky change, the change undoes itself within the timer.
-- **FoilGateway Network** - this product.
-- **iBGeek** - copyright holder, Copyright (C) 2026.
+- **Audit** - Mode that lets traffic through while logging what would have been blocked.
+- **Blacklist** - Domains, URLs, or IP addresses that are always blocked in both directions.
+- **Block All** - Device policy that cuts one device off from all traffic to and through the gateway.
+- **Block Everything** - Protection Mode that stops all traffic to and through the gateway except Safety computers.
+- **Bridge** - Default mode where FoilGateway filters traffic between your existing router and your devices.
+- **CGNAT** - Carrier-Grade NAT, where an ISP shares one public IP among customers (blocks incoming port forwards and VPN).
+- **CIDR** - Shorthand for a range of IP addresses, such as `10.0.0.0/24`.
+- **DHCP** - Hands out IP addresses automatically to devices on your network.
+- **DNS** - Turns domain names like `example.com` into IP addresses.
+- **DNS Blocklist** - A downloaded list of ad, tracker, or malware domains for the DNS module to block.
+- **DNS Rebinding Protection** - Stops public domain names from returning private local IP addresses.
+- **DNSSEC** - Cryptographic check that a DNS answer is genuine.
+- **DoH / DoT** - Encrypted DNS: DNS over HTTPS (port 443) and DNS over TLS (port 853).
+- **Double NAT** - Two routers running in a row (for example an ISP router ahead of FoilGateway in Router mode).
+- **ext4** - Linux drive format used for external storage drives on FoilGateway.
+- **Failover** - Multi-WAN mode that switches to a backup internet line if the main line drops.
+- **FortNox** - Strict Protection Level with telemetry blocking, DoT blocking, Strict Outbound, and LAN Remote Desktop blocking turned on.
+- **Geo-Blocking** - Blocks traffic to and from selected countries in both directions.
+- **HTTPS** - Encrypted web connection used to open FoilGateway settings.
+- **IPv4 / IPv6** - The two versions of internet addresses.
+- **LAN** - The network side toward your switch, Wi-Fi, and devices.
+- **Local Network Only** - Blocks internet access while keeping local network access.
+- **Local Record** - A custom local domain name (like `nas.home`) pointing to a device on your network.
+- **MAC** - A device's hardware network address. Phones may rotate it for privacy.
+- **NAT Loopback** - Lets local devices reach your own port-forwarded services using your public IP or domain name.
+- **Needs a Look** - Capture Log filter showing unhandled alerts and events.
+- **Port** - A numbered channel for a service (for example `443` for HTTPS or `3389` for Remote Desktop).
+- **Port Forward** - Sends incoming internet traffic on a chosen port to a specific device on your LAN.
+- **PPPoE** - Username/password internet login used by some ISPs on the WAN port.
+- **QoS / SQM** - Traffic prioritization and Smart Queue Management to keep calls and gaming smooth under heavy load.
+- **Router Mode** - Optional module that makes FoilGateway your router (DHCP, WAN, VLANs, Port Forwards, VPN, QoS).
+- **Safety** - List of IP addresses that can always reach the settings pages and SSH.
+- **SSH** - Command-line terminal login to the gateway.
+- **Static IP** - A manually entered fixed IP address instead of automatic DHCP.
+- **Strict Outbound** - Allows new outbound connections only on previously used ports, DNS, Allows, Whitelist, and Trusted devices.
+- **Telemetry** - Usage and diagnostic data devices send back to manufacturers or third parties.
+- **Threat Lists** - Daily-updated lists of known malicious networks and botnet servers.
+- **Trusted** - Device policy that skips Blacklist, Threat Lists, and Geo-Blocking.
+- **Undo / Rollback Timer** - Countdown that automatically reverts a risky network change if you do not confirm it.
+- **UPnP** - Lets local devices request temporary port forwards automatically.
+- **Upstream DNS** - The external DNS server FoilGateway asks when looking up a domain.
+- **VLAN** - A virtual local network that separates groups of devices (such as Guest or IoT) on the same hardware.
+- **WAN** - The port connected toward your modem or router.
+- **Whitelist** - Domains, URLs, or IP addresses that are always allowed.
+- **WireGuard** - Built-in VPN server in Router mode for connecting to your home network from away.
 

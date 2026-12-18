@@ -4,80 +4,68 @@ Copyright (C) 2026 iBGeek
 
 ## Dashboard
 
-**Dashboard** - home screen after sign-in. Status cards across the top (on or off under Settings → View):
+**Dashboard** is the home screen after sign-in. Turn individual top cards on or off under **Settings → View**.
 
-- **Mode** - current Protection Mode, and whether telemetry is blocked network-wide.
-- **Traffic Path** - In path or Not in path, and whether filtering is on.
-- **WAN Speed** / **LAN Speed** - in and out rates, two lines each.
-- **Countries Now** - countries with fresh forwarded traffic. Click for the country names.
-- **Devices Online** - count of devices seen recently.
-- **CPU Load**, **CPU Temperature** (caption only when hot), **Disk**, **Memory**
-- **Blocked Today** - packets blocked today. Click to open the log.
+- **Mode** - Current Protection Mode and whether telemetry blocking is on.
+- **Traffic Path** - Shows whether traffic is passing through the gateway and whether filtering is active.
+- **WAN Speed / LAN Speed** - Live upload and download rates.
+- **Countries Now** - Number of countries with active traffic. Click to see the list.
+- **Devices Online** - Number of devices seen recently.
+- **CPU Load, CPU Temperature, Disk, Memory** - Gateway hardware status.
+- **Blocked Today** - Total packets blocked today. Click to open today's blocked entries in **Capture Log**.
 
-Below the cards are the map and the connections table. Connections are observed tracking entries; a listed connection alone does not prove that packets are still passing.
+Below the cards are the **Map** and the live **Connections** table.
 
 ### Map
 
-**Map** - shows traffic and stopped connection attempts by location.
+Shows active traffic or recent blocked attempts by country.
 
-- **Traffic Only** - shows traffic currently passing through the gateway. Selected when you open the Dashboard. Hovering a dot shows its current speed in bytes per second.
-- **Blocked Connection Attempts** - shows recently logged stopped attempts. Counts cover the last one to two minutes.
-
-Only one mode is On. Hover over a location for devices, destinations and direction. Traffic counts show active device/address paths.
-
-**Buttons:**
-
-- **Pause Motion** - stops the map animation.
-- **Play Motion** - starts the map animation.
-- **Full Screen** - expands the map. Press Escape to leave full screen.
-
-**Using it:** Open Dashboard and choose a map mode. Traffic updates every few seconds. Quiet paths disappear as samples refresh. Public addresses with a known location appear on the map. Device uptime and FoilGateway uptime stay in the sidebar.
+- **Traffic Only** - Shows live traffic passing through the gateway. Hover over a dot to see devices, destinations, direction, and speed.
+- **Blocked Connection Attempts** - Shows blocked attempts from the last 1 to 2 minutes.
+- **Pause Motion / Play Motion** - Pauses or resumes the map animation.
+- **Full Screen** - Expands the map. Press `Esc` to exit.
 
 ### Alerts
 
-Alerts show things that still need attention, such as a new device, an allowed threat-list match in Audit, or a filtering failure. Already stopped traffic does not create a suspicious, new-port or volume-spike warning. Resolved warnings leave Alerts and Needs a Look. Raw history remains under Capture Log → All, and stopped attempts remain under Blocked.
+Alerts list items that need attention, such as a new device, an Audit match, or a rule problem.
 
-**Clear** on an alert row takes it off the dashboard. **Clear All Shown** clears every alert the list shows right now, so search or filter first to clear only those; it asks before it clears. Cleared alerts stay in the Capture Log, marked handled. Only alerts can be cleared, and only by users allowed to mark alerts handled.
-
-On a blocked, audit, or alert line with a device, address and port, **Mark Handled** and **Keep It Blocked** stop further alerts for that exact device, address and port. The history stays in the Capture Log. A later attempt to a different port or address still alerts. **Hear About This Again** on that line starts alerts for it again. Changing the device's policy, or using Allow or a list change for that address, does the same.
-
-Refused calls show as one alert per user per 10 minutes, with the count. Each refused call is in the Capture Log. Old port observations without an outcome stay unclassified unless matching inbound drop evidence or a handled decision is available; they are not assumed stopped.
-
-### Blocked Today
-
-The number is every packet the gateway dropped today, counted by the kernel. It includes drops beyond the log's limit of 20 lines a second, so it can be higher than the number of rows in the Capture Log. If the count can't be read, the card shows the logged count instead. It does not turn high block volume into an attack warning. Click it to open today's blocked rows in the Capture Log.
+- **Clear** - Removes one alert from the Dashboard (it stays in **Capture Log**).
+- **Clear All Shown** - Clears every alert currently shown in the list. Filter first if you only want to clear a subset.
+- **Mark Handled / Keep It Blocked** - Stops repeat alerts for that exact device, address, and port.
+- **Hear About This Again** - Turns alerts back on for that device, address, and port.
 
 ## Devices
 
-**Devices → All Devices** - everything FoilGateway has seen. Search, filter (Online, New, Blocked or Local Network Only, Trusted), and sort. Scroll loads more in batches of 100.
+Go to **Devices → All Devices** to see every device on your network. Use the search box and filters (**Online**, **New**, **Blocked or Local Network Only**, **Trusted**) to find a device.
 
-Each row shows a label, address, maker when known, policy label, and optional new / telemetry blocked labels. Unnamed devices get Give It a Name.
+Click any device to manage it:
 
-Open a device for:
-
-- **Policy** - Trusted, Normal, Local Network Only, or Block All.
-- **Audit** - lets that device's traffic through while writing down what would have been blocked.
-- **Telemetry** - stops known telemetry for this device only.
-- **Websites and Addresses** - Block It (default) or Allow It per entry.
-- **Connections Now** - live connections for that device.
-- **More** - Forget, Block All, and related actions.
+- **Name** - Type a name and click **Save Name**.
+- **Policy** - Choose **Trusted**, **Normal**, **Local Network Only**, or **Block All**, then confirm.
+- **DHCP Reservation** (when Router module is on) - Tick **Reserve** to always give this device the same IP address.
+- **VLAN** (when Router module is on and multiple VLANs exist) - Move the device to a different VLAN.
+- **QoS Priority** (when Router module is on) - Set priority to **Highest**, **High**, **Normal**, or **Low**.
+- **Telemetry** - Choose **Follow Firewall**, **Always Block**, or **Never Block**.
+- **DNS Blocklists** (when DNS module is on) - Tick which blocklists apply to this device, or pause DNS blocking for **15 Min**, **1 Hour**, or **Until I Resume**.
+- **Audit** - Put just this device in Audit mode to log what would be blocked without stopping it.
+- **Websites and Addresses** - Add entries to **Block It** or **Allow It** for this device only.
+- **Connections Now** - View live connections for this device.
+- **Ports** - Jump to **Port Settings For This Device**.
+- **More** - Forget the device or block it immediately.
 
 ## Troubleshooter
 
-**Devices → Troubleshooter** - shows why a device's traffic is being blocked and lets you allow it.
+Use **Devices → Troubleshooter** when an app or website stops working on a device.
 
-Pick a device, then choose a filter beside the device picker:
-
-- **All attempts** - shows stopped attempts and traffic allowed during Audit.
-- **Stopped only** - shows traffic FoilGateway blocked.
-- **Audit allowed only** - shows traffic that Audit let through and would otherwise have blocked.
-
-The page shows status notes, a likely-cause strip when one is known, and Allow actions beside that line. Stopped and Audit-allowed attempts stay on separate lines, even for the same address. Blocked apps can be allowed from here.
+1. Pick the device from the list.
+2. Choose a filter: **All attempts**, **Stopped only**, or **Audit allowed only**.
+3. Check the likely-cause line at the top.
+4. Click **Allow** beside the blocked site, address, or port to let it through.
 
 ## Capture Log
 
-**Capture Log** - searchable history of blocks, device events, alerts, audit rows, DHCP, settings changes, and list downloads.
+Go to **Capture Log** to search and download past events.
 
-Filters: Needs a Look; kind (All, Blocked, Devices, Alerts, Audit, DHCP, Settings, Downloads); search; Today; date range; sort; Download.
-
-Retention and download controls also sit under Settings → Capture Log.
+- Filter by **Needs a Look**, event kind (**All**, **Blocked**, **Devices**, **Alerts**, **Audit**, **DHCP**, **Settings**, **Downloads**), search text, **Today**, or a custom date range.
+- Click **Download** to export matching rows.
+- Change how many days of history are kept under **Settings → Capture Log**.

@@ -4,44 +4,45 @@ Copyright (C) 2026 iBGeek
 
 ## What FoilGateway Does
 
-**FoilGateway Network** - a bridge between the WAN port and the LAN port. Traffic that crosses that path can be watched, logged, and blocked. Your router still hands out addresses. The gateway gets its own address from the router.
+**FoilGateway Network** sits on your network between your internet connection and your devices. It watches, logs, and blocks unwanted traffic for everything behind its **LAN** port (switches, Wi-Fi, and devices). Anything plugged in upstream of the **WAN** port is not covered.
 
-Everything downstream of the LAN port (switches, Wi-Fi, and all devices behind FoilGateway) is protected. Anything upstream of the WAN port is not.
+You can run FoilGateway in two ways:
+
+- **Bridge (default)** - Sits between your existing router and your switch or Wi-Fi. Your router keeps handing out IP addresses while FoilGateway filters traffic.
+- **Router** - Replaces your router. FoilGateway connects to your modem, hands out IP addresses (DHCP), and adds VLANs, port forwards, WireGuard VPN, and QoS. Turn it on under **Settings → Modules**.
+
+You can also turn on the **DNS** module under **Settings → Modules** to block ads and trackers by domain name across your network.
 
 ## First Setup
 
-Open the gateway in a browser over HTTPS. The certificate is made on the box, so the browser warns once for each address. Trust it for this device, or install the gateway certificate authority from Settings → Certificates later.
+Open the gateway in a browser over HTTPS (for example `https://10.10.10.3:8443`). Your browser will show a certificate warning the first time. Continue past the warning, or install the gateway certificate later under **Settings → Certificates**.
 
-Setup steps, in order:
+Follow the setup steps in order:
 
-1. **Welcome** - shows the product name and short product description.
-2. **Admin** (first install) - creates the first sign-in name and a password of at least 10 characters.
-3. **Mode** - sets placement to Between Internet And Switch or Between Router And Switch. The gateway runs as a bridge.
-4. **Ports** - sets WAN (toward the router or modem) and one or more LAN ports. Blink flashes a socket's link light so you can identify it.
-5. **Settings Port** - sets the HTTPS port for these pages (8443 unless you choose another).
-6. **Safety** - turns Safety on and lists always-allowed IPv4 addresses. Add at least the computer you are using now. Sets what New Devices get: Normal or Local Network Only.
-7. **Review** - shows WAN, LAN, Safety, and new-device policy for confirmation.
-8. **Apply** - joins the ports into one bridge. The page must reach the gateway again. If it cannot within the rollback timer (usually about 3 minutes), the bridge comes apart and ports go back.
+1. **Welcome** - Click **Start**.
+2. **Admin** - Enter a sign-in name and a password of at least 10 characters.
+3. **Mode** - Pick where FoilGateway sits: **Between Internet And Switch** or **Between Router And Switch**.
+4. **Ports** - Pick your **WAN** port (cable to your router or modem) and one or more **LAN** ports (cable to your switch, Wi-Fi, or devices). Click **Blink** to flash a port's light so you can tell which socket it is.
+5. **Settings Port** - Pick the HTTPS port for these pages (`8443` by default).
+6. **Safety** - Leave **Management Safety** on, check that your current computer's IP address is in the list (add others separated by commas), and choose what **New Devices** get (**Normal** or **Local Network Only**).
+7. **Review** - Check your choices.
+8. **Apply** - Saves your setup and connects the ports. When the page reloads, sign in and open the **Dashboard**.
 
-After Apply you land on Done. Sign in and open the Dashboard.
+## Management Safety
 
-## Safety
+**Safety** keeps a list of computers (by IPv4 or IPv6 address) that can always open these settings pages and connect over SSH, even if a firewall mode blocks everything else. Signing in is still required.
 
-**Safety** - Safety computers can open the settings pages and connect over SSH. Both require signing in.
-
-**During setup:** Keep Management Safety On (Recommended), list always-allowed computers by IPv4 address (comma separated; the wizard fills in the computer you are on), and pick what New Devices get (Normal or Local Network Only).
-
-**Later:** Settings → Network & Access.
+To edit the list later, go to **Settings → Network & Access**.
 
 ## Undo Timer
 
-Many changes that could lock you out arm a rollback timer (often about 3 minutes). If this browser cannot reach the gateway afterwards, the change undoes itself. Those confirms link to If You Can't Reach This Page.
+Changes that could cut off your access start an undo countdown (about 3 minutes). Click **Keep** to confirm the change. If your browser loses the gateway before you confirm, the change undoes itself automatically.
 
-## After Setup
+## What to Do Right After Setup
 
-1. Sign in. Open the Dashboard.
-2. Leave Protection Mode on Audit while you watch traffic (fresh installs start in Audit).
-3. Open Devices. Name anything that shows only a maker string (Give It a Name).
-4. When you are ready to block for real, use Leave Audit · Apply Normal. A list of the settings that will change is shown with OK or Cancel. That applies the Normal protection level.
-5. Open Firewall → Best Practices if you want guided suggestions.
-6. When setup from the router side is finished, switch Who Can Open This Page to only devices behind the gateway (Settings → Network & Access).
+1. Open **Dashboard**. Fresh installs start in **Audit** mode (watches traffic and logs what would be blocked without blocking yet).
+2. Open **Devices**, click unnamed devices, and give them clear names (**Save Name**).
+3. When you are ready to start blocking, click **Leave Audit · Apply Normal** and confirm.
+4. Open **Firewall → Best Practices** to answer a few quick questions and apply recommended settings.
+5. Optional: Open **Settings → Modules** to turn on the **Router** module or the **DNS** module.
+6. When you no longer need to open settings from the router side, go to **Settings → Network & Access** and set **Who Can Open This Page** to **Only Devices Behind the Gateway**.

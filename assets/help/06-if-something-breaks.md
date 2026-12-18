@@ -4,57 +4,48 @@ Copyright (C) 2026 iBGeek
 
 ## If You Can't Reach This Page
 
-1. **Use a safety computer.** The computer you added during setup can open this page (sign in as usual).
-2. **Wait about 3 minutes.** A change that cuts you off undoes itself within the rollback timer if this browser cannot reach the gateway.
-3. **Log in over SSH, then run** `foilgw rollback` for the last good settings, or `foilgw rollback-version` for the previous release.
-4. **Pulling the power is safe.** Unplug the gateway, wait a few seconds, plug it back in. Settings stay; the running state restarts.
+1. **Use a Safety computer.** Open the settings URL from a computer listed under **Management Safety** and sign in.
+2. **Wait about 3 minutes.** Risky network changes undo themselves automatically if your browser loses contact before you click **Keep**. (Router switch-over uses a 5-minute timer.)
+3. **Use SSH.** Sign in over SSH and run `foilgw rollback` to restore your last working settings, or `foilgw rollback-version` to restore the previous software release.
+4. **Power cycle.** Unplug the gateway, wait a few seconds, and plug it back in. Saved settings stay intact.
 
 ## Red Alert: Traffic Through the Gateway Is Blocked
 
-The gateway never lets traffic through unprotected. From the moment it boots, it holds back everything that crosses it until its protection rules are loaded. If the rules can't load, it keeps holding and shows a red alert on every page, with what failed.
+If firewall rules fail to load, FoilGateway holds traffic and displays a red banner on every page (settings and SSH still work):
 
-- **This page and SSH keep working**, so you can always get in and fix it.
-- **The gateway tries again every 30 seconds** on its own. **Try Again** tries at once.
-- **If it started after an update**, open Settings · Updates and use **Roll Back To Previous Version**.
-- **Let Traffic Through Anyway** (admins only) gives devices the internet back without any protection until the rules load or the gateway restarts. Use it only to get people online while you fix the cause.
-- Over SSH, `journalctl -u foilgw` shows the full error.
+1. Click **Try Again** (the gateway also retries automatically every 30 seconds).
+2. If this happened right after an update, click **Open Updates** and use **Roll Back To Previous Version**.
+3. If you need internet access immediately while troubleshooting, an admin can click **Let Traffic Through Anyway** (turns off filtering until rules load or the gateway restarts).
+4. Over SSH, run `journalctl -u foilgw` to read the error.
 
-## Something Stopped Working After a Block
+## An App or Website Stopped Working
 
-1. Open Devices → Troubleshooter (or follow the alert).
-2. Read the likely-cause line. Use Allow for that site, address, or port if the device needs it.
-3. Check Firewall → Audit if you are still in Audit. Use Allow · Permanent for what should keep working.
-4. If you ticked a country, untick it or whitelist the site.
-5. Check Protection Mode. Local Network Only and Block Everything block traffic to and through the gateway.
-6. If you just applied FortNox, Strict Outbound or LAN Remote Desktop may be blocking the app. Use Devices → Troubleshooter, or Reset To Normal under Protection Levels.
+1. Open **Devices → Troubleshooter** (or click the Dashboard alert).
+2. Check the likely-cause line and click **Allow** beside the blocked site, address, or port.
+3. If **DNS** is on, open **DNS → Query Log**, filter to that device, and click **Allow** on any blocked domain — or use **Pause Blocking** on **DNS → Overview** to test.
+4. If you are in **Audit**, check **Firewall → Audit** and click **Allow · Permanent** for anything that should keep working.
+5. Check **Firewall → Geo-Blocking** (untick a blocked country or add the site to **Whitelist**).
+6. Check **Firewall → Protection Mode** (**Local Network Only** and **Block Everything** stop internet traffic).
+7. If you just turned on **FortNox**, Strict Outbound or LAN Remote Desktop blocking may be the cause. Allow the app in **Troubleshooter**, or click **Reset To Normal** under **Firewall → Protection Levels**.
 
-## Geo or List Download Stuck
+## Download Stuck (Geo-Blocking or Blocklists)
 
-On Settings → Time and Location (geo) or Firewall list panels: wait for the retry schedule, read the error, use Try Now. Lists download when you enable a feature that needs them.
+- For Geo-Blocking: go to **Settings → Time and Location**, read the error message, and click **Try Now**.
+- For DNS Blocklists: go to **DNS → Blocklists**, read the error under the list, and click **Update**. Failed lists keep using their last working copy.
 
-## Wrong Port Roles (WAN / LAN)
+## Wrong WAN or LAN Port
 
-Unlock WAN only when you mean to move it. Confirm and watch the undo timer. If you lose the page, wait for rollback or use a Safety computer / SSH.
+Go to **Settings → Network & Access**, click **Unlock WAN**, fix the port assignment, and confirm before the undo timer runs out. If you lose access, wait 3 minutes for automatic rollback or use a Safety computer / SSH.
 
-## After a Restore or Roll Back
+## Useful SSH Commands
 
-Download a backup before restore or version rollback when the dialog offers it. Restore shows a summary. Version rollback lists what you lose.
-
-## SSH Commands
-
-- `foilgw rollback` - last good settings
-- `foilgw rollback-version` - previous release binary and web
-- `foilgw show` - prints the full firewall rules (nftables) FoilGateway would load from the saved settings; long and technical, useful for support
-- `foilgw apply` - apply rules / config
-- `foilgw version` - print version
-- `foilgw verify-release SHA256SUMS SHA256SUMS.sig` - checks that downloaded release files carry the publisher's signature (then check the files with `sha256sum -c SHA256SUMS --ignore-missing`)
-
-Exact flags follow `foilgw` usage on the box.
-
-## Service Sandbox
-
-FoilGateway runs in a sandbox: it can change only its own files, its install folders and the network settings it manages, and it has only the system permissions a gateway needs. The settings are in `/etc/systemd/system/foilgw.service.d/10-foilgw-sandbox.conf`, which FoilGateway keeps up to date. To use your own settings, delete that file's first line and edit it; FoilGateway then leaves it alone. Run `systemctl daemon-reload` and `systemctl restart foilgw` after any change.
+- `foilgw rollback` - Restore the last working settings.
+- `foilgw rollback-version` - Switch back to the previous installed version.
+- `foilgw apply` - Re-apply saved settings and firewall rules.
+- `foilgw show` - Print the active firewall rules (useful for support).
+- `foilgw version` - Show the installed version.
+- `foilgw verify-release SHA256SUMS SHA256SUMS.sig` - Verify downloaded release signatures.
 
 ## Still Stuck
 
-[Support](https://github.com/iBgeek/FoilGateway-Network/discussions/1)
+Ask for help in [Support](https://github.com/iBgeek/FoilGateway-Network/discussions/1).

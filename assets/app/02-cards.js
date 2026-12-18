@@ -20,7 +20,7 @@
   }
 
   const GLOSS = {
-    WAN: "The port with the cable to your router.",
+    WAN: "The port with the cable to your modem or router.",
     LAN: "The side toward your switch, Wi-Fi and devices.",
     SSH: "A way to log in to the gateway from a terminal.",
     MAC: "A device’s hardware address on the network.",
