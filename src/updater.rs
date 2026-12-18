@@ -586,6 +586,126 @@ fn check_once(dir: &str) -> Result<CheckState, CheckError> {
     }
 }
 
+const ASSET_MAX_REDIRECTS: usize = 5;
+
+fn asset_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new().timeout_connect(std::time::Duration::from_secs(15)).timeout(std::time::Duration::from_secs(600)).redirects(0).user_agent(concat!("FoilGateway/", env!("CARGO_PKG_VERSION"))).build()
+}
+
+fn split_url(url: &str) -> Option<(&str, &str, &str)> {
+    let i = url.find("://")?;
+    let scheme = &url[..i];
+    let rest = &url[i + 3..];
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    Some((scheme, &rest[..end], &rest[end..]))
+}
+
+fn host_allowed(url: &str) -> Result<(), String> {
+    if url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '\\') {
+        return Err(format!("The update download address {url} is not valid."));
+    }
+    let Some((scheme, authority, _)) = split_url(url) else {
+        return Err(format!("The update download address {url} is not valid."));
+    };
+    if authority.contains('@') || authority.is_empty() {
+        return Err(format!("The update download address {url} is not valid."));
+    }
+    let host = authority.split(':').next().unwrap_or("").to_ascii_lowercase();
+    if local_feed().is_some() && loopback_http(url) {
+        return Ok(());
+    }
+    #[cfg(test)]
+    if loopback_http(url) {
+        return Ok(());
+    }
+    if !scheme.eq_ignore_ascii_case("https") {
+        return Err(format!("The update download {url} is not HTTPS, so it was refused."));
+    }
+    let ok = host == "github.com" || host == "api.github.com" || (host.ends_with(".github.com") && host.len() > ".github.com".len()) || (host.ends_with(".githubusercontent.com") && host.len() > ".githubusercontent.com".len());
+    if !ok {
+        return Err(format!("The update download was sent to {host}, which is not a GitHub release server, so it was refused."));
+    }
+    Ok(())
+}
+
+fn resolve_location(current: &str, location: &str) -> Result<String, String> {
+    let location = location.trim();
+    if location.is_empty() {
+        return Err("GitHub sent a redirect with no address.".into());
+    }
+    if location.contains("://") {
+        return Ok(location.to_string());
+    }
+    let Some((scheme, authority, path)) = split_url(current) else {
+        return Err(format!("The update download address {current} is not valid."));
+    };
+    if let Some(rest) = location.strip_prefix("//") {
+        return Ok(format!("{scheme}://{rest}"));
+    }
+    if location.starts_with('/') {
+        return Ok(format!("{scheme}://{authority}{location}"));
+    }
+    let base = path.split(['?', '#']).next().unwrap_or("");
+    let dir = match base.rfind('/') {
+        Some(i) => &base[..=i],
+        None => "/",
+    };
+    Ok(format!("{scheme}://{authority}{dir}{location}"))
+}
+
+pub fn download_asset_to(url: &str, path: &Path, cap: u64, on: &dyn Fn(u64, u64)) -> Result<u64, String> {
+    let agent = asset_agent();
+    let mut current = url.to_string();
+    let mut hops = 0usize;
+    let resp = loop {
+        host_allowed(&current)?;
+        let got = agent.get(&current).call();
+        let resp = match got {
+            Ok(r) => r,
+            Err(ureq::Error::Status(_, r)) => r,
+            Err(e) => return Err(lists::failed(&current, e)),
+        };
+        let status = resp.status();
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            hops += 1;
+            if hops > ASSET_MAX_REDIRECTS {
+                return Err("The update download was redirected too many times, so it was stopped.".into());
+            }
+            let loc = resp.header("location").ok_or("GitHub sent a redirect with no address.")?.to_string();
+            let next = resolve_location(&current, &loc)?;
+            host_allowed(&next)?;
+            current = next;
+            continue;
+        }
+        if !(200..300).contains(&status) {
+            return Err(format!("download failed: the server answered {status}"));
+        }
+        break resp;
+    };
+    let total = resp.header("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let mut r = resp.into_reader();
+    let tmp = path.with_extension("part");
+    let mut f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut done = 0u64;
+    loop {
+        let n = r.read(&mut buf).map_err(|e| format!("download cut off: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        done += n as u64;
+        if done > cap {
+            drop(f);
+            let _ = fs::remove_file(&tmp);
+            return Err("download was far bigger than expected, stopped".into());
+        }
+        std::io::Write::write_all(&mut f, &buf[..n]).map_err(|e| e.to_string())?;
+        on(done, total);
+    }
+    fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+    Ok(done)
+}
+
 pub fn install(dir: &str) -> Result<String, String> {
     let op = Op::begin()?;
     let s = mutex(&state()).clone();
@@ -620,15 +740,15 @@ pub fn install(dir: &str) -> Result<String, String> {
     let key = release_key().map_err(fail)?;
 
     set_progress("Downloading", "Downloading SHA256SUMS…", "", true);
-    lists::download_to(&s.sums_url, &sums_path, 1_000_000, &|_, _| {}).map_err(fail)?;
-    lists::download_to(&s.sig_url, &sig_path, 4_096, &|_, _| {}).map_err(fail)?;
+    download_asset_to(&s.sums_url, &sums_path, 1_000_000, &|_, _| {}).map_err(fail)?;
+    download_asset_to(&s.sig_url, &sig_path, 4_096, &|_, _| {}).map_err(fail)?;
     set_progress("Verifying", "Checking the publisher's signature…", "", true);
     let sums_bytes = fs::read(&sums_path).map_err(|e| fail(format!("Could not read SHA256SUMS: {e}")))?;
     let sig_bytes = fs::read(&sig_path).map_err(|e| fail(format!("Could not read SHA256SUMS.sig: {e}")))?;
     verify_sums_signature(&sums_bytes, &sig_bytes, &key).map_err(fail)?;
 
     set_progress("Downloading", format!("Downloading {bin_name}…"), "", true);
-    lists::download_to(&s.bin_url, &bin_path, DOWNLOAD_CAP, &|done, total| {
+    download_asset_to(&s.bin_url, &bin_path, DOWNLOAD_CAP, &|done, total| {
         let detail = if total > 0 {
             format!("Downloading {bin_name}… {} / {} bytes", done, total)
         } else {
@@ -642,7 +762,7 @@ pub fn install(dir: &str) -> Result<String, String> {
     })?;
 
     set_progress("Downloading", "Downloading foilgw-web.tar.gz…", "", true);
-    lists::download_to(&s.web_url, &web_path, DOWNLOAD_CAP, &|done, total| {
+    download_asset_to(&s.web_url, &web_path, DOWNLOAD_CAP, &|done, total| {
         let detail = if total > 0 {
             format!("Downloading foilgw-web.tar.gz… {} / {} bytes", done, total)
         } else {
@@ -1288,5 +1408,131 @@ mod check_schedule {
             assert!(!loopback_http(bad), "{bad}");
         }
         assert!(std::env::var("FOILGW_UPDATE_FEED").is_err() || local_feed().is_some() == loopback_http(&std::env::var("FOILGW_UPDATE_FEED").unwrap()));
+    }
+    fn serve_routes(routes: Vec<(String, String)>) -> (std::net::SocketAddr, std::sync::Arc<std::sync::atomic::AtomicUsize>, std::thread::JoinHandle<()>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let h = hits.clone();
+        let handle = std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(mut c) = conn else { break };
+                let mut b = [0u8; 4096];
+                let n = c.read(&mut b).unwrap_or(0);
+                let req = String::from_utf8_lossy(&b[..n]).to_string();
+                let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                h.fetch_add(1, Ordering::SeqCst);
+                if path == "/quit" {
+                    break;
+                }
+                let resp = routes.iter().find(|(p, _)| *p == path).map(|(_, r)| r.clone()).unwrap_or_else(|| "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into());
+                let _ = c.write_all(resp.as_bytes());
+            }
+        });
+        (addr, hits, handle)
+    }
+
+    fn redirect(code: &str, location: &str) -> String {
+        format!("HTTP/1.1 {code}\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    }
+
+    fn ok_body(body: &str) -> String {
+        format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+    }
+
+    fn stop(addr: std::net::SocketAddr, h: std::thread::JoinHandle<()>) {
+        let _ = std::net::TcpStream::connect(addr).and_then(|mut c| std::io::Write::write_all(&mut c, b"GET /quit HTTP/1.1\r\n\r\n"));
+        let _ = h.join();
+    }
+
+    fn fresh_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("fgw-upd-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn asset_download_follows_a_redirect_between_allowed_hosts() {
+        let (dest, _, hd) = serve_routes(vec![("/file".into(), ok_body("release bytes\n"))]);
+        let (src, _, hs) = serve_routes(vec![("/start".into(), redirect("302 Found", &format!("http://{dest}/file")))]);
+        let d = fresh_dir("redir-ok");
+        let path = d.join("SHA256SUMS");
+        let got = download_asset_to(&format!("http://{src}/start"), &path, 1024, &|_, _| {});
+        assert_eq!(got.unwrap(), 14);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "release bytes\n");
+        assert!(!d.join("SHA256SUMS.part").exists());
+        stop(src, hs);
+        stop(dest, hd);
+    }
+
+    #[test]
+    fn asset_download_refuses_redirects_to_other_hosts_or_plain_http() {
+        for bad in ["https://evil.example/x", "http://github.com/iBgeek/x", "https://github.com.evil.example/x", "https://evilgithubusercontent.com/x", "https://user@github.com/x"] {
+            let (src, _, hs) = serve_routes(vec![("/start".into(), redirect("302 Found", bad))]);
+            let d = fresh_dir("redir-bad");
+            let path = d.join("SHA256SUMS");
+            let got = download_asset_to(&format!("http://{src}/start"), &path, 1024, &|_, _| {});
+            assert!(got.is_err(), "{bad} must be refused: {got:?}");
+            assert!(!path.exists(), "{bad}: refused redirect wrote a file");
+            assert!(!d.join("SHA256SUMS.part").exists());
+            stop(src, hs);
+        }
+        for bad in ["https://evil.example/x", "http://github.com/x", "ftp://github.com/x"] {
+            let d = fresh_dir("start-bad");
+            let path = d.join("SHA256SUMS");
+            assert!(download_asset_to(bad, &path, 1024, &|_, _| {}).is_err(), "{bad}");
+            assert!(!path.exists());
+        }
+        for good in ["https://github.com/a", "https://api.github.com/a", "https://release-assets.githubusercontent.com/a?x=1", "https://objects.githubusercontent.com/a", "https://uploads.github.com/a"] {
+            assert!(host_allowed(good).is_ok(), "{good}");
+        }
+    }
+
+    #[test]
+    fn asset_download_stops_redirect_loops() {
+        let holder = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let (addr_tx, addr_rx) = std::sync::mpsc::channel();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        addr_tx.send(addr).unwrap();
+        let _ = addr_rx;
+        let h = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for conn in listener.incoming() {
+                let Ok(mut c) = conn else { break };
+                let mut b = [0u8; 4096];
+                let n = c.read(&mut b).unwrap_or(0);
+                let req = String::from_utf8_lossy(&b[..n]).to_string();
+                let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                if path == "/quit" {
+                    break;
+                }
+                let _ = c.write_all(redirect("302 Found", &format!("http://{addr}/again")).as_bytes());
+            }
+        });
+        drop(holder);
+        let d = fresh_dir("redir-loop");
+        let path = d.join("SHA256SUMS");
+        let got = download_asset_to(&format!("http://{addr}/loop"), &path, 1024, &|_, _| {});
+        let err = got.unwrap_err();
+        assert!(err.contains("too many times"), "{err}");
+        assert!(!path.exists());
+        stop(addr, h);
+    }
+
+    #[test]
+    #[ignore]
+    fn live_github_release_asset_download_follows_the_302() {
+        let d = fresh_dir("live-302");
+        for name in ["SHA256SUMS", "SHA256SUMS.sig"] {
+            let url = format!("https://github.com/iBgeek/FoilGateway-Network/releases/download/v2.0.0/{name}");
+            let path = d.join(name);
+            let n = download_asset_to(&url, &path, 1_000_000, &|_, _| {}).unwrap_or_else(|e| panic!("{name}: {e}"));
+            println!("LIVE302 OK {url} -> {} bytes, sha256 {}", n, sha256_file(&path).unwrap());
+        }
+        verify_release_files(&d.join("SHA256SUMS"), &d.join("SHA256SUMS.sig")).unwrap();
+        println!("LIVE302 signature OK");
     }
 }
