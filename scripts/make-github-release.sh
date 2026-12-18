@@ -82,6 +82,7 @@ cp -f "$MANUAL" "$OUT/FoilGateway-Manual.html"
 awk -v pubfile="$PUB" '
   /^# BEGIN RELEASE PUBLIC KEY$/ { print; printf "RELEASE_PUBKEY='\''"; while ((getline l < pubfile) > 0) { printf "%s%s", sep, l; sep = "\n" } print "'\''"; skip = 1; next }
   /^# END RELEASE PUBLIC KEY$/ { skip = 0 }
+  /^RELEASE_PUBKEY='\'''\''$/ { printf "RELEASE_PUBKEY='\''"; while ((getline l < pubfile) > 0) { printf "%s%s", sep, l; sep = "\n" } print "'\''"; next }
   !skip { print }
 ' scripts/install.sh > "$OUT/install.sh"
 grep -qF "$pub_body" "$OUT/install.sh" || die "could not put the public key into install.sh"
