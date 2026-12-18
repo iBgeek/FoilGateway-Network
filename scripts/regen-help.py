@@ -33,6 +33,10 @@ def search_text(md: str) -> str:
     s = s.replace("**", "").replace("*", "").replace("`", "")
     return re.sub(r"\s+", " ", s).strip().lower()
 
+def slugify(text: str) -> str:
+    s = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    return s or "section"
+
 def inline(s: str) -> str:
     parts = []
     last = 0
@@ -48,9 +52,11 @@ def inline(s: str) -> str:
     s = re.sub(r"`([^`]+)`", r"<code>\1</code>", s)
     return s
 
-def md_to_html(md: str) -> str:
+def md_to_html(md: str, cid: str = ""):
     lines = md.splitlines()
     out = []
+    headings = []
+    used_ids = set()
     i = 0
     in_code = False
     code_buf = []
@@ -85,7 +91,19 @@ def md_to_html(md: str) -> str:
                 out.append(f"</{list_type}>")
                 list_type = None
             lvl = len(m.group(1))
-            out.append(f"<h{lvl}>{inline(m.group(2))}</h{lvl}>")
+            raw_title = m.group(2).strip()
+            if lvl == 2 and cid:
+                hid = f"{cid}-{slugify(raw_title)}"
+                n = 2
+                base = hid
+                while hid in used_ids:
+                    hid = f"{base}-{n}"
+                    n += 1
+                used_ids.add(hid)
+                headings.append((hid, raw_title))
+                out.append(f'<h2 id="{hid}">{inline(raw_title)}</h2>')
+            else:
+                out.append(f"<h{lvl}>{inline(raw_title)}</h{lvl}>")
             i += 1
             continue
         m = re.match(r"^(\d+)\.\s+(.*)$", line)
@@ -95,8 +113,21 @@ def md_to_html(md: str) -> str:
                     out.append(f"</{list_type}>")
                 out.append("<ol>")
                 list_type = "ol"
-            out.append(f"<li>{inline(m.group(2))}</li>")
-            i += 1
+            out.append(f"<li>{inline(m.group(2))}")
+            j = i + 1
+            nested = []
+            while j < len(lines) and re.match(r"^\s{2,}[-*]\s+", lines[j]):
+                nested.append(re.match(r"^\s{2,}[-*]\s+(.*)$", lines[j]).group(1))
+                j += 1
+            if nested:
+                out.append("<ul>")
+                for n in nested:
+                    out.append(f"<li>{inline(n)}</li>")
+                out.append("</ul>")
+                i = j
+            else:
+                i += 1
+            out.append("</li>")
             continue
         m = re.match(r"^[-*]\s+(.*)$", line)
         if m:
@@ -108,8 +139,8 @@ def md_to_html(md: str) -> str:
             out.append(f"<li>{inline(m.group(1))}")
             j = i + 1
             nested = []
-            while j < len(lines) and re.match(r"^  [-*]\s+", lines[j]):
-                nested.append(re.match(r"^  [-*]\s+(.*)$", lines[j]).group(1))
+            while j < len(lines) and re.match(r"^\s{2,}[-*]\s+", lines[j]):
+                nested.append(re.match(r"^\s{2,}[-*]\s+(.*)$", lines[j]).group(1))
                 j += 1
             if nested:
                 out.append("<ul>")
@@ -130,7 +161,7 @@ def md_to_html(md: str) -> str:
         out.append(f"</{list_type}>")
     if in_code:
         out.append('<pre class="help-pre"><code>' + html.escape("\n".join(code_buf)) + "</code></pre>")
-    return "\n".join(out)
+    return "\n".join(out), headings
 
 def main():
     ver = cargo_version()
@@ -153,12 +184,46 @@ def main():
         "copyright": "Copyright (C) 2026 iBGeek",
         "chapters": index_chapters,
     }, ensure_ascii=False, indent=2) + "\n")
-    css = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>FoilGateway Network - Help Manual</title><style>
-:root {{ --bg:#050b14; --card:#0c1826; --line:#1c3348; --text:#d5dde6; --text-2:#c4ced8; --strong:#f3f6f8; --dim:#a7b4c1; --link:#7fc4ff; }}
+
+    sections = []
+    nav_items = []
+    for cid, title, fname in CHAPTERS:
+        md = help_dir.joinpath(fname).read_text()
+        body_md = re.sub(r"^# .*\n+", "", md, count=1)
+        body_html, headings = md_to_html(body_md, cid)
+        sections.append(f'<section id="{cid}"><h1>{html.escape(title)}</h1>\n{body_html}\n</section>')
+        sub_links = "".join(
+            f'<a class="nav-sub" href="#{hid}">{html.escape(htitle)}</a>'
+            for hid, htitle in headings
+        )
+        nav_items.append(
+            f'<div class="nav-group"><a class="nav-chap" href="#{cid}">{html.escape(title)}</a>'
+            + (f'<div class="nav-subs">{sub_links}</div>' if sub_links else "")
+            + "</div>"
+        )
+    nav_html = "".join(nav_items)
+
+    head = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>FoilGateway Network - Help Manual</title><style>
+:root {{ --bg:#050b14; --card:#0c1826; --line:#1c3348; --text:#d5dde6; --text-2:#c4ced8; --strong:#f3f6f8; --dim:#a7b4c1; --link:#7fc4ff; --active:#12304d; }}
+* {{ box-sizing:border-box; }}
+html {{ scroll-behavior:smooth; }}
 body {{ margin:0; background:var(--bg); color:var(--text); font:15px/1.55 "Segoe UI", system-ui, sans-serif; }}
-main {{ max-width:820px; margin:0 auto; padding:28px 20px 60px; }}
-h1 {{ color:var(--strong); font-size:1.6rem; }}
-h2 {{ color:var(--strong); font-size:1.2rem; margin-top:1.6em; }}
+.layout {{ display:flex; min-height:100vh; }}
+aside.sidebar {{ width:270px; flex:0 0 270px; position:sticky; top:0; height:100vh; overflow-y:auto; background:var(--card); border-right:1px solid var(--line); padding:20px 14px 32px; }}
+.brand {{ font-weight:700; color:var(--strong); font-size:1rem; margin:0 0 2px; }}
+.ver {{ color:var(--dim); font-size:.82rem; margin:0 0 14px; }}
+#nav-search {{ width:100%; padding:7px 10px; border-radius:6px; border:1px solid var(--line); background:var(--bg); color:var(--text); font:inherit; font-size:.9rem; margin-bottom:12px; }}
+#nav-search:focus {{ outline:1px solid var(--link); }}
+.nav-group {{ margin-bottom:8px; }}
+.nav-chap {{ display:block; padding:6px 9px; border-radius:6px; color:var(--strong); text-decoration:none; font-weight:600; font-size:.93rem; }}
+.nav-chap:hover, .nav-chap.active {{ background:var(--active); color:#fff; }}
+.nav-subs {{ margin:2px 0 4px 10px; border-left:1px solid var(--line); padding-left:8px; }}
+.nav-sub {{ display:block; padding:3px 6px; border-radius:4px; color:var(--dim); text-decoration:none; font-size:.84rem; }}
+.nav-sub:hover {{ color:var(--strong); background:rgba(127,196,255,.08); }}
+.mob-toggle {{ display:none; }}
+main {{ flex:1 1 auto; min-width:0; max-width:860px; margin:0 auto; padding:28px 32px 80px; }}
+h1 {{ color:var(--strong); font-size:1.65rem; scroll-margin-top:20px; }}
+h2 {{ color:var(--strong); font-size:1.22rem; margin-top:1.7em; scroll-margin-top:20px; }}
 h3 {{ color:var(--strong); font-size:1.05rem; }}
 p, li {{ color:var(--text-2); }}
 a {{ color:var(--link); }}
@@ -170,13 +235,65 @@ code {{ background:#10243a; padding:1px 5px; border-radius:4px; font-size:.92em;
 .help-table th:first-child, .help-table td:first-child {{ white-space:nowrap; }}
 .meta {{ color:var(--dim); font-size:.9rem; margin-bottom:2rem; }}
 hr.chap {{ border:0; border-top:1px solid var(--line); margin:2.5rem 0; }}
-</style></head><body><main><h1>FoilGateway Network - Help Manual</h1><p class="meta">Copyright (C) 2026 iBGeek · {html.escape(note)}</p>"""
-    sections = []
-    for cid, title, fname in CHAPTERS:
-        md = help_dir.joinpath(fname).read_text()
-        body_md = re.sub(r"^# .*\n+", "", md, count=1)
-        sections.append(f'<section id="{cid}"><h1>{html.escape(title)}</h1>\n{md_to_html(body_md)}\n</section>')
-    manual = css + '<hr class="chap">'.join(sections) + "</main></body></html>\n"
+@media (max-width: 860px) {{
+  .layout {{ display:block; }}
+  aside.sidebar {{ position:static; width:100%; height:auto; max-height:none; border-right:0; border-bottom:1px solid var(--line); padding:12px 14px; }}
+  .mob-toggle {{ display:flex; align-items:center; justify-content:space-between; width:100%; padding:8px 10px; border-radius:6px; border:1px solid var(--line); background:var(--bg); color:var(--strong); font:600 .95rem inherit; cursor:pointer; margin-top:8px; }}
+  .nav-list {{ display:none; margin-top:10px; }}
+  aside.sidebar.open .nav-list {{ display:block; }}
+  main {{ padding:20px 16px 60px; }}
+  h1, h2 {{ scroll-margin-top:12px; }}
+}}
+</style></head><body><div class="layout">
+<aside class="sidebar" id="sidebar">
+  <div class="brand">FoilGateway Network</div>
+  <div class="ver">Help Manual · {html.escape(note)}</div>
+  <button class="mob-toggle" type="button" onclick="document.getElementById('sidebar').classList.toggle('open')"><span>Menu · Chapters</span><span>▾</span></button>
+  <div class="nav-list">
+    <input id="nav-search" type="search" placeholder="Filter topics..." aria-label="Filter topics">
+    <nav id="toc">{nav_html}</nav>
+  </div>
+</aside>
+<main><h1>FoilGateway Network - Help Manual</h1><p class="meta">Copyright (C) 2026 iBGeek · {html.escape(note)}</p>"""
+
+    script = """<script>
+(function(){
+  const sb = document.getElementById("sidebar");
+  const inp = document.getElementById("nav-search");
+  const groups = Array.from(document.querySelectorAll(".nav-group"));
+  const chaps = Array.from(document.querySelectorAll(".nav-chap"));
+  const secs = Array.from(document.querySelectorAll("main > section[id]"));
+  inp.addEventListener("input", () => {
+    const q = inp.value.trim().toLowerCase();
+    groups.forEach(g => {
+      const chap = g.querySelector(".nav-chap");
+      const subs = Array.from(g.querySelectorAll(".nav-sub"));
+      const chapMatch = !q || chap.textContent.toLowerCase().includes(q);
+      let anySub = false;
+      subs.forEach(s => {
+        const ok = !q || chapMatch || s.textContent.toLowerCase().includes(q);
+        s.style.display = ok ? "" : "none";
+        if (ok) anySub = true;
+      });
+      g.style.display = (chapMatch || anySub) ? "" : "none";
+    });
+  });
+  document.getElementById("toc").addEventListener("click", (e) => {
+    if (e.target.tagName === "A") sb.classList.remove("open");
+  });
+  function markActive() {
+    let cur = secs[0] && secs[0].id;
+    for (const s of secs) {
+      if (s.getBoundingClientRect().top <= 90) cur = s.id;
+    }
+    chaps.forEach(a => a.classList.toggle("active", a.getAttribute("href") === "#" + cur));
+  }
+  window.addEventListener("scroll", markActive, { passive: true });
+  markActive();
+})();
+</script>"""
+
+    manual = head + '<hr class="chap">'.join(sections) + "</main></div>" + script + "</body></html>\n"
     help_dir.joinpath("manual.html").write_text(manual)
     (ROOT / "assets/manual.html").write_text(manual)
     print(f"regen-help: {note}")
