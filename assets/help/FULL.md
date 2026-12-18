@@ -2,169 +2,251 @@
 
 Copyright (C) 2026 iBGeek
 
-This guide walks you through setting up FoilGateway Network on a brand-new network, from plugging in the cables to turning on the exact modules you want.
+This guide walks you through setting up FoilGateway Network from scratch, whether you are installing your first home firewall or deploying it on a managed LAN.
 
 ## Step 1: Plug In the Cables
 
-FoilGateway has at least two network ports:
+FoilGateway uses at least two Ethernet ports:
 
-- **WAN port** - Connects toward your internet source (your modem if FoilGateway will be your router, or your existing router if FoilGateway will sit behind it).
-- **LAN port(s)** - Connect toward your network switch, Wi-Fi access point, or computers.
+- **WAN port** - Connects upstream toward your internet source (your modem/ONT if FoilGateway will be your router, or your existing router's LAN port if FoilGateway will run as an inline bridge).
+- **LAN port(s)** - Connect downstream toward your network switch, Wi-Fi access point, or endpoints.
 
-You can plug in one computer directly to a LAN port for first setup if you are building the network from scratch.
+If you are building a brand-new network, you can connect a single computer directly to a LAN port during initial setup.
 
 ## Step 2: Run the First Setup Wizard
 
-Open FoilGateway in a web browser over HTTPS using its IP address and port (for example `https://10.10.10.3:8443`). Accept the browser's first-time certificate warning (you can install the gateway certificate later under **Settings → Certificates**).
+Open FoilGateway in a browser over HTTPS using its management IP and port (for example `https://10.10.10.3:8443`). Accept the initial self-signed certificate warning (you can install the gateway CA certificate later under **Settings → Certificates**).
 
 Complete the 8 wizard steps in order:
 
 1. **Welcome** - Click **Start**.
-2. **Admin** - Enter your admin sign-in name and a password of at least 10 characters.
-3. **Mode** - Pick where FoilGateway sits on your network:
-   - **Between Internet And Switch** (if FoilGateway connects to your modem/ISP)
-   - **Between Router And Switch** (if FoilGateway sits between an existing router and your switch/Wi-Fi)
-4. **Ports** - Pick your **WAN** port and one or more **LAN** ports. Click **Blink** beside any port to flash its light and confirm which physical socket it is.
-5. **Settings Port** - Keep `8443` or enter another HTTPS port for this web interface.
-6. **Safety** - Leave **Management Safety** on, confirm your current computer's IPv4 or IPv6 address is listed so you cannot lock yourself out, and pick what **New Devices** receive (**Normal** or **Local Network Only**).
-7. **Review** - Check your selections.
-8. **Apply** - Saves your settings and connects the ports. When the page reloads, sign in with your new admin account.
+2. **Admin** - Create your admin username and a password of at least 10 characters.
+3. **Mode** - Select where FoilGateway sits in your topology:
+   - **Between Internet And Switch** (connected directly to your modem/ONT)
+   - **Between Router And Switch** (inline behind an existing router)
+4. **Ports** - Assign your **WAN** port and one or more **LAN** ports. Click **Blink** next to any port to flash its physical link LED and verify the socket.
+5. **Settings Port** - Keep `8443` or set another HTTPS port for the web UI.
+6. **Safety** - Keep **Management Safety** enabled, verify your current workstation's IPv4 or IPv6 address is listed (this guarantees UI and SSH reachability regardless of firewall rules), and pick the default policy for **New Devices** (**Normal** or **Local Network Only**).
+7. **Review** - Confirm port assignments, management port, and safety addresses.
+8. **Apply** - Commits the initial bridge configuration and brings the ports up. When the page reloads, sign in with your new admin account.
 
-After First Setup finishes, FoilGateway starts in **Firewall Only** mode with **Audit** enabled (logging what would be blocked without blocking anything yet).
+After First Setup completes, FoilGateway runs in **Gateway Only** mode (transparent Layer 2 firewall bridge) with **Audit** mode active so you can verify traffic before enforcing blocks.
 
-## Step 3: Pick Your Network Combination
+## Step 3: Choose What Modules You Would Like to Set Up
 
-FoilGateway has two optional modules under **Settings → Modules**: **Router** (which includes the built-in **DHCP Server**) and **DNS** (DNS Server & ad/tracker blocking).
+FoilGateway has two optional modules under **Settings → Modules**: **Router** (Layer 3 routing, NAT, and built-in **DHCP Server**) and **DNS** (local DNS server and domain filtering).
 
-Find the row below that matches the network you want to build, then open **Network Setup Guides** in the side menu and follow that exact section:
+Pick the numbered option below that matches your network, then open its matching page in the side menu:
 
-| Combination | Firewall | Router | DHCP Server | DNS Server | Setup Guide |
-| --- | --- | --- | --- | --- | --- |
-| **1. Gateway Only** | FoilGateway | Existing router | Existing router / server | Existing router / ISP | Setup 1 |
-| **2. Gateway + DNS Server** | FoilGateway | Existing router | Existing router / server | FoilGateway (Caught) | Setup 2 |
-| **3. Gateway + Router + DHCP (ISP DNS)** | FoilGateway | FoilGateway | FoilGateway | ISP DNS | Setup 3 |
-| **4. Gateway + Router + DHCP (Custom External DNS)** | FoilGateway | FoilGateway | FoilGateway | External DNS (e.g. Pi-hole, Quad9) | Setup 4 |
-| **5. Gateway + Router + DNS Server + DHCP Server** | FoilGateway | FoilGateway | FoilGateway | FoilGateway (All-in-One) | Setup 5 |
-| **6. Separate / External DHCP Server** | FoilGateway | Existing router or FoilGateway | External DHCP server / Static IPs | Existing or FoilGateway | Setup 6 |
+1. **Setup: Gateway Only** - Firewall bridge only. Your existing router continues handling routing, DHCP, and DNS.
+2. **Setup: Gateway + DNS** - Firewall bridge plus FoilGateway DNS filtering (transparent port 53 interception). Your existing router keeps handling routing and DHCP.
+3. **Setup: Router + DHCP (ISP DNS)** - FoilGateway replaces your router and DHCP server, and hands out your ISP's DNS servers via DHCP Option 6.
+4. **Setup: Router + DHCP (Custom DNS)** - FoilGateway replaces your router and DHCP server, and hands out custom DNS servers you specify (such as Pi-hole, AdGuard Home, Active Directory DNS, or Quad9) via DHCP Option 6.
+5. **Setup: All-in-One (Router + DNS + DHCP)** - FoilGateway handles everything: firewall, routing/NAT, DHCP server, and DNS filtering/local records.
+6. **Setup: External DHCP Server** - How to deploy FoilGateway when a separate server (Windows Server, Linux `dhcpd`, Pi-hole, or an ISP router) must remain your DHCP server.
+
+If you change your mind later, open **Changing Your Setup Later** in the side menu.
 
 
-# Network Setup Guides
+# Setup: Gateway Only
 
 Copyright (C) 2026 iBGeek
 
-Follow the exact section below for the combination of **Firewall**, **Router**, **DNS Server**, and **DHCP Server** you want on your network. Complete **Getting Started** (the First Setup wizard) first.
+Use this setup when you already have a router and want FoilGateway to sit inline as a transparent Layer 2 firewall bridge without changing IP subnets, DHCP, or DNS.
+
+## Topology & Roles
+
+- **FoilGateway:** Transparent L2 firewall bridge (`Router` Off, `DNS` Off). Inspects and filters forwarded traffic between WAN and LAN ports without performing NAT or renumbering hosts.
+- **Existing Router:** Continues handling internet routing, NAT, DHCP leases, and DNS.
+
+## Step-by-Step Setup
+
+1. **Cable the bridge:** Connect `Modem → Existing Router LAN → FoilGateway WAN`, and `FoilGateway LAN → Switch / Wi-Fi AP / Devices`.
+2. **Verify modules:** Open **Settings → Modules** and confirm both **Router** and **DNS** are **Off**.
+3. **Confirm device visibility:** Open **Devices → All Devices**. Active hosts behind the LAN port(s) appear automatically as they send traffic across the bridge.
+4. **Audit before enforcing:** Open **Devices → Would Have Been Blocked** to inspect connections that **Normal** protection would drop. Click **Allow** on any legitimate internal or external service that must stay reachable.
+5. **Verify management access:** Confirm your admin workstation IP is listed under **Settings → Management Safety** so UI (`:8443`) and SSH remain reachable even if a rule blocks other traffic.
+6. **Enable enforcement:** Open **Firewall → Mode**, click **Leave Audit · Apply Normal**, and confirm.
+
+## Next Steps
+
+- To restrict IoT or camera devices to LAN-only access, open **Devices → All Devices**, select the device, and set its policy to **Local Network Only**.
+- To tune threat lists, geo-blocking, or strict outbound rules, open **Firewall & Protection** in the side menu.
 
 
-## Setup 1: Gateway Only (Firewall Bridge)
+# Setup: Gateway + DNS
 
-**What FoilGateway does:** Filters traffic as a transparent firewall bridge.
-**What your existing router does:** Routing, NAT, DHCP, and DNS.
+Copyright (C) 2026 iBGeek
 
-### How to Set It Up
+Use this setup when you want to keep your existing router and DHCP server, while adding both inline firewall filtering and domain-level DNS blocking (ads, trackers, malware, and local hostnames).
 
-1. **Cables:** Connect `Modem → Existing Router → FoilGateway WAN`, and `FoilGateway LAN → Switch / Wi-Fi AP / Devices`.
-2. **Modules:** Open **Settings → Modules** and confirm both **Router** and **DNS** are **Off**.
-3. **Check devices:** Open **Devices → All Devices** and verify your connected computers and phones appear.
-4. **Check Audit log:** Open **Devices → Would Have Been Blocked** to confirm normal traffic is not being flagged. Click **Allow** on any legitimate service you need.
-5. **Turn on Protection:** Open **Firewall → Mode**, click **Leave Audit · Apply Normal**, and confirm.
+## Topology & Roles
 
-Your firewall bridge is now active.
+- **FoilGateway:** Transparent L2 firewall bridge (`Router` Off) plus built-in DNS resolver (`DNS` On).
+- **Existing Router:** Continues handling internet routing, NAT, and DHCP leases.
+- **How DNS traffic reaches FoilGateway:** With **Router** Off, FoilGateway automatically runs DNS in **Caught** mode, transparently intercepting standard DNS lookups (UDP/TCP port 53) crossing the bridge and answering them directly. You do **not** need to edit DHCP Option 6 on your existing router.
 
+## Step-by-Step Setup
 
-## Setup 2: Gateway + DNS Server (Firewall Bridge + DNS)
+1. **Cable the bridge:** Connect `Modem → Existing Router LAN → FoilGateway WAN`, and `FoilGateway LAN → Switch / Wi-Fi AP / Devices`.
+2. **Enable the DNS module:** Open **Settings → Modules**. Leave **Router** **Off** and turn **DNS** **On**.
+3. **Configure upstream resolvers:** Open **DNS → DNS Settings**. Confirm DNS mode shows **Caught**, choose your upstream DNS servers (such as Cloudflare, Quad9, Google, or a custom resolver IP), and click **Save**.
+4. **Enable blocklists:** Open **DNS → Blocklists** and turn on the categories you want (ads, trackers, malware, telemetry).
+5. **Add local DNS records (optional):** Open **DNS → Local DNS** to map internal hostnames (such as `nas.lan` or `printer.lan`) to LAN IP addresses.
+6. **Verify queries:** Open **DNS → Query Log** and load a webpage from a client device to confirm queries are being answered and blocked domains show as blocked.
+7. **Enable firewall enforcement:** Review **Devices → Would Have Been Blocked**, then open **Firewall → Mode**, click **Leave Audit · Apply Normal**, and confirm.
 
-**What FoilGateway does:** Filters traffic as a firewall bridge **and** blocks ads, trackers, and unwanted domains using its built-in DNS server.
-**What your existing router does:** Routing, NAT, and DHCP.
+## Technical Notes
 
-### How to Set It Up
-
-1. **Cables:** Connect `Modem → Existing Router → FoilGateway WAN`, and `FoilGateway LAN → Switch / Wi-Fi AP / Devices`.
-2. **Modules:** Open **Settings → Modules**. Leave **Router** **Off** and turn **DNS** **On**.
-3. **How DNS works in this setup:** Open **DNS → DNS Settings**. Because Router is Off, DNS automatically runs in **Caught** mode — FoilGateway intercepts standard DNS lookups (port 53) passing through the bridge and answers them directly. You do **not** need to change DHCP or DNS settings on your existing router.
-4. **Pick Upstream DNS:** On **DNS → DNS Settings**, choose which external DNS servers FoilGateway asks for allowed domains (for example Cloudflare, Quad9, Google, or a custom IP), then click **Save**.
-5. **Turn on Blocklists:** Open **DNS → Blocklists** and enable the lists you want (ads, trackers, malware, telemetry).
-6. **Add Local Names (optional):** Open **DNS → Local DNS** to give local devices easy names (like `nas.lan`).
-7. **Turn on Firewall Protection:** Open **Firewall → Mode**, click **Leave Audit · Apply Normal**, and confirm.
+- Devices using encrypted DNS (DoH/DoT) bypass port 53 interception unless blocked by firewall rules or configured to use FoilGateway's resolver.
+- Because DHCP stays on your existing router, set any static DHCP reservations on that router.
 
 
-## Setup 3: Gateway + Router + DHCP Server (ISP DNS)
+# Setup: Router + DHCP (ISP DNS)
 
-**What FoilGateway does:** Replaces your router — handles firewall, internet routing (NAT), and hands out IP addresses to all devices (DHCP Server).
-**What handles DNS:** Your ISP's DNS servers (handed out automatically via DHCP Option 6).
+Copyright (C) 2026 iBGeek
 
-### How to Set It Up
+Use this setup when FoilGateway replaces your existing router and DHCP server, while clients use the DNS servers provided automatically by your ISP.
 
-1. **Cables:** Connect `Modem (or ONT) → FoilGateway WAN`, and `FoilGateway LAN → Switch / Wi-Fi AP (in AP / Bridge mode) / Devices`.
-   - If you reuse an old Wi-Fi router for Wi-Fi, switch it to **Access Point (AP) mode** and turn off its DHCP server so it does not conflict with FoilGateway.
-2. **Modules:** Open **Settings → Modules**, keep **DNS** **Off**, and click **Turn On** next to **Router**.
-3. **Complete the Router Setup Wizard:**
-   - **Check:** Confirm there is no LAN subnet address clash with your existing network.
-   - **WAN:** Pick your ISP connection type:
-     - **DHCP** (most cable and fiber modems)
-     - **Static IP** (enter the IP, subnet, gateway, and DNS from your ISP)
-     - **PPPoE** (enter your ISP username and password)
-     - Pick your **IPv6** setting (**DHCPv6-PD**, **Static**, or **Off**).
-   - **DHCP:** Set FoilGateway's **LAN IP** (for example `192.168.1.1`), **Subnet** (for example `/24`), **DHCP range start** and **DHCP range end** (for example `192.168.1.50` to `192.168.1.240`), and **Lease time**.
-   - **Review & Switch Over:** Click **Switch Over**. Devices disconnect for up to a minute while picking up new DHCP leases. Reconnect to FoilGateway at its new LAN IP (for example `https://192.168.1.1:8443`). If your browser does not reach the gateway within **3 minutes**, FoilGateway automatically rolls back to bridge mode.
-4. **Verify DNS Option 6:** Open **Router → DHCP** and confirm **DNS servers (DHCP option 6)** is set to **From ISP**.
-5. **Set Static Reservations (optional):** For servers, printers, or NAS devices that need fixed IPs, open **Devices → All Devices**, click the device, and set its **DHCP Reservation**.
-6. **Turn on Firewall Protection:** Open **Firewall → Mode**, click **Leave Audit · Apply Normal**, and confirm.
+## Topology & Roles
 
+- **FoilGateway:** Layer 3 router, NAT gateway, stateful firewall, and built-in DHCP server (`Router` On, `DNS` Off).
+- **ISP:** Provides WAN IP addressing and upstream DNS servers (handed out to LAN clients via DHCP Option 6).
 
-## Setup 4: Gateway + Router + DHCP Server (Custom External DNS)
+## Step-by-Step Setup
 
-**What FoilGateway does:** Handles firewall, internet routing (NAT), and DHCP Server.
-**What handles DNS:** A custom external DNS server you specify (such as a local Pi-hole, AdGuard Home, Windows DNS server, Quad9, or Cloudflare).
-
-### How to Set It Up
-
-1. Follow Steps 1–3 of **Setup 3** above to turn on the **Router** module (keeping **DNS** **Off**) and finish the Router wizard.
-2. Open **Router → DHCP**.
-3. Under **DNS servers (DHCP option 6)**, select **Custom**.
-4. Enter one or more DNS server IP addresses separated by commas (for example `192.168.1.10` for a local Pi-hole, or `9.9.9.9, 149.112.112.112` for Quad9).
-5. Click **Save**.
-   - If your custom DNS server is a device on your LAN (such as a Pi-hole), give it a fixed IP outside the DHCP pool or set a **DHCP Reservation** for it on **Devices → All Devices**.
-6. Open **Firewall → Mode**, click **Leave Audit · Apply Normal**, and confirm.
+1. **Prepare downstream Wi-Fi (if reusing a router):** If you are reusing an old Wi-Fi router for wireless coverage, switch it to **Access Point (AP) / Bridge mode** and disable its DHCP server to prevent double-NAT and DHCP conflicts.
+2. **Cable the gateway:** Connect `Modem (or ONT) → FoilGateway WAN`, and `FoilGateway LAN → Switch / Wi-Fi AP / Devices`.
+3. **Start the Router module:** Open **Settings → Modules**, keep **DNS** **Off**, and click **Turn On** next to **Router**.
+4. **Complete the 5-step Router Wizard:**
+   - **Check:** Confirms the chosen LAN subnet does not clash with an existing reachable network.
+   - **WAN:** Select your ISP uplink type:
+     - **DHCP** (standard for most cable and fiber modems)
+     - **Static IP** (enter ISP-assigned IP, prefix/mask, gateway, and DNS)
+     - **PPPoE** (enter ISP PPPoE username and password)
+     - Set **IPv6** to **DHCPv6-PD**, **Static**, or **Off**.
+   - **DHCP:** Configure FoilGateway's **LAN IP** (for example `192.168.1.1`), **Subnet** (`/22` through `/26`, typically `/24`), **DHCP range start** and **DHCP range end** (for example `192.168.1.50` to `192.168.1.240`), and **Lease time**.
+   - **Review:** Verify WAN type, LAN CIDR, and DHCP pool.
+   - **Switch Over:** Click **Switch Over**. LAN clients drop briefly (up to 1 minute) while renewing DHCP leases. Open FoilGateway at its new LAN IP (for example `https://192.168.1.1:8443`). If the browser does not reconnect within **3 minutes**, FoilGateway automatically rolls back to its previous configuration.
+5. **Confirm DHCP Option 6:** Open **Router → DHCP** and verify **DNS servers (DHCP option 6)** is set to **From ISP**.
+6. **Add DHCP Reservations (optional):** For servers, printers, or NAS devices needing fixed IPs, open **Devices → All Devices**, select the device, and save its **DHCP Reservation**.
+7. **Enable firewall enforcement:** Open **Firewall → Mode**, click **Leave Audit · Apply Normal**, and confirm.
 
 
-## Setup 5: Gateway + Router + DNS Server + DHCP Server (All-in-One)
+# Setup: Router + DHCP (Custom DNS)
 
-**What FoilGateway does:** Everything — firewall, internet routing (NAT), DHCP server, and DNS server with ad/tracker blocking and local DNS names.
+Copyright (C) 2026 iBGeek
 
-### How to Set It Up
+Use this setup when FoilGateway is your router and DHCP server, but you want clients to use a specific external or on-LAN DNS server instead of FoilGateway's DNS module (for example a dedicated Pi-hole, AdGuard Home, Windows Active Directory DNS, Quad9, or Cloudflare).
 
-1. **Cables:** Connect `Modem (or ONT) → FoilGateway WAN`, and `FoilGateway LAN → Switch / Wi-Fi AP (in AP / Bridge mode) / Devices`.
-2. **Turn on Router:** Open **Settings → Modules**, click **Turn On** next to **Router**, and complete the 5-step Router wizard (**Check → WAN → DHCP → Review → Switch Over**). Reconnect at the new LAN IP within **3 minutes** to confirm the switch-over.
+## Topology & Roles
+
+- **FoilGateway:** Layer 3 router, NAT gateway, stateful firewall, and DHCP server (`Router` On, `DNS` Off).
+- **Custom DNS Server:** Handles all client DNS lookups, advertised via DHCP Option 6.
+
+## Step-by-Step Setup
+
+1. **Enable Router mode first:** Complete Steps 1–4 of **Setup: Router + DHCP (ISP DNS)** with **Router** **On** and **DNS** **Off**, and confirm you can reach FoilGateway at its new LAN IP within the 3-minute rollback window.
+2. **Reserve an IP for any on-LAN DNS server:** If your DNS server sits on your local network (such as a Pi-hole or domain controller), give it a static IP outside FoilGateway's DHCP pool or set a **DHCP Reservation** for it under **Devices → All Devices** so its address never changes.
+3. **Set custom DNS in DHCP Option 6:** Open **Router → DHCP**.
+4. Under **DNS servers (DHCP option 6)**, select **Custom**.
+5. Enter one or more DNS server IP addresses separated by commas (for example `192.168.1.10` for a local resolver, or `9.9.9.9, 149.112.112.112` for Quad9).
+6. Click **Save**. Devices pick up the new DNS server on their next DHCP renewal (or immediately after toggling Wi-Fi/Ethernet).
+7. **Enable firewall enforcement:** Review **Devices → Would Have Been Blocked**, then open **Firewall → Mode**, click **Leave Audit · Apply Normal**, and confirm.
+
+## Technical Notes
+
+- When **DNS** module is Off, every VLAN configured under **Router → VLANs** inherits the DNS servers configured on **Router → DHCP**.
+- Ensure your custom on-LAN DNS server is allowed to reach its own upstream resolvers if you later enable **Strict Outbound** mode.
+
+
+# Setup: All-in-One (Router + DNS + DHCP)
+
+Copyright (C) 2026 iBGeek
+
+Use this setup when you want FoilGateway to run your entire network edge: firewall, Layer 3 router/NAT, DHCP server, and built-in DNS server with ad/tracker blocking and local DNS records.
+
+## Topology & Roles
+
+- **FoilGateway:** Firewall + Router/NAT + DHCP Server + DNS Server (`Router` On, `DNS` On).
+- **Modem / ONT:** Connects directly to FoilGateway's WAN port (in bridge/passthrough mode if it is an ISP combo gateway).
+- **Switch / Wi-Fi AP:** Connects to FoilGateway's LAN port(s) in pure L2 / Access Point mode.
+
+## Step-by-Step Setup
+
+1. **Cable the gateway:** Connect `Modem (or ONT) → FoilGateway WAN`, and `FoilGateway LAN → Switch / Wi-Fi AP (AP mode) / Devices`.
+2. **Turn on Router:** Open **Settings → Modules**, click **Turn On** next to **Router**, and complete the 5-step Router wizard (**Check → WAN → DHCP → Review → Switch Over**). Reconnect at the new LAN IP within **3 minutes** to lock in the switch-over.
 3. **Turn on DNS:** Open **Settings → Modules** and turn **DNS** **On**.
-4. **Configure DNS Mode:** Open **DNS → DNS Settings** and choose how devices reach FoilGateway's DNS:
-   - **Handed Out** - FoilGateway's DHCP server tells every device to use FoilGateway's DNS IP.
-   - **Caught** - Intercepts all port 53 DNS traffic, even from devices with hardcoded DNS servers.
-   - **Both** *(recommended)* - Hands out FoilGateway's DNS IP via DHCP **and** catches any device that tries to bypass it on port 53.
-5. **Check DNS IP (optional):** Under **Router → DHCP**, FoilGateway uses its own LAN IP for DNS by default. You can optionally enter a separate **DNS address** inside the LAN subnet (outside the DHCP range and reservations).
-6. **Pick Upstream DNS:** On **DNS → DNS Settings**, choose your upstream DNS servers and click **Save**.
-7. **Enable Blocklists & Local DNS:**
-   - Open **DNS → Blocklists** and enable the blocklists you want.
-   - Open **DNS → Local DNS** to add local hostnames for your network devices.
-8. **Optional Router Features:** Set up **VLANs** (`Router → VLANs`), **Port Forwards** (`Router → Port Forwards`), **WireGuard VPN** (`Router → VPN`), or **QoS** (`Router → QoS`) as needed.
-9. **Turn on Firewall Protection:** Open **Firewall → Mode**, click **Leave Audit · Apply Normal**, and confirm.
+4. **Choose DNS Mode:** Open **DNS → DNS Settings** and pick how clients reach FoilGateway's resolver:
+   - **Handed Out** - DHCP Option 6 advertises FoilGateway's DNS IP to every client.
+   - **Caught** - Transparently intercepts UDP/TCP port 53 lookups even from clients with hardcoded DNS servers.
+   - **Both** (recommended) - Advertises FoilGateway's DNS IP via DHCP **and** intercepts any client that tries to bypass it on port 53.
+5. **Optional dedicated DNS IP:** By default, FoilGateway serves DNS on its own LAN IP (for example `192.168.1.1`). If you want a separate DNS listener IP, open **Router → DHCP** and set a **DNS address** inside your LAN subnet that is outside the DHCP range and not used by any reservation.
+6. **Configure Upstream DNS & Blocklists:**
+   - On **DNS → DNS Settings**, select your upstream resolvers and click **Save**.
+   - On **DNS → Blocklists**, enable the domain blocklists you want.
+   - On **DNS → Local DNS**, add local hostnames for internal servers, printers, and NAS devices.
+7. **Add Optional Router Services:** Configure **VLANs** (`Router → VLANs`), **Port Forwards** (`Router → Port Forwards`), **WireGuard VPN** (`Router → VPN`), or **QoS / SQM** (`Router → QoS`) as needed. With both Router and DNS enabled, you can also set per-VLAN DNS filtering rules.
+8. **Enable firewall enforcement:** Review **Devices → Would Have Been Blocked**, then open **Firewall → Mode**, click **Leave Audit · Apply Normal**, and confirm.
 
 
-## Setup 6: Using a Separate / External DHCP Server
+# Setup: External DHCP Server
 
-If your network already has a dedicated DHCP server (such as Windows Server, a Pi-hole running DHCP, or an ISP router you must keep):
+Copyright (C) 2026 iBGeek
 
-- **Keep Router Off (recommended):** Leave **Router** **Off** under **Settings → Modules** so FoilGateway runs in bridge mode (**Setup 1** for Firewall Only, or **Setup 2** for Firewall + DNS Server). Your external DHCP server continues handing out IP addresses normally without any conflict.
-- **If you need Router mode with static devices:** When **Router** is **On**, FoilGateway's built-in DHCP server is active for the configured **DHCP range start** to **DHCP range end**. To use manually configured static IPs on servers or network gear, assign them IP addresses inside your LAN subnet **outside** the DHCP start–end range (for example, set the DHCP pool to `.100`–`.240` and assign static IPs in `.2`–`.99`). Do not run a second active DHCP server on the same LAN or VLAN.
+Use this guide if your network relies on an existing dedicated DHCP server (such as Windows Server DHCP, Linux `isc-dhcp-server`/`kea`, Pi-hole DHCP, or an ISP gateway you cannot put in bridge mode).
+
+## Rule of Thumb: Never Run Two DHCP Servers on the Same Subnet
+
+Two active DHCP servers on the same Layer 2 broadcast domain cause IP address collisions, split gateways, and intermittent connectivity.
+
+## Option A: Keep FoilGateway in Bridge Mode (Recommended)
+
+When **Router** is **Off**, FoilGateway does not run a DHCP server at all. DHCP broadcasts pass transparently across the bridge to your existing DHCP server.
+
+1. Open **Settings → Modules** and ensure **Router** is **Off**.
+2. Leave **DNS** **Off** for **Setup: Gateway Only**, or turn **DNS** **On** for **Setup: Gateway + DNS** (FoilGateway intercepts port 53 DNS transparently in **Caught** mode without touching your external DHCP server).
+3. Manage all DHCP pools, lease times, and static reservations on your existing DHCP server.
+
+## Option B: Using Static IPs Alongside FoilGateway Router Mode
+
+When **Router** is **On**, FoilGateway's built-in DHCP server is active for the configured **DHCP range start** to **DHCP range end**.
+
+If you have servers, switches, or access points with manually configured static IPs:
+
+1. Open **Router → DHCP** and keep the DHCP pool scoped to part of the subnet (for example `.100`–`.240` on a `/24` LAN).
+2. Assign static IP addresses inside the same subnet **outside** that DHCP range (for example `.2`–`.99`).
+3. Do not leave another DHCP server enabled on the same LAN or VLAN.
 
 
-## Changing Your Setup Later
+# Changing Your Setup Later
 
-You can switch between setups at any time under **Settings → Modules**:
+Copyright (C) 2026 iBGeek
 
-- **Adding DNS:** Turn **DNS** **On** — takes effect right away without dropping connections.
-- **Removing DNS:** Turn **DNS** **Off** — in Router mode, DHCP automatically switches back to **From ISP** (or whatever you set on **Router → DHCP**).
-- **Adding Router:** Turn **Router** **On** and run the Router wizard (3-minute automatic rollback if you lose connection).
-- **Removing Router (returning to Bridge):** Turn **Router** **Off** under **Settings → Modules** and reconnect your external router.
+You can add or remove modules at any time under **Settings → Modules** without reinstalling FoilGateway.
+
+## Before Any Major Topology Change
+
+- Download a configuration backup under **Settings → Backup & Restore** so you can restore your exact rules and settings if needed.
+- Confirm your workstation's current IPv4 or IPv6 address is listed under **Settings → Management Safety**.
+
+## Turning DNS On or Off
+
+- **Bridge → Bridge + DNS (or Router → All-in-One):** Open **Settings → Modules** and turn **DNS** **On**. Active network connections stay up. Configure upstream resolvers and blocklists under **DNS → DNS Settings** and **DNS → Blocklists**.
+- **Turning DNS Off:** Open **Settings → Modules** and turn **DNS** **Off**. In Bridge mode, port 53 traffic passes straight through again. In Router mode, **Router → DHCP** automatically falls back to **From ISP** (or your custom Option 6 DNS servers).
+
+## Switching from Bridge Mode to Router Mode
+
+1. Open **Settings → Modules** and click **Turn On** next to **Router**.
+2. Complete the 5-step Router wizard (**Check → WAN → DHCP → Review → Switch Over**).
+3. Disconnect your old router (or switch it to AP/Bridge mode with DHCP disabled) and connect your modem/ONT to FoilGateway's WAN port.
+4. Reconnect to FoilGateway at its new LAN IP within **3 minutes** to confirm the change. If your browser does not reach the gateway in 3 minutes, FoilGateway automatically rolls back to Bridge mode.
+
+## Switching from Router Mode Back to Bridge Mode
+
+1. Open **Settings → Modules** and turn **Router** **Off**.
+2. Reconnect your external router between your modem and FoilGateway's WAN port so your external router resumes routing and DHCP.
+3. Renew DHCP leases on your client devices (or reconnect Wi-Fi/Ethernet) if your LAN subnet changed.
 
 
 # Dashboard, Devices & Log
@@ -194,7 +276,7 @@ Click any device in the list to open its detail panel:
   - **Local Network Only** - Allows LAN traffic only; blocks all internet access (useful for cameras, printers, or smart plugs).
   - **Trusted** - Skips Blacklist, Threat Lists, and Geo-Blocking.
   - **Blocked** - Cuts off all traffic through FoilGateway.
-- **DHCP Reservation** *(when Router module is On)* - Assigns a permanent fixed IP address to this device so its IP never changes.
+- **DHCP Reservation** (when Router module is On) - Assigns a permanent fixed IP address to this device so its IP never changes.
 - **Per-Device Allows & Blocks** - Allow or block specific destinations just for this device without changing rules for the whole network.
 
 ### Would Have Been Blocked (Audit View)

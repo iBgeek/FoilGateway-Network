@@ -7,14 +7,44 @@
       "file": "01-getting-started.md"
     },
     {
-      "id": "setup-guides",
-      "title": "Network Setup Guides",
-      "file": "02-setup-guides.md"
+      "id": "setup-gateway-only",
+      "title": "Setup: Gateway Only",
+      "file": "02a-setup-gateway-only.md"
+    },
+    {
+      "id": "setup-gateway-dns",
+      "title": "Setup: Gateway + DNS",
+      "file": "02b-setup-gateway-dns.md"
+    },
+    {
+      "id": "setup-router-isp-dns",
+      "title": "Setup: Router + DHCP (ISP DNS)",
+      "file": "02c-setup-router-isp-dns.md"
+    },
+    {
+      "id": "setup-router-custom-dns",
+      "title": "Setup: Router + DHCP (Custom DNS)",
+      "file": "02d-setup-router-custom-dns.md"
+    },
+    {
+      "id": "setup-all-in-one",
+      "title": "Setup: All-in-One",
+      "file": "02e-setup-all-in-one.md"
+    },
+    {
+      "id": "setup-external-dhcp",
+      "title": "Setup: External DHCP",
+      "file": "02f-setup-external-dhcp.md"
+    },
+    {
+      "id": "changing-setup",
+      "title": "Changing Your Setup Later",
+      "file": "02g-changing-setup.md"
     },
     {
       "id": "dashboard-devices",
       "title": "Dashboard, Devices & Log",
-      "file": "02b-dashboard-devices.md"
+      "file": "02h-dashboard-devices.md"
     },
     {
       "id": "protection",

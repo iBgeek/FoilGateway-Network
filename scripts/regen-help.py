@@ -10,8 +10,14 @@ help_dir = ROOT / "assets/help"
 
 CHAPTERS = [
     ("getting-started", "Getting Started", "01-getting-started.md"),
-    ("setup-guides", "Network Setup Guides", "02-setup-guides.md"),
-    ("dashboard-devices", "Dashboard, Devices & Log", "02b-dashboard-devices.md"),
+    ("setup-gateway-only", "Setup: Gateway Only", "02a-setup-gateway-only.md"),
+    ("setup-gateway-dns", "Setup: Gateway + DNS", "02b-setup-gateway-dns.md"),
+    ("setup-router-isp-dns", "Setup: Router + DHCP (ISP DNS)", "02c-setup-router-isp-dns.md"),
+    ("setup-router-custom-dns", "Setup: Router + DHCP (Custom DNS)", "02d-setup-router-custom-dns.md"),
+    ("setup-all-in-one", "Setup: All-in-One", "02e-setup-all-in-one.md"),
+    ("setup-external-dhcp", "Setup: External DHCP", "02f-setup-external-dhcp.md"),
+    ("changing-setup", "Changing Your Setup Later", "02g-changing-setup.md"),
+    ("dashboard-devices", "Dashboard, Devices & Log", "02h-dashboard-devices.md"),
     ("protection", "Firewall & Protection", "03-protection.md"),
     ("ports", "Ports", "04-ports.md"),
     ("router", "Router & DHCP", "04a-router.md"),

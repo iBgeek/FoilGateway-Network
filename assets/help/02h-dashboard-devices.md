@@ -25,7 +25,7 @@ Click any device in the list to open its detail panel:
   - **Local Network Only** - Allows LAN traffic only; blocks all internet access (useful for cameras, printers, or smart plugs).
   - **Trusted** - Skips Blacklist, Threat Lists, and Geo-Blocking.
   - **Blocked** - Cuts off all traffic through FoilGateway.
-- **DHCP Reservation** *(when Router module is On)* - Assigns a permanent fixed IP address to this device so its IP never changes.
+- **DHCP Reservation** (when Router module is On) - Assigns a permanent fixed IP address to this device so its IP never changes.
 - **Per-Device Allows & Blocks** - Allow or block specific destinations just for this device without changing rules for the whole network.
 
 ### Would Have Been Blocked (Audit View)
