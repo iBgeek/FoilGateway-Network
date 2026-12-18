@@ -1,20 +1,11 @@
-//! Keeping the version before an update, and going back to it.
-//!
-//! `foilgw update <binary> [web]` puts the running binary, its web files,
-//! its version and a copy of the settings in the "previous" slot, then
-//! installs the new ones. `foilgw rollback-version` (or Settings > Setup)
-//! swaps the two back. Each file goes in with a rename, so a power cut
-//! leaves either the old or the new one, never half of one.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The settings files' layout. Bump when a release changes what's in
-/// policy.json, users.json or gateway.conf in a way older versions can't read.
 pub const SETTINGS_SCHEMA: u32 = 3;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-const SETTINGS: [&str; 2] = ["policy.json", "users.json"];
+const SETTINGS: [&str; 4] = ["policy.json", "users.json", "router.json", "storage.json"];
+const TRACKED: &str = ".tracked";
 
 pub fn lib_dir() -> PathBuf {
     std::env::var("FOILGW_LIB").unwrap_or_else(|_| "/usr/local/lib/foilgateway".into()).into()
@@ -32,8 +23,6 @@ fn prev_dir() -> PathBuf {
     lib_dir().join("previous")
 }
 
-/// What a slot holds: its version and settings layout (None: unknown,
-/// as for anything older than 0.5.9).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Kept {
     pub version: String,
@@ -49,17 +38,13 @@ fn read_kept(dir: &Path) -> Option<Kept> {
     Some(Kept { version: get("version=").unwrap_or_else(|| "unknown".into()), schema: get("schema=").and_then(|s| s.parse().ok()) })
 }
 
-/// The version kept for going back, if there is one.
 pub fn previous() -> Option<Kept> {
     read_kept(&prev_dir())
 }
 
-/// For the settings page.
 pub fn info() -> serde_json::Value {
     let p = previous();
     let differs = p.as_ref().map(|k| k.schema != Some(SETTINGS_SCHEMA)).unwrap_or(false);
-    // When schemas differ, a rollback restores the older layout. List what that
-    // typically drops so the confirm dialog can say it plainly (H9).
     let lost: Vec<&str> = if differs {
         vec![
             "Device policies and names added since the update",
@@ -78,8 +63,6 @@ pub fn info() -> serde_json::Value {
     })
 }
 
-/// Ask a binary what it is. Anything before 0.5.9 has no settings-schema
-/// command, so its layout is unknown.
 fn probe(bin: &Path) -> Kept {
     let run = |a: &str| Command::new(bin).arg(a).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
     let version = run("version").map(|v| v.trim_start_matches("foilgw ").to_string()).unwrap_or_else(|| "unknown".into());
@@ -114,12 +97,10 @@ fn sibling(p: &Path, tag: &str) -> PathBuf {
     s.into()
 }
 
-/// Put a file in place: copy next to it, then rename over it.
 fn install_file(from: &Path, to: &Path, mode: u32) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     let tmp = sibling(to, "new");
     fs::copy(from, &tmp).map_err(|e| format!("{} -> {}: {e}", from.display(), tmp.display()))?;
-    // Keep the mode and owner of what it replaces.
     match fs::metadata(to) {
         Ok(m) => {
             use std::os::unix::fs::MetadataExt;
@@ -138,8 +119,6 @@ fn install_file(from: &Path, to: &Path, mode: u32) -> Result<(), String> {
     })
 }
 
-/// Swap two paths in one step (renameat2 RENAME_EXCHANGE); if `to` isn't
-/// there yet, a plain rename.
 fn exchange(a: &Path, b: &Path) -> Result<(), String> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
@@ -157,7 +136,6 @@ fn exchange(a: &Path, b: &Path) -> Result<(), String> {
     }
 }
 
-/// Put a web folder (or nothing: the built-in pages) in place.
 fn install_web(from: Option<&Path>) -> Result<(), String> {
     let web = web_dir();
     match from {
@@ -168,7 +146,7 @@ fn install_web(from: Option<&Path>) -> Result<(), String> {
                 copy_dir(src, &tmp)?;
             } else {
                 fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
-                let ok = Command::new("tar").arg("xzf").arg(src).arg("-C").arg(&tmp).status().map(|s| s.success()).unwrap_or(false);
+                let ok = stays_inside(src) && Command::new("tar").arg("xzf").arg(src).arg("-C").arg(&tmp).status().map(|s| s.success()).unwrap_or(false);
                 if !ok {
                     rm(&tmp);
                     return Err(format!("couldn't unpack {}", src.display()));
@@ -178,7 +156,7 @@ fn install_web(from: Option<&Path>) -> Result<(), String> {
                 let _ = fs::create_dir_all(p);
             }
             exchange(&tmp, &web)?;
-            rm(&tmp); // the old folder, now under the temporary name
+            rm(&tmp);
         }
         None => {
             let old = sibling(&web, "old");
@@ -191,7 +169,43 @@ fn install_web(from: Option<&Path>) -> Result<(), String> {
     Ok(())
 }
 
-/// Fill a slot folder with what's installed now.
+fn stays_inside(archive: &Path) -> bool {
+    let Ok(out) = Command::new("tar").arg("tzf").arg(archive).output() else { return false };
+    out.status.success() && String::from_utf8_lossy(&out.stdout).lines().all(|m| !m.starts_with('/') && !Path::new(m).components().any(|c| c == std::path::Component::ParentDir))
+}
+
+fn snapshot_settings(state: &Path, conf: &Path, out: &Path) -> Result<(), String> {
+    fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    for f in SETTINGS {
+        if state.join(f).is_file() {
+            fs::copy(state.join(f), out.join(f)).map_err(|e| e.to_string())?;
+        }
+    }
+    fs::write(out.join(TRACKED), SETTINGS.join("\n")).map_err(|e| e.to_string())?;
+    if conf.is_file() {
+        fs::copy(conf, out.join("gateway.conf")).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn restore_settings(snap: &Path, state: &Path, conf: &Path) -> Result<(), String> {
+    let tracked: Vec<String> = fs::read_to_string(snap.join(TRACKED)).unwrap_or_default().lines().map(String::from).collect();
+    for f in SETTINGS {
+        let src = snap.join(f);
+        let dst = state.join(f);
+        if src.is_file() {
+            install_file(&src, &dst, 0o600)?;
+        } else if tracked.iter().any(|t| t == f) {
+            let _ = fs::remove_file(&dst);
+        }
+    }
+    let c = snap.join("gateway.conf");
+    if c.is_file() {
+        install_file(&c, conf, 0o644)?;
+    }
+    Ok(())
+}
+
 fn snapshot(dir: &Path, kept: &Kept) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     rm(dir);
@@ -201,20 +215,11 @@ fn snapshot(dir: &Path, kept: &Kept) -> Result<(), String> {
     if web_dir().is_dir() {
         copy_dir(&web_dir(), &dir.join("web"))?;
     }
-    let state = PathBuf::from(crate::state_dir());
-    for f in SETTINGS {
-        if state.join(f).is_file() {
-            fs::copy(state.join(f), dir.join("settings").join(f)).map_err(|e| e.to_string())?;
-        }
-    }
-    if conf_path().is_file() {
-        fs::copy(conf_path(), dir.join("settings/gateway.conf")).map_err(|e| e.to_string())?;
-    }
+    snapshot_settings(&PathBuf::from(crate::state_dir()), &conf_path(), &dir.join("settings"))?;
     let schema = kept.schema.map(|s| s.to_string()).unwrap_or_default();
     fs::write(dir.join("VERSION"), format!("version={}\nschema={schema}\n", kept.version)).map_err(|e| e.to_string())
 }
 
-/// Make `slot` the previous one, replacing whatever was there.
 fn promote(slot: &Path) -> Result<(), String> {
     let prev = prev_dir();
     exchange(slot, &prev)?;
@@ -222,8 +227,6 @@ fn promote(slot: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// A downloaded or copied binary often has no execute bit; it needs one to
-/// be asked its version.
 fn make_runnable(bin: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     let mode = fs::metadata(bin).map_err(|e| format!("{}: {e}", bin.display()))?.permissions().mode();
@@ -233,7 +236,6 @@ fn make_runnable(bin: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// `foilgw update <binary> [web]`: keep what's installed, then install the new one.
 pub fn update(new_bin: &Path, web: Option<&Path>) -> Result<String, String> {
     if !new_bin.is_file() {
         return Err(format!("{} isn't there", new_bin.display()));
@@ -262,16 +264,11 @@ pub fn update(new_bin: &Path, web: Option<&Path>) -> Result<String, String> {
     })
 }
 
-/// `foilgw rollback-version`: swap the installed and previous versions.
-/// Settings stay unless the previous version used a different layout
-/// (or an unknown one); then the copy taken at the update goes back.
 pub fn rollback() -> Result<String, String> {
     let prev = previous().ok_or("No previous version is kept, so there's nothing to go back to.")?;
     let pdir = prev_dir();
     let cur = probe(&bin_path());
     let cur = Kept { version: if cur.version == "unknown" { VERSION.into() } else { cur.version }, schema: cur.schema };
-    // What's installed now becomes the new previous (taken first, so a
-    // failure from here on leaves everything as it was).
     let slot = lib_dir().join(format!(".slot-{}", std::process::id()));
     snapshot(&slot, &cur)?;
     install_file(&pdir.join("foilgw"), &bin_path(), 0o755)?;
@@ -282,16 +279,7 @@ pub fn rollback() -> Result<String, String> {
     if restore {
         let state = PathBuf::from(crate::state_dir());
         accounts = accounts_back(&state.join("users.json"), &pdir.join("settings/users.json"));
-        for f in SETTINGS {
-            let src = pdir.join("settings").join(f);
-            if src.is_file() {
-                install_file(&src, &state.join(f), 0o600)?;
-            }
-        }
-        let c = pdir.join("settings/gateway.conf");
-        if c.is_file() {
-            install_file(&c, &conf_path(), 0o644)?;
-        }
+        restore_settings(&pdir.join("settings"), &state, &conf_path())?;
     }
     promote(&slot)?;
     Ok(format!(
@@ -303,9 +291,6 @@ pub fn rollback() -> Result<String, String> {
     ))
 }
 
-/// What going back to the users file taken at the update brings back, in
-/// words for the log (A-16): accounts deleted since, and accounts whose
-/// password or API key changed since.
 fn accounts_back(now: &Path, then: &Path) -> String {
     let read = |p: &Path| -> Vec<(String, String, String)> {
         let v: serde_json::Value = fs::read_to_string(p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
@@ -360,6 +345,72 @@ mod tests {
         assert_eq!(fs::read_to_string(d.join("b/x")).unwrap(), "A");
         exchange(&d.join("a"), &d.join("c")).unwrap();
         assert!(d.join("c/x").exists() && !d.join("a").exists());
+        rm(&d);
+    }
+
+    #[test]
+    fn a_web_archive_that_climbs_out_is_not_unpacked() {
+        let d = std::env::temp_dir().join(format!("fgrel-tar-{}", std::process::id()));
+        rm(&d);
+        fs::create_dir_all(d.join("in/web")).unwrap();
+        fs::write(d.join("in/web/app.js"), "x").unwrap();
+        let tar = |name: &str, args: &[&str]| {
+            assert!(Command::new("tar").arg("czf").arg(d.join(name)).arg("-C").arg(d.join("in/web")).args(args).status().unwrap().success());
+            d.join(name)
+        };
+        assert!(stays_inside(&tar("good.tgz", &["app.js"])));
+        assert!(!stays_inside(&tar("up.tgz", &["--transform=s,^,../,", "app.js"])));
+        assert!(!stays_inside(&tar("abs.tgz", &["-P", "--transform=s,^,/tmp/,", "app.js"])));
+        assert!(!stays_inside(&d.join("missing.tgz")));
+        rm(&d);
+    }
+
+    #[test]
+    fn snapshot_and_rollback_include_router_and_storage_settings() {
+        let d = std::env::temp_dir().join(format!("fgrel-set-{}", crate::auth::token()));
+        rm(&d);
+        let state = d.join("state");
+        let conf = d.join("gateway.conf");
+        let snap = d.join("snap");
+        fs::create_dir_all(&state).unwrap();
+        fs::write(state.join("policy.json"), r#"{"v":1}"#).unwrap();
+        fs::write(state.join("users.json"), r#"[{"name":"a"}]"#).unwrap();
+        fs::write(state.join("router.json"), r#"{"main_name":"Main1"}"#).unwrap();
+        fs::write(state.join("storage.json"), r#"{"on":true}"#).unwrap();
+        fs::write(&conf, "mode=router\n").unwrap();
+        snapshot_settings(&state, &conf, &snap).unwrap();
+        for f in SETTINGS {
+            assert!(snap.join(f).is_file(), "snapshot must capture {f}");
+        }
+        assert!(snap.join("gateway.conf").is_file());
+        fs::write(state.join("policy.json"), r#"{"v":2}"#).unwrap();
+        fs::write(state.join("users.json"), r#"[{"name":"b"}]"#).unwrap();
+        fs::write(state.join("router.json"), r#"{"main_name":"Main2"}"#).unwrap();
+        fs::write(state.join("storage.json"), r#"{"on":false}"#).unwrap();
+        fs::write(&conf, "mode=bridge\n").unwrap();
+        restore_settings(&snap, &state, &conf).unwrap();
+        assert_eq!(fs::read_to_string(state.join("policy.json")).unwrap(), r#"{"v":1}"#);
+        assert_eq!(fs::read_to_string(state.join("users.json")).unwrap(), r#"[{"name":"a"}]"#);
+        assert_eq!(fs::read_to_string(state.join("router.json")).unwrap(), r#"{"main_name":"Main1"}"#);
+        assert_eq!(fs::read_to_string(state.join("storage.json")).unwrap(), r#"{"on":true}"#);
+        assert_eq!(fs::read_to_string(&conf).unwrap(), "mode=router\n");
+        let snap2 = d.join("snap2");
+        fs::remove_file(state.join("router.json")).unwrap();
+        fs::remove_file(state.join("storage.json")).unwrap();
+        snapshot_settings(&state, &conf, &snap2).unwrap();
+        assert!(!snap2.join("router.json").exists() && !snap2.join("storage.json").exists());
+        fs::write(state.join("router.json"), r#"{"new_schema":1}"#).unwrap();
+        fs::write(state.join("storage.json"), r#"{"new_schema":1}"#).unwrap();
+        restore_settings(&snap2, &state, &conf).unwrap();
+        assert!(!state.join("router.json").exists(), "rollback removes files that did not exist before the update");
+        assert!(!state.join("storage.json").exists());
+        let legacy = d.join("legacy");
+        fs::create_dir_all(&legacy).unwrap();
+        fs::write(legacy.join("policy.json"), r#"{"v":0}"#).unwrap();
+        fs::write(state.join("router.json"), r#"{"keep":true}"#).unwrap();
+        restore_settings(&legacy, &state, &conf).unwrap();
+        assert_eq!(fs::read_to_string(state.join("policy.json")).unwrap(), r#"{"v":0}"#);
+        assert!(state.join("router.json").is_file(), "legacy snapshot without .tracked must not delete router.json");
         rm(&d);
     }
 }

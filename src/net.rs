@@ -1,6 +1,3 @@
-//! What the gateway can see right now: ports, neighbours, leases,
-//! connections and its own health. Everything is read live from the system.
-
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -14,18 +11,12 @@ pub struct Port {
     pub mac: String,
     pub up: bool,
     pub link: bool,
-    /// Link speed now, when there's a cable.
     pub speed: String,
-    /// Fastest mode the port says it supports, from ethtool.
     pub max_speed: String,
-    /// "PCIe", "USB" or "built-in", from where the device sits in sysfs.
     pub bus: String,
     pub ips: Vec<String>,
-    /// Addresses handed out by a DHCP server (the kernel marks them dynamic).
     pub leased: Vec<String>,
-    /// The default route goes out of this port.
     pub default_route: bool,
-    /// The bridge it's part of, if any.
     pub master: String,
 }
 
@@ -33,7 +24,7 @@ fn sys(path: &str) -> String {
     fs::read_to_string(path).map(|s| s.trim().to_string()).unwrap_or_default()
 }
 
-fn ip_json(args: &[&str]) -> Vec<Value> {
+pub(crate) fn ip_json(args: &[&str]) -> Vec<Value> {
     Command::new("ip")
         .args(args)
         .output()
@@ -42,8 +33,6 @@ fn ip_json(args: &[&str]) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-/// A real ethernet port: has a device behind it and isn't wireless, a
-/// bridge or a bond. FOILGW_VETH_PORTS=1 counts veth pairs too, for tests.
 pub fn is_physical(name: &str) -> bool {
     let base = format!("/sys/class/net/{name}");
     let has = |x: &str| std::path::Path::new(&format!("{base}/{x}")).exists();
@@ -69,7 +58,6 @@ fn bus(name: &str) -> String {
     }
 }
 
-/// Highest speed in ethtool's "Supported link modes", e.g. 2500baseT/Full -> 2.5 Gb/s.
 pub fn parse_max_speed(ethtool: &str) -> String {
     let mut best = 0u64;
     let mut inside = false;
@@ -102,31 +90,27 @@ fn speed_text(mbs: u64) -> String {
     }
 }
 
-/// ethtool output is cached: supported modes don't change while we run.
 fn max_speed(name: &str, mac: &str) -> String {
     use std::sync::{Mutex, OnceLock};
     static CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
     let key = format!("{name} {mac}");
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(v) = cache.lock().unwrap().get(&key) {
+    if let Some(v) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
         return v.clone();
     }
     let v = Command::new("ethtool").arg(name).output().map(|o| parse_max_speed(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default();
-    cache.lock().unwrap().insert(key, v.clone());
+    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, v.clone());
     v
 }
 
-/// Physical ethernet ports, sorted by name, bridge members included.
 pub fn ports() -> Vec<Port> {
     scan(is_physical)
 }
 
-/// The gateway's bridge as a port, once there is one.
 pub fn bridge_port() -> Option<Port> {
     scan(|n| n == crate::bridge::NAME).into_iter().next()
 }
 
-/// A port that's in a bridge can't carry addresses of its own.
 pub fn enslaved(name: &str) -> bool {
     std::path::Path::new(&format!("/sys/class/net/{name}/master")).exists()
 }
@@ -166,14 +150,11 @@ fn scan(want: impl Fn(&str) -> bool) -> Vec<Port> {
     out
 }
 
-/// eth2 before eth10.
 fn natural(name: &str) -> (String, u64) {
     let digits: String = name.chars().rev().take_while(|c| c.is_ascii_digit()).collect::<Vec<_>>().into_iter().rev().collect();
     (name[..name.len() - digits.len()].to_string(), digits.parse().unwrap_or(0))
 }
 
-/// Every ethernet-type interface, read at most every 2 seconds. For the
-/// pages that ask on each refresh; setup reads fresh with `ports()`.
 pub fn all_ports_cached() -> std::sync::Arc<Vec<Port>> {
     use std::sync::{Arc, Mutex, OnceLock};
     static CACHE: OnceLock<Mutex<Cached<Port>>> = OnceLock::new();
@@ -200,9 +181,6 @@ pub fn port(name: &str) -> Option<Port> {
     ports().into_iter().find(|p| p.name == name)
 }
 
-/// The port a client's packets come in on: its neighbour entry if we have
-/// one on a port with a cable (a fresh one before a stale one), otherwise
-/// the route to it.
 pub fn port_of(ip: &str) -> Option<String> {
     let linked = |d: &str| sys(&format!("/sys/class/net/{d}/carrier")) == "1";
     let mut best: Option<(bool, String)> = None;
@@ -213,7 +191,6 @@ pub fn port_of(ip: &str) -> Option<String> {
             continue;
         }
         let fresh = !state.iter().any(|x| x == "STALE");
-        // Behind the bridge, the bridge's own table knows the real port.
         let dev = match n["lladdr"].as_str() {
             Some(mac) if dev == crate::bridge::NAME => crate::bridge::port_of_mac(mac).unwrap_or(dev.to_string()),
             _ => dev.to_string(),
@@ -250,7 +227,6 @@ pub fn neighbours() -> Vec<Neighbour> {
         .collect()
 }
 
-/// MAC -> (ip, hostname) from dnsmasq or ISC dhcpd leases, if either runs here.
 pub fn leases() -> HashMap<String, (String, String)> {
     let mut out = HashMap::new();
     for path in ["/var/lib/misc/dnsmasq.leases", "/var/lib/dnsmasq/dnsmasq.leases"] {
@@ -291,24 +267,48 @@ pub struct Conn {
     pub dport: u16,
     pub state: String,
     pub bytes: u64,
-    /// Bytes the starter sent (original direction) and got back (reply).
     pub orig_bytes: u64,
     pub reply_bytes: u64,
 }
 
-/// Connections the kernel tracks. Reads /proc/net/nf_conntrack, or the
-/// `conntrack` tool where that file isn't there.
 pub fn connections() -> Vec<Conn> {
-    // FOILGW_CONNTRACK points at a saved table, for load tests.
-    let file = std::env::var("FOILGW_CONNTRACK").unwrap_or_else(|_| "/proc/net/nf_conntrack".into());
-    let text = fs::read_to_string(file).ok().filter(|t| !t.is_empty()).or_else(|| {
-        Command::new("conntrack").args(["-L", "-o", "extended"]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-    });
-    text.map(|t| t.lines().filter_map(parse_conntrack).collect()).unwrap_or_default()
+    if let Ok(file) = std::env::var("FOILGW_CONNTRACK") {
+        return conntrack_text(&fs::read_to_string(file).unwrap_or_default());
+    }
+    if let Ok(v) = crate::nftnl::conntrack() {
+        return one_per_flow(v);
+    }
+    if let Some(t) = fs::read_to_string("/proc/net/nf_conntrack").ok().filter(|t| !t.is_empty()) {
+        return conntrack_text(&t);
+    }
+    let text = Command::new("conntrack").args(["-L", "-o", "extended"]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    conntrack_text(&text.unwrap_or_default())
 }
 
-/// The connection table, read at most once a second: several open pages
-/// and the poll loop share one read.
+fn conntrack_text(t: &str) -> Vec<Conn> {
+    one_per_flow(t.lines().filter_map(parse_conntrack).collect())
+}
+
+fn one_per_flow(list: Vec<Conn>) -> Vec<Conn> {
+    let mut at: HashMap<(String, String, u16, String, u16), usize> = HashMap::with_capacity(list.len());
+    let mut out: Vec<Conn> = Vec::with_capacity(list.len());
+    for c in list {
+        let k = (c.proto.clone(), c.src.clone(), c.sport, c.dst.clone(), c.dport);
+        match at.get(&k) {
+            Some(&i) => {
+                if c.bytes > out[i].bytes {
+                    out[i] = c;
+                }
+            }
+            None => {
+                at.insert(k, out.len());
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
 pub fn connections_cached() -> std::sync::Arc<Vec<Conn>> {
     use std::sync::{Arc, Mutex, OnceLock};
     static CACHE: OnceLock<Mutex<Cached<Conn>>> = OnceLock::new();
@@ -327,7 +327,6 @@ pub fn connections_cached() -> std::sync::Arc<Vec<Conn>> {
 pub fn parse_conntrack(line: &str) -> Option<Conn> {
     let f: Vec<&str> = line.split_whitespace().collect();
     let proto = f.get(2)?.to_string();
-    // Every protocol counts (icmpv6, gre, esp, sctp...), not only tcp/udp/icmp.
     if !proto.chars().all(|c| c.is_ascii_alphanumeric()) {
         return None;
     }
@@ -349,20 +348,16 @@ pub fn parse_conntrack(line: &str) -> Option<Conn> {
     })
 }
 
-/// Bridged traffic only reaches the rules with br_netfilter on.
 pub fn bridge_filtering() -> bool {
-    sys("/proc/sys/net/bridge/bridge-nf-call-iptables") == "1" && sys("/proc/sys/net/bridge/bridge-nf-call-ip6tables") == "1"
+    let on = sys("/proc/sys/net/bridge/bridge-nf-call-iptables") == "1" && sys("/proc/sys/net/bridge/bridge-nf-call-ip6tables") == "1";
+    on || crate::bridge::lan_table_loaded()
 }
 
-/// Nameservers in resolv.conf, for when DHCP didn't name any.
 pub fn default_gateways() -> Vec<String> {
     let out = Command::new("ip").args(["-4", "route", "show", "default"]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
     out.lines().filter_map(|l| l.split_whitespace().skip_while(|w| *w != "via").nth(1).map(String::from)).collect()
 }
 
-/// IPv6 next hops of the default routes (the router's link-local address,
-/// learnt from its advertisements), so Local Network Only limits the
-/// router the same way on IPv6 (B-11).
 pub fn default_gateways6() -> Vec<String> {
     let out = Command::new("ip").args(["-6", "route", "show", "default"]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
     gateways_in(&out)
@@ -374,14 +369,11 @@ fn gateways_in(text: &str) -> Vec<String> {
     v
 }
 
-/// Next hops of the default routes; the router usually answers DNS too.
 pub fn gateways() -> Vec<std::net::Ipv4Addr> {
     ip_json(&["-j", "-4", "route", "show", "default"]).iter().filter_map(|r| r["gateway"].as_str()?.parse().ok()).collect()
 }
 
 pub fn resolvers() -> Vec<String> {
-    // On systemd-resolved hosts /etc/resolv.conf names only 127.0.0.53;
-    // the real servers are in resolved's own copy (B-10).
     ["/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"].iter().map(|p| resolvers_in(&sys(p))).find(|v| !v.is_empty()).unwrap_or_default()
 }
 
@@ -393,14 +385,10 @@ pub fn uptime_secs() -> u64 {
     sys("/proc/uptime").split('.').next().and_then(|s| s.parse().ok()).unwrap_or(0)
 }
 
-/// The CPU or SoC temperature in °C, if the board has a sensor for it.
 pub fn temperature() -> Option<f64> {
     cpu_temp_in(Path::new(&std::env::var("FOILGW_THERMAL").unwrap_or_else(|_| "/sys/class/thermal".into())))
 }
 
-/// The hottest zone whose type names the CPU or SoC: cluster0_thermal and
-/// cluster1_thermal on the R2S, soc-thermal, cpu-thermal, x86_pkg_temp or
-/// any *-thermal elsewhere. Without one, a board with a single zone uses that.
 pub fn cpu_temp_in(root: &Path) -> Option<f64> {
     let mut zones: Vec<(String, f64)> = Vec::new();
     for e in fs::read_dir(root).ok()?.flatten() {
@@ -420,30 +408,72 @@ pub fn cpu_temp_in(root: &Path) -> Option<f64> {
     hottest.or_else(|| (zones.len() == 1).then(|| zones[0].1))
 }
 
-/// MAC to IPv4 address, from the seen4 set the rules fill from each
-/// device's own packets. A private address wins over a link-local one.
-pub fn learned() -> HashMap<String, String> {
-    let out = Command::new("nft").args(["-j", "list", "set", "inet", "foilgateway", "seen4"]).output();
-    out.ok().map(|o| parse_seen(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default()
+const SEEN_REUSE: std::time::Duration = std::time::Duration::from_millis(1000);
+
+static SEEN4: std::sync::Mutex<Option<(std::time::Instant, Vec<(String, String)>)>> = std::sync::Mutex::new(None);
+
+fn reusable(at: std::time::Instant, now: std::time::Instant) -> bool {
+    now.checked_duration_since(at).is_some_and(|d| d < SEEN_REUSE)
 }
 
-pub fn parse_seen(json: &str) -> HashMap<String, String> {
-    let mut m: HashMap<String, String> = HashMap::new();
-    let v: Value = serde_json::from_str(json).unwrap_or(Value::Null);
-    let sets = v["nftables"].as_array().cloned().unwrap_or_default();
-    for e in sets.iter().filter_map(|x| x["set"]["elem"].as_array()).flatten() {
-        let c = if e["elem"].is_object() { &e["elem"]["val"]["concat"] } else { &e["concat"] };
-        let (Some(mac), Some(ip)) = (c[0].as_str(), c[1].as_str()) else { continue };
-        let keep = m.get(mac).is_some_and(|old| !old.starts_with("169.254.") && ip.starts_with("169.254."));
-        if !keep {
-            m.insert(mac.to_lowercase(), ip.to_string());
+fn read_seen(set: &str) -> Vec<(String, String)> {
+    let Ok((_, elems)) = crate::nftnl::set("inet", crate::rules::TABLE, set) else { return Vec::new() };
+    pairs(set, &elems)
+}
+
+fn seen_pairs(set: &str) -> Vec<(String, String)> {
+    if set != "seen4" {
+        return read_seen(set);
+    }
+    let now = std::time::Instant::now();
+    let mut g = SEEN4.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, v)) = g.as_ref() {
+        if reusable(*at, now) {
+            return v.clone();
+        }
+    }
+    let v = read_seen(set);
+    *g = Some((now, v.clone()));
+    v
+}
+
+pub fn pairs(set: &str, elems: &[crate::nftnl::Elem]) -> Vec<(String, String)> {
+    let len = if set.ends_with('6') { 16 } else { 4 };
+    elems.iter().filter_map(|e| {
+        let f = crate::nftnl::fields(&e.key, &[6, len])?;
+        Some((crate::nftnl::mac(&f[0]), crate::nftnl::addr(&f[1])?))
+    }).collect()
+}
+
+pub fn learned() -> HashMap<String, String> {
+    seen_by_mac(seen_pairs("seen4"))
+}
+
+pub fn addr_owners() -> HashMap<String, String> {
+    ["seen4", "seen6"].iter().flat_map(|s| seen_pairs(s)).map(|(mac, ip)| (ip, mac)).collect()
+}
+
+pub fn fold_by_mac(by_addr: &HashMap<String, u64>, owners: &HashMap<String, String>) -> HashMap<String, u64> {
+    let mut m = HashMap::new();
+    for (ip, b) in by_addr {
+        if let Some(mac) = owners.get(ip) {
+            *m.entry(mac.clone()).or_insert(0) += b;
         }
     }
     m
 }
 
-/// (used, total) bytes on the filesystem holding path, the way df counts
-/// it: used is everything not free, total what an ordinary user could fill.
+pub fn seen_by_mac(pairs: Vec<(String, String)>) -> HashMap<String, String> {
+    let mut m: HashMap<String, String> = HashMap::new();
+    for (mac, ip) in pairs {
+        let keep = m.get(&mac).is_some_and(|old| !old.starts_with("169.254.") && ip.starts_with("169.254."));
+        if !keep {
+            m.insert(mac, ip);
+        }
+    }
+    m
+}
+
 pub fn disk(path: &str) -> (u64, u64) {
     let Ok(c) = std::ffi::CString::new(path) else { return (0, 0) };
     let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
@@ -455,7 +485,6 @@ pub fn disk(path: &str) -> (u64, u64) {
     (used, used + st.f_bavail as u64 * f)
 }
 
-/// (used, total) in bytes.
 pub fn memory() -> (u64, u64) {
     let text = sys("/proc/meminfo");
     let kb = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok()).unwrap_or(0) * 1024;
@@ -463,7 +492,6 @@ pub fn memory() -> (u64, u64) {
     (total.saturating_sub(kb("MemAvailable:")), total)
 }
 
-/// (busy, total) jiffies so far; CPU use is the change between two reads.
 pub fn cpu_ticks() -> (u64, u64) {
     let text = sys("/proc/stat");
     let v: Vec<u64> = text.lines().next().unwrap_or("").split_whitespace().skip(1).filter_map(|x| x.parse().ok()).collect();
@@ -472,53 +500,43 @@ pub fn cpu_ticks() -> (u64, u64) {
     (total - idle, total)
 }
 
-/// Bytes per device address from the gateway's own counting sets.
-/// Bytes received and sent on a port so far, from its counters.
 pub fn port_bytes(name: &str) -> (u64, u64) {
     let read = |f: &str| fs::read_to_string(format!("/sys/class/net/{name}/statistics/{f}")).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0);
     (read("rx_bytes"), read("tx_bytes"))
 }
 
 pub fn device_bytes(set: &str) -> HashMap<String, u64> {
-    let out = Command::new("nft").args(["-j", "list", "set", "inet", crate::rules::TABLE, set]).output();
-    let Ok(out) = out else { return HashMap::new() };
-    parse_set_counters(&String::from_utf8_lossy(&out.stdout))
+    crate::nftnl::set("inet", crate::rules::TABLE, set).map(|(_, e)| set_bytes(&e)).unwrap_or_default()
 }
 
-pub fn parse_set_counters(json: &str) -> HashMap<String, u64> {
-    let mut map = HashMap::new();
-    let v: Value = serde_json::from_str(json).unwrap_or(Value::Null);
-    for item in v["nftables"].as_array().into_iter().flatten() {
-        for e in item["set"]["elem"].as_array().into_iter().flatten() {
-            let el = &e["elem"];
-            if let (Some(ip), Some(b)) = (el["val"].as_str(), el["counter"]["bytes"].as_u64()) {
-                map.insert(ip.to_string(), b);
-            }
-        }
-    }
-    map
+pub fn set_bytes(elems: &[crate::nftnl::Elem]) -> HashMap<String, u64> {
+    elems.iter().filter_map(|e| Some((crate::nftnl::value(&e.key)?, e.bytes?))).collect()
 }
 
-/// The drop counter's packet count (C-3), from `nft -j list counter` output.
-pub fn counter_packets(json: &str) -> Option<u64> {
-    let v: serde_json::Value = serde_json::from_str(json).ok()?;
-    v["nftables"].as_array()?.iter().find_map(|e| e["counter"]["packets"].as_u64())
-}
-
-/// Reads the drop counter from the loaded rules; None when it can't be read.
 pub fn blocked_counter() -> Option<u64> {
-    let out = crate::nft(&["-j", "list", "counter", "inet", crate::rules::TABLE, crate::rules::BLOCK_COUNTER], None).ok()?;
-    counter_packets(&out)
+    crate::nftnl::counter("inet", crate::rules::TABLE, crate::rules::BLOCK_COUNTER).ok().map(|c| c.0)
 }
 
 #[cfg(test)]
 mod tests {
+    fn el(mac: [u8; 6], ip: &str) -> crate::nftnl::Elem {
+        let mut key = mac.to_vec();
+        key.extend_from_slice(&[0, 0]);
+        match ip.parse::<std::net::IpAddr>().unwrap() {
+            std::net::IpAddr::V4(a) => key.extend_from_slice(&a.octets()),
+            std::net::IpAddr::V6(a) => key.extend_from_slice(&a.octets()),
+        }
+        crate::nftnl::Elem { key, ..Default::default() }
+    }
+
     #[test]
-    fn drop_counter_is_read_from_nft_json() {
-        let j = r#"{"nftables": [{"metainfo": {"version": "1.1.3", "json_schema_version": 1}}, {"counter": {"family": "inet", "name": "blocked", "table": "foilgateway", "handle": 5, "packets": 1234, "bytes": 98765}}]}"#;
-        assert_eq!(super::counter_packets(j), Some(1234));
-        assert_eq!(super::counter_packets("{}"), None);
-        assert_eq!(super::counter_packets("not json"), None);
+    fn routed_downloads_add_up_per_device() {
+        let owners: std::collections::HashMap<String, String> = super::pairs("seen6", &[el([2, 0, 0, 0, 0, 0x0a], "fd00::a")]).into_iter().chain(super::pairs("seen4", &[el([2, 0, 0, 0, 0, 0x0a], "192.168.50.10")])).map(|(m, i)| (i, m)).collect();
+        assert_eq!(owners.get("fd00::a").map(|s| s.as_str()), Some("02:00:00:00:00:0a"));
+        let bytes: std::collections::HashMap<String, u64> = [("192.168.50.10", 100u64), ("fd00::a", 50), ("192.168.50.99", 7)].iter().map(|(a, b)| (a.to_string(), *b)).collect();
+        let per = super::fold_by_mac(&bytes, &owners);
+        assert_eq!(per.len(), 1, "an address nobody owns isn't shown");
+        assert_eq!(per["02:00:00:00:00:0a"], 150);
     }
 
     #[test]
@@ -534,6 +552,31 @@ mod tests {
     fn resolved_stub_alone_names_no_server() {
         assert!(resolvers_in("nameserver 127.0.0.53\noptions edns0\n").is_empty());
         assert_eq!(resolvers_in("# resolved upstream\nnameserver 192.168.1.1\nnameserver 1.1.1.1\n"), vec!["192.168.1.1", "1.1.1.1"]);
+    }
+
+    #[test]
+    fn a_flow_read_twice_is_one_connection() {
+        let igmp = "ipv4     2 unknown  2 599 src=192.168.30.1 dst=224.0.0.22 packets=2 bytes=80 [UNREPLIED] src=224.0.0.22 dst=192.168.30.1 packets=0 bytes=0 mark=0 use=1";
+        let igmp_later = "ipv4     2 unknown  2 598 src=192.168.30.1 dst=224.0.0.22 packets=3 bytes=120 [UNREPLIED] src=224.0.0.22 dst=192.168.30.1 packets=0 bytes=0 mark=0 use=1";
+        let tcp = "ipv4     2 tcp      6 431999 ESTABLISHED src=10.10.10.42 dst=1.1.1.1 sport=50522 dport=443 packets=12 bytes=1800 src=1.1.1.1 dst=10.10.10.42 sport=443 dport=50522 packets=10 bytes=9000 [ASSURED] mark=0 use=1";
+        let got = conntrack_text(&[igmp, tcp, igmp_later, tcp].join("
+"));
+        assert_eq!(got.len(), 2, "each flow once, however often the table listed it");
+        assert_eq!((got[0].proto.as_str(), got[0].src.as_str(), got[0].bytes), ("unknown", "192.168.30.1", 120));
+        assert_eq!((got[1].dst.as_str(), got[1].dport, got[1].bytes), ("1.1.1.1", 443, 10800));
+        let other_port = tcp.replace("sport=50522 dport=443 packets=12", "sport=50523 dport=443 packets=12");
+        assert_eq!(conntrack_text(&[tcp, other_port.as_str()].join("
+")).len(), 2, "different flows stay apart");
+        assert!(conntrack_text("").is_empty());
+    }
+
+    #[test]
+    #[ignore]
+    fn netlink_dump_lists_a_live_flow() {
+        let port: u16 = std::env::var("FG_CT_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(4242);
+        let nl = crate::nftnl::conntrack().expect("netlink conntrack dump");
+        assert!(nl.iter().any(|c| c.sport == port), "netlink dump has no flow from port {port} among {}", nl.len());
+        assert_eq!(one_per_flow(nl.clone()).len(), nl.len(), "a netlink dump lists each flow once");
     }
 
     #[test]
@@ -560,8 +603,10 @@ mod tests {
 
     #[test]
     fn counters() {
-        let j = r#"{"nftables":[{"metainfo":{}},{"set":{"name":"dev_up","elem":[{"elem":{"val":"10.10.10.42","counter":{"packets":3,"bytes":420}}}]}}]}"#;
-        assert_eq!(parse_set_counters(j)["10.10.10.42"], 420);
+        let ip = crate::nftnl::Elem { key: vec![10, 10, 10, 42], packets: Some(3), bytes: Some(420), expires_ms: None };
+        let mac = crate::nftnl::Elem { key: vec![0xaa, 0xbb, 0xcc, 0, 0x11, 0x22], packets: Some(1), bytes: Some(60), expires_ms: None };
+        let m = set_bytes(&[ip, mac]);
+        assert_eq!((m["10.10.10.42"], m["aa:bb:cc:00:11:22"]), (420, 60));
     }
 }
 
@@ -571,11 +616,11 @@ mod temp_tests {
 
     #[test]
     fn seen_addresses() {
-        let j = r#"{"nftables":[{"metainfo":{}},{"set":{"name":"seen4","elem":[{"elem":{"val":{"concat":["02:00:00:00:00:01","169.254.3.4"]},"expires":10}},{"elem":{"val":{"concat":["02:00:00:00:00:01","10.10.10.9"]}}},{"concat":["02:00:00:00:00:02","10.10.10.7"]}]}}]}"#;
-        let m = parse_seen(j);
+        let p = |m: &str, ip: &str| (m.to_string(), ip.to_string());
+        let m = seen_by_mac(vec![p("02:00:00:00:00:01", "169.254.3.4"), p("02:00:00:00:00:01", "10.10.10.9"), p("02:00:00:00:00:02", "10.10.10.7"), p("02:00:00:00:00:02", "169.254.1.1")]);
         assert_eq!(m["02:00:00:00:00:01"], "10.10.10.9");
         assert_eq!(m["02:00:00:00:00:02"], "10.10.10.7");
-        assert!(parse_seen("").is_empty());
+        assert!(seen_by_mac(Vec::new()).is_empty());
     }
 
     fn zone(root: &Path, n: u32, kind: &str, milli: &str) {
@@ -601,7 +646,6 @@ mod temp_tests {
         fs::remove_dir_all(root.join("thermal_zone2")).unwrap();
         assert_eq!(cpu_temp_in(&root), Some(80.0));
         let _ = fs::remove_dir_all(&root);
-        // The R2S: two CPU clusters, the hotter one wins.
         fs::create_dir_all(&root).unwrap();
         zone(&root, 0, "cluster0_thermal\n", "62000\n");
         zone(&root, 1, "cluster1_thermal\n", "64500\n");
@@ -617,7 +661,15 @@ mod temp_tests {
         assert!(total > 0 && used <= total);
         assert_eq!(disk("/no/such/place"), (0, 0));
     }
+
+    #[test]
+    fn one_poll_tick_reads_the_seen4_set_once_and_the_next_tick_reads_it_again() {
+        let t = std::time::Instant::now();
+        assert!(reusable(t, t + std::time::Duration::from_millis(5)));
+        assert!(!reusable(t, t + std::time::Duration::from_millis(1000)));
+        assert!(!reusable(t, t + std::time::Duration::from_secs(2)));
+        assert!(!reusable(t + std::time::Duration::from_secs(1), t));
+    }
 }
 
-/// A list read from the system and when it was read.
 type Cached<T> = Option<(std::time::Instant, std::sync::Arc<Vec<T>>)>;

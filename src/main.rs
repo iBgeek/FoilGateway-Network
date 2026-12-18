@@ -4,6 +4,7 @@ mod anyport;
 mod app;
 mod l2;
 mod names;
+mod nftnl;
 mod notify;
 mod auth;
 mod maptraffic;
@@ -16,8 +17,10 @@ mod config;
 mod dhcpwatch;
 mod safefile;
 mod dhcp;
+mod dnsmod;
 mod geo;
 mod lists;
+mod locks;
 mod mdns;
 mod net;
 mod oui;
@@ -29,7 +32,12 @@ mod profiles;
 mod recent;
 mod release;
 mod updater;
+mod router;
 mod rules;
+mod side;
+mod side_probe;
+mod storage;
+mod storagejob;
 mod web;
 mod wizard;
 
@@ -43,6 +51,105 @@ const ROLLBACK_UNIT: &str = "foilgw-rollback";
 
 pub fn state_dir() -> String {
     std::env::var("FOILGW_STATE").unwrap_or(STATE.into())
+}
+
+#[cfg(test)]
+thread_local!(static TEST_RUN_DIR: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) });
+
+fn run_dir() -> String {
+    #[cfg(test)]
+    if let Some(d) = TEST_RUN_DIR.with(|d| d.borrow().clone()) {
+        return d;
+    }
+    std::env::var("FOILGW_RUN_DIR").unwrap_or_else(|_| "/run/foilgateway".into())
+}
+
+fn applied_path() -> String {
+    format!("{}/applied.nft", run_dir())
+}
+
+fn next_path() -> String {
+    format!("{}.next", applied_path())
+}
+
+fn write_marker(p: &str, text: &str) {
+    if let Some(d) = std::path::Path::new(p).parent() {
+        let _ = fs::create_dir_all(d);
+    }
+    let tmp = format!("{p}.tmp");
+    if let Err(e) = fs::write(&tmp, text).and_then(|_| fs::rename(&tmp, p)) {
+        static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("foilgw: warning: couldn't save {p} ({e}); the next restart takes the slow path");
+        }
+    }
+}
+
+pub fn remember_applied(text: &str) {
+    settle_marker(&applied_path(), &next_path(), text);
+}
+
+fn settle_marker(applied: &str, next: &str, text: &str) {
+    write_marker(applied, text);
+    let _ = fs::remove_file(next);
+}
+
+fn remember_next(text: &str) {
+    write_marker(&next_path(), text);
+}
+
+pub fn forget_applied() {
+    let _ = fs::remove_file(applied_path());
+    let _ = fs::remove_file(next_path());
+}
+
+pub fn applied_still_loaded() -> Option<String> {
+    let (applied, next) = (fs::read_to_string(applied_path()).ok(), fs::read_to_string(next_path()).ok());
+    if applied.is_none() && next.is_none() {
+        return None;
+    }
+    let live = nft(&["list", "chain", "inet", rules::TABLE, "pass"], None).ok()?;
+    marker_for_kernel(applied, next, &live)
+}
+
+fn marker_for_kernel(applied: Option<String>, next: Option<String>, live: &str) -> Option<String> {
+    let found = applied.and_then(|t| applied_if_loaded(&t, || Some(live.to_string())));
+    found.or_else(|| next.and_then(|t| applied_if_loaded(&t, || Some(live.to_string()))))
+}
+
+fn applied_if_loaded(text: &str, live: impl FnOnce() -> Option<String>) -> Option<String> {
+    let want = rules::generation_mark(text)?;
+    let live = live()?;
+    (rules::generation_mark(&live) == Some(want)).then(|| text.to_string())
+}
+
+pub static WARM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn warm() -> bool {
+    WARM.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+pub fn startup(phase: &str) {
+    let mut first = false;
+    let t = STARTED.get_or_init(|| {
+        first = true;
+        std::time::Instant::now()
+    });
+    if first {
+        let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+        eprintln!("startup: {phase} +0 ms (wall {wall} ms, process running {} ms)", process_age_ms().unwrap_or(-1));
+    } else {
+        eprintln!("startup: {phase} +{} ms", t.elapsed().as_millis());
+    }
+}
+
+fn process_age_ms() -> Option<i64> {
+    let stat = fs::read_to_string("/proc/self/stat").ok()?;
+    let start: f64 = stat.rsplit(')').next()?.split_whitespace().nth(19)?.parse().ok()?;
+    let up: f64 = fs::read_to_string("/proc/uptime").ok()?.split_whitespace().next()?.parse().ok()?;
+    Some(((up - start / 100.0) * 1000.0) as i64)
 }
 
 pub fn nft(args: &[&str], stdin: Option<&str>) -> Result<String, String> {
@@ -64,39 +171,47 @@ pub fn nft(args: &[&str], stdin: Option<&str>) -> Result<String, String> {
 }
 
 pub fn backup_path() -> String {
-    format!("{}/last-good.nft", state_dir())
+    backup_path_in(&state_dir())
 }
 
-/// Loads the table in one transaction, checks the safety rules are first,
-/// and arms a timer that puts the previous table back unless confirmed.
-/// The daemon also undoes it itself when the time runs out, which is the
-/// only undo on a box without systemd (FOILGW_ALLOW_NO_SYSTEMD=1, tests).
-///
-/// `prev` is the text this daemon last loaded, if it knows it: it becomes
-/// the undo file as is, so a big country set isn't listed back out of the
-/// kernel. The load is one nft transaction, so a rejected file changes
-/// nothing and needs no separate check run (that parsed everything twice).
-pub fn apply_text(cfg: &Config, text: &str, prev: &str) -> Result<(), String> {
+fn backup_path_in(state: &str) -> String {
+    format!("{state}/last-good.nft")
+}
+
+pub fn apply_text(cfg: &Config, text: &str, prev: &str, state: &str) -> Result<(), String> {
+    let _l = bridge::net_lock_in(state);
+    let t0 = std::time::Instant::now();
+    eprintln!("rules: reloading the whole ruleset ({} bytes); the warm-restart marker stays on the loaded rules until the new ones are in", text.len());
+    remember_next(text);
+    let res = apply_text_locked(cfg, text, prev, state);
+    match &res {
+        Ok(()) => eprintln!("rules: whole ruleset loaded in {} ms", t0.elapsed().as_millis()),
+        Err(e) => eprintln!("rules: whole ruleset reload stopped after {} ms: {e}", t0.elapsed().as_millis()),
+    }
+    res
+}
+
+fn apply_text_locked(cfg: &Config, text: &str, prev: &str, state: &str) -> Result<(), String> {
     rules::safety_first(cfg, text)?;
 
-    fs::create_dir_all(state_dir()).map_err(|e| e.to_string())?;
+    fs::create_dir_all(state).map_err(|e| e.to_string())?;
+    let lan_table = text.contains(&format!("\ntable bridge {} {{", rules::TABLE));
+    let lan_live = bridge::lan_table_loaded();
     let restore = if prev.starts_with("table netdev") {
-        prev.to_string()
+        let had = prev.contains(&format!("\ntable bridge {} {{", rules::TABLE));
+        if lan_table && !had { format!("{prev}{}", drop_lan_table()) } else { prev.to_string() }
     } else {
-        snapshot_rules(|args| nft(args, None))?
+        snapshot_rules(|fam| nftnl::table_present(fam, rules::TABLE), |args| nft(args, None), lan_table || lan_live)?
     };
-    fs::write(backup_path(), restore).map_err(|e| e.to_string())?;
+    fs::write(backup_path_in(state), restore).map_err(|e| e.to_string())?;
 
-    // Clear any earlier undo unit so the name is free again.
     let (timer, service) = (format!("{ROLLBACK_UNIT}.timer"), format!("{ROLLBACK_UNIT}.service"));
     for verb in ["stop", "reset-failed"] {
         let _ = Command::new("systemctl").args([verb, &timer, &service]).stdout(Stdio::null()).stderr(Stdio::null()).status();
     }
-    // `foilgw rollback` puts the rules back, and takes the bridge apart
-    // too if this change built it.
     let me = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or("/usr/local/bin/foilgw".into());
     let armed = Command::new("systemd-run")
-        .args(["--unit", ROLLBACK_UNIT, &format!("--on-active={}", cfg.rollback_secs), &format!("--setenv=FOILGW_STATE={}", state_dir()), &me, "rollback"])
+        .args(["--unit", ROLLBACK_UNIT, &format!("--on-active={}", cfg.rollback_secs), &format!("--setenv=FOILGW_STATE={state}"), &me, "rollback"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
@@ -106,29 +221,62 @@ pub fn apply_text(cfg: &Config, text: &str, prev: &str) -> Result<(), String> {
         return Err("couldn't arm the undo timer, nothing changed".into());
     }
 
+    let text = if !lan_table && lan_live {
+        bridge::filtering_on_now()?;
+        format!("{text}{}", drop_lan_table())
+    } else {
+        text.to_string()
+    };
+    let text = text.as_str();
     if let Err(e) = nft(&["-f", "-"], Some(text)) {
         let _ = Command::new("systemctl").args(["stop", &timer]).stdout(Stdio::null()).stderr(Stdio::null()).status();
         return Err(format!("rules rejected, nothing changed: {e}"));
     }
-    // -t leaves set contents out: only the rules' order is checked.
-    verify_loaded_rules(cfg, nft(&["-t", "list", "table", "inet", rules::TABLE], None),
-        || nft(&["-f", &backup_path()], None))?;
+    verify_loaded_rules(cfg, loaded_rules(),
+        || nft(&["-f", &backup_path()], None).inspect(|_| { let _ = bridge::filtering(); }))?;
+    if lan_table {
+        if let Err(e) = bridge::filtering() {
+            let _ = nft(&["-f", &backup_path()], None);
+            let _ = bridge::filtering();
+            let _ = Command::new("systemctl").args(["stop", &timer]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+            return Err(format!("{e}; restored previous rules"));
+        }
+    }
     Ok(())
 }
 
-fn snapshot_rules(mut list: impl FnMut(&[&str]) -> Result<String, String>) -> Result<String, String> {
-    let inventory = list(&["-j", "list", "tables"])
-        .map_err(|e| format!("couldn't snapshot existing rules; nothing changed: {e}"))?;
-    let inventory: serde_json::Value = serde_json::from_str(&inventory)
-        .map_err(|e| format!("invalid table inventory; nothing changed: {e}"))?;
-    let tables = inventory.get("nftables").and_then(|v| v.as_array())
-        .ok_or("missing table inventory; nothing changed")?;
+pub fn apply_elements(batch: &str, text: &str) -> Result<(), String> {
+    let _l = bridge::net_lock();
+    remember_next(text);
+    nft(&["-f", "-"], Some(batch)).map(|_| ())
+}
+
+fn drop_lan_table() -> String {
+    format!("table bridge {t}\ndelete table bridge {t}\n", t = rules::TABLE)
+}
+
+fn loaded_rules() -> Result<String, String> {
+    let mut text = String::new();
+    let mut chain = String::new();
+    for r in nftnl::rules("inet", rules::TABLE)? {
+        if r.chain != chain {
+            text += &format!("chain {} {{\n", r.chain);
+            chain = r.chain;
+        }
+        text += match r.comment.as_deref() {
+            Some(rules::SAFETY_TAG) => "comment \"foilgw-safety\"\n",
+            _ => "rule\n",
+        };
+    }
+    Ok(text)
+}
+
+fn snapshot_rules(mut present: impl FnMut(&str) -> Result<bool, String>, mut list: impl FnMut(&[&str]) -> Result<String, String>, lan_table: bool) -> Result<String, String> {
     let mut restore = String::new();
-    for fam in ["netdev", "inet"] {
-        let present = tables.iter().filter_map(|v| v.get("table"))
-            .any(|t| t.get("family").and_then(|v| v.as_str()) == Some(fam)
-                && t.get("name").and_then(|v| v.as_str()) == Some(rules::TABLE));
-        let previous = if present {
+    let families: &[&str] = if lan_table { &["netdev", "inet", "bridge"] } else { &["netdev", "inet"] };
+    for &fam in families {
+        let here = present(fam).map_err(|e| format!("couldn't snapshot existing rules; nothing changed: {e}"))?;
+        let previous = if here {
             let text = list(&["list", "table", fam, rules::TABLE])
                 .map_err(|e| format!("couldn't snapshot {fam} rules; nothing changed: {e}"))?;
             if !text.trim_start().starts_with(&format!("table {fam} {} {{", rules::TABLE)) {
@@ -157,7 +305,21 @@ mod nft_failure_tests {
     use super::*;
     #[test]
     fn snapshot_error_does_not_become_empty_restore() {
-        assert!(snapshot_rules(|_| Err("injected nft abort".into())).is_err());
+        assert!(snapshot_rules(|_| Err("injected netlink abort".into()), |_| Ok(String::new()), false).is_err());
+    }
+    #[test]
+    fn safety_check_reads_rule_comments_from_the_kernel_listing() {
+        let cfg = Config::parse("lan=eth1\nwan=eth0\nsafety_hosts=192.168.1.2").unwrap();
+        let mut text = String::new();
+        for c in ["input", "forward", "output"] {
+            text += &format!("chain {c} {{\n");
+            for _ in rules::safety(&cfg, c) {
+                text += "comment \"foilgw-safety\"\n";
+            }
+            text += "rule\n";
+        }
+        assert!(rules::safety_first(&cfg, &text).is_ok());
+        assert!(rules::safety_first(&cfg, &text.replacen("chain input {\n", "chain input {\nrule\n", 1)).is_err());
     }
     #[test]
     fn safety_list_error_restores_previous_rules() {
@@ -167,26 +329,22 @@ mod nft_failure_tests {
     }
     #[test]
     fn missing_tables_are_valid_only_after_successful_inventory() {
-        let mut calls = 0;
-        let text = snapshot_rules(|args| {
-            calls += 1;
-            assert_eq!(args, &["-j", "list", "tables"]);
-            Ok("{\"nftables\":[]}".into())
-        }).unwrap();
-        assert_eq!(calls,1);
+        let mut lists = 0;
+        let text = snapshot_rules(|_| Ok(false), |_| { lists += 1; Ok(String::new()) }, false).unwrap();
+        assert_eq!(lists, 0);
         assert!(text.contains("delete table inet foilgateway"));
-        assert!(snapshot_rules(|_| Ok("{}".into())).is_err());
-        assert!(snapshot_rules(|_| Ok("not json".into())).is_err());
+        assert!(!text.contains("bridge"));
+        let with = snapshot_rules(|_| Ok(false), |_| Ok(String::new()), true).unwrap();
+        assert!(with.contains("table bridge foilgateway\ndelete table bridge foilgateway\n"));
+        assert!(snapshot_rules(|fam| if fam == "inet" { Err("EPERM".into()) } else { Ok(false) }, |_| Ok(String::new()), false).is_err());
     }
     #[test]
     fn present_table_listing_failures_and_empty_text_fail_closed() {
         for result in [Err("abort".into()),Ok(String::new())] {
-            assert!(snapshot_rules(|args| {
-                if args==["-j", "list", "tables"] {
-                    Ok("{\"nftables\":[{\"table\":{\"family\":\"inet\",\"name\":\"foilgateway\"}}]}".into())
-                } else { result.clone() }
-            }).is_err());
+            assert!(snapshot_rules(|fam| Ok(fam == "inet"), |_| result.clone(), false).is_err());
         }
+        let ok = snapshot_rules(|fam| Ok(fam == "inet"), |a| Ok(format!("table {} foilgateway {{\n}}\n", a[2])), false).unwrap();
+        assert!(ok.ends_with("delete table inet foilgateway\ntable inet foilgateway {\n}\n"));
     }
     #[test]
     fn restore_failure_is_reported_with_timer_retained() {
@@ -198,6 +356,9 @@ mod nft_failure_tests {
 }
 
 pub fn confirm() -> Result<(), String> {
+    if let Err(e) = router::switch::confirm(&state_dir()) {
+        eprintln!("keeping the bridge/router switch: {e}");
+    }
     bridge::persist(&state_dir());
     bridge::clear_pending(&state_dir());
     bridge::keep_shape(&state_dir());
@@ -214,7 +375,15 @@ pub fn confirm() -> Result<(), String> {
 }
 
 pub fn undo() -> Result<(), String> {
+    let _l = bridge::net_lock();
+    forget_applied();
+    let _ = bridge::filtering_on_now();
     let res = nft(&["-f", &backup_path()], None).map(|_| ());
+    let _ = bridge::filtering();
+    let res = match router::switch::undo(&state_dir()) {
+        Err(e) if res.is_ok() => Err(e),
+        _ => res,
+    };
     bridge::unshape(&state_dir());
     if bridge::pending(&state_dir()) {
         bridge::down(&state_dir())?;
@@ -223,7 +392,6 @@ pub fn undo() -> Result<(), String> {
     res
 }
 
-/// Reads extra block rules for testing: lines of "chain: rule".
 fn read_blocks(path: &str) -> Result<Vec<(&'static str, Vec<String>)>, String> {
     let text = fs::read_to_string(path).map_err(|e| format!("can't read {path}: {e}"))?;
     let mut out: Vec<(&'static str, Vec<String>)> = vec![("input", vec![]), ("forward", vec![]), ("output", vec![])];
@@ -236,13 +404,8 @@ fn read_blocks(path: &str) -> Result<Vec<(&'static str, Vec<String>)>, String> {
 }
 
 const UNIT_PATH: &str = "/etc/systemd/system/foilgw.service";
-// Built from the unit in scripts/install.sh (see build.rs).
 const UNIT: &str = include_str!(concat!(env!("OUT_DIR"), "/foilgw.service"));
 
-/// The installed unit with the start order this version needs. Only the
-/// [Unit] After= line is touched: what it lacks from ours is added, and
-/// every other line (ExecStart, Environment, hardening, Restart tuning)
-/// is left exactly as the owner has it (A-13).
 fn unit_text(installed: &str) -> String {
     let want: Vec<&str> = UNIT.lines().find_map(|l| l.strip_prefix("After=")).unwrap_or("").split_whitespace().collect();
     let mut lines: Vec<String> = installed.lines().map(String::from).collect();
@@ -266,8 +429,6 @@ fn unit_text(installed: &str) -> String {
     lines.join("\n") + "\n"
 }
 
-/// An upgrade only swaps the binary, so bring an installed unit up to
-/// date here. Takes effect from the next start.
 fn refresh_unit(path: &std::path::Path) {
     let Ok(old) = std::fs::read_to_string(path) else { return };
     let new = unit_text(&old);
@@ -277,9 +438,6 @@ fn refresh_unit(path: &std::path::Path) {
     }
 }
 
-/// The service sandbox (A-20), as a drop-in next to the unit so an owner's
-/// own unit stays untouched (A-13). Paths come from where this install
-/// really keeps its files, so a moved install still updates itself.
 const SANDBOX_MARK: &str = "# Written by FoilGateway";
 const SANDBOX_DIR: &str = "/etc/systemd/system/foilgw.service.d";
 const SANDBOX_FILE: &str = "10-foilgw-sandbox.conf";
@@ -309,19 +467,21 @@ fn sandbox_text() -> String {
          ProtectHome=yes\n\
          ProtectSystem=strict\n\
          ReadWritePaths={}\n\
+         # Bug 29: /run is read-only under ProtectSystem=strict; this dir keeps the warm-restart marker across restarts (gone at reboot).\n\
+         RuntimeDirectory=foilgateway\n\
+         RuntimeDirectoryPreserve=yes\n\
+         # DNS module: if the service stops for any reason, devices go back to their own DNS.\n\
+         ExecStopPost=-/bin/sh -c 'nft delete table inet foilgateway_dns 2>/dev/null || true'\n\
          CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_SYS_MODULE CAP_SYSLOG CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_CHOWN CAP_FSETID CAP_KILL\n",
         rw.join(" ")
     )
 }
 
-/// Writes the sandbox drop-in when it is missing or ours and out of date.
-/// Takes effect from the next start, like the unit refresh.
 fn ensure_sandbox() {
     let dir = std::path::Path::new(SANDBOX_DIR);
     if !std::path::Path::new("/etc/systemd/system").is_dir() || std::env::var("FOILGW_NO_SANDBOX").as_deref() == Ok("1") {
         return;
     }
-    // Folders the sandbox lets the service write must exist before it starts.
     for d in [release::lib_dir(), release::web_dir().parent().map(|p| p.to_path_buf()).unwrap_or_default()] {
         if !d.as_os_str().is_empty() {
             let _ = std::fs::create_dir_all(&d);
@@ -339,7 +499,6 @@ fn ensure_sandbox() {
     }
 }
 
-/// Installs and enables the early boot hold (B-3), with this binary's path.
 fn ensure_hold_unit() {
     let dir = std::path::Path::new("/etc/systemd/system");
     if !dir.is_dir() || std::env::var("FOILGW_NO_HOLD_UNIT").as_deref() == Ok("1") {
@@ -364,8 +523,6 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let conf = std::env::var("FOILGW_CONF").unwrap_or(config::PATH.into());
     let result = match args.first().map(String::as_str) {
-        // With a file: the old test path, safety rules plus those lines.
-        // Without: the rules from the saved settings, same as the web page.
         Some("apply") => Config::load(&conf).and_then(|cfg| {
             let text = match args.get(1) {
                 Some(p) => rules::ruleset(&cfg, &read_blocks(p)?),
@@ -375,14 +532,12 @@ fn main() {
                     a.ruleset(&cfg)
                 }
             };
-            apply_text(&cfg, &text, "")?;
+            apply_text(&cfg, &text, "", &state_dir())?;
             println!("Applied. Run `foilgw confirm` within {} s or it is undone.", cfg.rollback_secs);
             Ok(())
         }),
         Some("confirm") => confirm().map(|_| println!("Kept.")),
         Some("rollback") => undo().map(|_| println!("Put back.")),
-        // Builds the bridge from the configured ports, after `apply`. The
-        // same undo timer takes it apart unless `confirm` comes first.
         Some("bridge") => Config::load(&conf).and_then(|cfg| {
             if bridge::exists() {
                 return Err(format!("{} is already up", bridge::NAME));
@@ -395,8 +550,6 @@ fn main() {
             Ok(())
         }),
         Some("show") => Config::load(&conf).map(|cfg| print!("{}", app::App::open(&conf).ruleset(&cfg))),
-        // Early boot (foilgw-hold.service): hold bridged traffic until
-        // `serve` has loaded the rules (B-3). Never fails the boot.
         Some("hold") => {
             let enabled = Command::new("systemctl").args(["is-enabled", "--quiet", "foilgw.service"]).status().is_ok_and(|s| s.success());
             if Config::load(&conf).is_ok() && bridge::networkd_owned() && enabled {
@@ -407,19 +560,20 @@ fn main() {
             }
             Ok(())
         }
-        // Writes the service sandbox drop-in (A-20); the installer runs it.
         Some("sandbox") => {
             ensure_sandbox();
             Ok(())
         }
         Some("serve") => {
+            startup("begin");
             refresh_unit(std::path::Path::new(UNIT_PATH));
             ensure_hold_unit();
             ensure_sandbox();
-            web::serve(app::App::open(&conf))
+            startup("units checked");
+            let app = app::App::open(&conf);
+            startup("state loaded");
+            web::serve(app)
         }
-        // Prints the DNS answers seen on a port, for checking from SSH:
-        // foilgw dns-watch eth1 [seconds]
         Some("dns-watch") => match args.get(1) {
             Some(port) => {
                 let secs: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(30);
@@ -442,7 +596,6 @@ fn main() {
             None => Err("usage: foilgw update <new-binary> [web.tar.gz | web-folder]".into()),
         },
         Some("update-watchdog") => crate::updater::watchdog_fire(&state_dir()).map(|m| println!("{m}")),
-        // Checks a signed checksum list with the key built into this binary.
         Some("verify-release") => match (args.get(1), args.get(2)) {
             (Some(sums), Some(sig)) => updater::verify_release_files(std::path::Path::new(sums), std::path::Path::new(sig)).map(|_| println!("Signature OK: {sums} is signed by the FoilGateway publisher.")),
             _ => Err("usage: foilgw verify-release <SHA256SUMS> <SHA256SUMS.sig>".into()),
@@ -485,14 +638,12 @@ mod unit_tests {
 
     #[test]
     fn sandbox_lets_the_service_write_only_where_it_keeps_files() {
-        // A-20
         let s = super::sandbox_text();
         assert!(s.starts_with(super::SANDBOX_MARK));
-        for want in ["NoNewPrivileges=yes", "PrivateTmp=yes", "ProtectHome=yes", "ProtectSystem=strict", "CAP_NET_ADMIN", "CAP_NET_RAW"] {
+        for want in ["NoNewPrivileges=yes", "PrivateTmp=yes", "ProtectHome=yes", "ProtectSystem=strict", "CAP_NET_ADMIN", "CAP_NET_RAW", "\nRuntimeDirectory=foilgateway\n", "\nRuntimeDirectoryPreserve=yes\n"] {
             assert!(s.contains(want), "{want}");
         }
         let rw = s.lines().find_map(|l| l.strip_prefix("ReadWritePaths=")).unwrap();
-        // Wherever this install keeps its files (the FOILGW_* paths when moved).
         let dir = |p: std::path::PathBuf| p.parent().unwrap().display().to_string();
         let want = [dir(super::release::bin_path()), super::release::lib_dir().display().to_string(), dir(super::release::web_dir()), dir(super::release::conf_path()), super::state_dir(), "/etc/systemd".into(), "/run/systemd".into()];
         for w in &want {
@@ -508,18 +659,89 @@ mod unit_tests {
         let old = "[Unit]\nDescription=mine\nAfter=network-online.target my.service\n\n[Service]\nEnvironment=FOILGW_PORT=9443\nExecStart=/usr/local/bin/foilgw serve\nRestart=on-failure\nRestartSec=10\nProtectHome=yes\n\n[Install]\nWantedBy=multi-user.target\n";
         let new = super::unit_text(old);
         assert_eq!(new, old.replace("After=network-online.target my.service", "After=network-online.target my.service systemd-networkd.service NetworkManager.service"));
-        // A second start changes nothing more.
         assert_eq!(super::unit_text(&new), new);
-        // Already right: untouched byte for byte.
         let ours = super::UNIT;
         assert_eq!(super::unit_text(ours), ours);
-        // No After= at all: one is added under Description.
         let bare = "[Unit]\nDescription=x\n[Service]\nExecStart=/x serve\n";
         assert_eq!(super::unit_text(bare), "[Unit]\nDescription=x\nAfter=network-online.target systemd-networkd.service NetworkManager.service\n[Service]\nExecStart=/x serve\n");
     }
 }
 
-// musl's allocator kept growing under load; this one gives memory back.
 #[cfg(target_env = "musl")]
 #[global_allocator]
 static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+#[cfg(test)]
+mod applied_tests {
+    #[test]
+    fn remembered_rules_count_only_with_the_same_generation_in_the_kernel() {
+        let text = "  chain pass {\n    ct mark and 0x00fffffc != 0x00abcd48 ct mark set ct mark and 0xff000000 or 0x00abcd48\n";
+        let same = || Some("ct mark & 0x00fffffc != 0x00abcd48 ct mark set".to_string());
+        let other = || Some("ct mark & 0x00fffffc != 0x00abcd4c ct mark set".to_string());
+        assert_eq!(super::applied_if_loaded(text, same).as_deref(), Some(text));
+        assert_eq!(super::applied_if_loaded(text, other), None, "kernel changed since");
+        assert_eq!(super::applied_if_loaded(text, || None), None, "no table (after a reboot or a flush)");
+        assert_eq!(super::applied_if_loaded("no mark", same), None);
+    }
+
+    #[test]
+    fn a_reload_that_does_not_finish_keeps_the_marker_for_the_loaded_rules() {
+        let dir = std::env::temp_dir().join(format!("fg-marker-{}", crate::auth::token()));
+        std::fs::create_dir_all(&dir).unwrap();
+        super::TEST_RUN_DIR.with(|d| *d.borrow_mut() = Some(dir.display().to_string()));
+        let loaded = "  chain pass {\n    ct mark and 0x00fffffc != 0x00abcd48 ct mark set ct mark and 0xff000000 or 0x00abcd48\n";
+        super::remember_applied(loaded);
+        let cfg = crate::config::Config::parse("mode=bridge\nlan=eth1\nwan=eth0\nsafety_hosts=10.10.10.42\nadmin_port=8443\n").unwrap();
+        let res = super::apply_text(&cfg, "table inet foilgateway {\n}\n", loaded, &dir.display().to_string());
+        let kept = std::fs::read_to_string(dir.join("applied.nft"));
+        super::TEST_RUN_DIR.with(|d| *d.borrow_mut() = None);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(res.is_err(), "the reload must stop before loading anything");
+        assert_eq!(kept.ok().as_deref(), Some(loaded), "a restart now must still find the marker for the rules in the kernel");
+    }
+
+    #[test]
+    fn a_run_killed_during_an_in_place_list_update_still_restarts_warm() {
+        let dir = std::env::temp_dir().join(format!("fg-marker-{}", crate::auth::token()));
+        std::fs::create_dir_all(&dir).unwrap();
+        super::TEST_RUN_DIR.with(|d| *d.borrow_mut() = Some(dir.display().to_string()));
+        let old = "  chain pass {\n    ct mark and 0x00fffffc != 0x00abcd48 ct mark set ct mark and 0xff000000 or 0x00abcd48\n";
+        let new = "  chain pass {\n    ct mark and 0x00fffffc != 0x00abcd4c ct mark set ct mark and 0xff000000 or 0x00abcd4c\n";
+        super::remember_applied(old);
+        let _ = super::apply_elements("add element inet foilgateway nosuchset { 10.0.0.1 }\n", new);
+        let applied = std::fs::read_to_string(dir.join("applied.nft")).ok();
+        let next = std::fs::read_to_string(dir.join("applied.nft.next")).ok();
+        super::TEST_RUN_DIR.with(|d| *d.borrow_mut() = None);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(applied.as_deref(), Some(old));
+        assert_eq!(next.as_deref(), Some(new), "the new rules are noted before nft runs, so a kill after the kernel took them is not lost");
+        assert_eq!(super::marker_for_kernel(applied.clone(), next.clone(), "ct mark & 0x00fffffc != 0x00abcd4c ct mark set").as_deref(), Some(new));
+        assert_eq!(super::marker_for_kernel(applied, next, "ct mark & 0x00fffffc != 0x00abcd48 ct mark set").as_deref(), Some(old));
+    }
+
+    #[test]
+    fn a_run_killed_after_the_kernel_took_new_rules_still_restarts_warm() {
+        let old = "  chain pass {\n    ct mark and 0x00fffffc != 0x00abcd48 ct mark set ct mark and 0xff000000 or 0x00abcd48\n";
+        let new = "  chain pass {\n    ct mark and 0x00fffffc != 0x00abcd4c ct mark set ct mark and 0xff000000 or 0x00abcd4c\n";
+        let kernel_old = "ct mark & 0x00fffffc != 0x00abcd48 ct mark set";
+        let kernel_new = "ct mark & 0x00fffffc != 0x00abcd4c ct mark set";
+        assert_eq!(super::marker_for_kernel(Some(old.into()), Some(new.into()), kernel_new).as_deref(), Some(new), "killed between the nft commit and the marker rename");
+        assert_eq!(super::marker_for_kernel(Some(old.into()), Some(new.into()), kernel_old).as_deref(), Some(old), "killed before the nft commit");
+        assert_eq!(super::marker_for_kernel(Some(old.into()), None, kernel_old).as_deref(), Some(old));
+        assert_eq!(super::marker_for_kernel(None, Some(new.into()), kernel_old), None, "neither matches: cold path");
+        assert_eq!(super::marker_for_kernel(None, None, kernel_new), None);
+    }
+
+    #[test]
+    fn a_finished_reload_leaves_only_the_applied_marker() {
+        let dir = std::env::temp_dir().join(format!("fg-next-{}", crate::auth::token()));
+        let (applied, next) = (dir.join("applied.nft").to_string_lossy().into_owned(), dir.join("applied.nft.next").to_string_lossy().into_owned());
+        super::write_marker(&next, "b");
+        let mid = (std::fs::read_to_string(&next).ok(), std::fs::read_to_string(&applied).ok());
+        super::settle_marker(&applied, &next, "b");
+        let after = (std::path::Path::new(&next).exists(), std::fs::read_to_string(&applied).ok());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(mid, (Some("b".to_string()), None));
+        assert_eq!(after, (false, Some("b".to_string())));
+    }
+}

@@ -1,4 +1,3 @@
-//! Passive, post-filter TCP metadata. No payload inspection or policy evaluator.
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -65,16 +64,11 @@ pub struct Engine {
     seen: HashMap<Flow, u64>,
     windows: HashMap<Subject, VecDeque<(u64, Signal)>>,
     cooldown: HashMap<Subject, u64>,
-    /// Failed attempts per (device, service port, direction), one per
-    /// remote address, for fan-out (C-12).
     fanout: HashMap<(String, u16, bool), VecDeque<(u64, IpAddr, Signal)>>,
     last: Option<u64>,
     fault: bool,
 }
 
-/// Failed attempts to this many different addresses on one service port
-/// within sixty seconds make a fan-out alert: one port tried across many
-/// hosts, the way worms and network scans spread (C-12).
 pub const FAN_OUT: usize = 20;
 impl Engine {
     pub fn reset(&mut self) {
@@ -206,8 +200,6 @@ impl Engine {
                 continue;
             }
             if self.seen.len() >= 4096 || self.pending.len() >= 1024 {
-                // Too much to track one by one. Alerts already found stand
-                // (C-4); the rest of this burst becomes a possible-scan alert.
                 self.reset();
                 self.fault = true;
                 return out;
@@ -273,16 +265,11 @@ pub struct Health {
 pub struct Snapshot {
     pub signals: Vec<Signal>,
     pub generation: u32,
-    /// The new connections read when a kernel set was full (C-4): too
-    /// many to check one by one, kept only to name who sent them.
     pub crowd: Vec<Signal>,
 }
 
-/// At most one possible-scan alert per source per hour (C-4).
 const SCAN_ALERT_EVERY: u64 = 3600;
 
-/// The busiest source among new connections: one alert names who caused
-/// the overflow, with how many attempts and to which ports.
 fn possible_scan(signals: &[Signal]) -> Option<Alert> {
     let mut by: HashMap<(String, IpAddr, bool), Vec<&Signal>> = HashMap::new();
     for s in signals.iter().filter(|s| s.kind == Kind::Syn) {
@@ -304,6 +291,7 @@ pub struct Detector {
     resolved: Vec<String>,
     last_replies: HashSet<String>,
     scan_alerted: HashMap<(String, String, bool), u64>,
+    epoch: u64,
 }
 impl Default for Detector {
     fn default() -> Self {
@@ -315,6 +303,7 @@ impl Default for Detector {
             resolved: vec![],
             last_replies: HashSet::new(),
             scan_alerted: HashMap::new(),
+            epoch: 0,
             health: Health {
                 state: "off".into(),
                 detail: String::new(),
@@ -324,8 +313,6 @@ impl Default for Detector {
     }
 }
 impl Detector {
-    /// A possible-scan alert for the busiest source, unless that source
-    /// already had one in the last hour.
     fn scan_alert(&mut self, signals: &[Signal]) -> Option<Alert> {
         let a = possible_scan(signals)?;
         let t = self.began.elapsed().as_secs();
@@ -349,7 +336,17 @@ impl Detector {
     pub fn take_resolved(&mut self) -> Vec<String> {
         std::mem::take(&mut self.resolved)
     }
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+    pub fn rules_changed(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+    }
+    pub fn ingest_since(&mut self, epoch: u64, on: bool, snapshot: Result<Snapshot, String>) -> Option<Vec<Alert>> {
+        (self.epoch == epoch).then(|| self.ingest(on, snapshot))
+    }
     pub fn invalidate(&mut self) {
+        self.rules_changed();
         self.last_replies.clear();
         self.resolved.clear();
         self.engine.reset();
@@ -393,9 +390,6 @@ impl Detector {
                 }
                 self.generation = Some(s.generation);
                 if !s.crowd.is_empty() {
-                    // A kernel set was full: the evidence is incomplete,
-                    // so nothing is judged one by one, but the burst is
-                    // reported (C-4).
                     self.engine.reset();
                     self.resolved.clear();
                     self.last_replies.clear();
@@ -492,8 +486,6 @@ pub fn decode(name: &str, b: &[u8]) -> Result<Signal, String> {
         audit: tag >= 3,
     })
 }
-// nft's JSON loses widths of raw integer concat fields. Read the documented
-// nf_tables netlink key bytes directly, with strict lengths and dump checks.
 fn attrs(mut b: &[u8]) -> Result<Vec<(u16, &[u8])>, String> {
     let mut out = vec![];
     while !b.is_empty() {
@@ -694,7 +686,7 @@ fn snapshot_between(before_finish: impl FnOnce()) -> Result<Snapshot, String> {
             let name = format!("{kind}{family}");
             let set = format!("dd_{name}\0");
             let mut body = vec![1, 0, 0, 0];
-            body.extend(attr(1, b"foilgateway\0"));
+            body.extend(attr(1, format!("{}\0", crate::rules::TABLE).as_bytes()));
             body.extend(attr(2, set.as_bytes()));
             let mut count = 0;
             for b in reader.query(13, &body, true)? {
@@ -716,7 +708,6 @@ fn snapshot_between(before_finish: impl FnOnce()) -> Result<Snapshot, String> {
                                     full = true;
                                 }
                                 if kind == "eligible" {
-                                    // Same layout as a SYN key.
                                     if let Ok(c) = decode(&format!("syn{family}"), value) {
                                         crowd.push(c);
                                     }
@@ -735,8 +726,6 @@ fn snapshot_between(before_finish: impl FnOnce()) -> Result<Snapshot, String> {
         return Err("Rules changed during observation; incomplete evidence discarded".into());
     }
     if full {
-        // C-4: too many to check one by one. Name who sent them instead
-        // of judging incomplete evidence.
         if crowd.is_empty() {
             crowd = signals.iter().filter(|s| s.kind == Kind::Syn).cloned().collect();
         }
@@ -753,6 +742,19 @@ fn snapshot_between(before_finish: impl FnOnce()) -> Result<Snapshot, String> {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_snapshot_taken_across_a_rules_change_is_dropped() {
+        let mut d = super::Detector::default();
+        let snap = || Ok(super::Snapshot { signals: vec![], generation: 7, crowd: vec![] });
+        let before = d.epoch();
+        d.invalidate();
+        assert!(d.ingest_since(before, true, snap()).is_none());
+        let e = d.epoch();
+        assert!(d.ingest_since(e, true, snap()).is_some());
+        d.rules_changed();
+        assert!(d.ingest_since(e, true, snap()).is_none());
+        assert!(d.ingest_since(d.epoch(), true, snap()).is_some());
+    }
     use super::*;
     fn syn(port: u16, seq: u32) -> Signal {
         Signal {
@@ -847,7 +849,6 @@ mod tests {
     fn observer_capacity_must_report_degraded() {
         let mut d = Detector::default();
         let signals = (0..1025).map(|seq| syn(443, seq)).collect();
-        // C-4: an overflow is reported as one possible scan, not silence.
         let a = d.ingest(true, Ok(Snapshot { signals, generation: 1, crowd: vec![] }));
         assert_eq!(a.len(), 1, "{a:?}");
         assert_eq!(a[0].reason, "possible_scan");
@@ -857,15 +858,12 @@ mod tests {
     }
     #[test]
     fn a_fast_sweep_keeps_its_alert_and_raises_one_scan_alert() {
-        // 1500 SYNs to distinct ports in one sample: the sweep found before
-        // the engine filled up is kept, plus one possible-scan alert.
         let mut d = Detector::default();
         let signals = (0..1500u32).map(|n| syn(1 + n as u16, n)).collect();
         let a = d.ingest(true, Ok(Snapshot { signals, generation: 1, crowd: vec![] }));
         let reasons: Vec<&str> = a.iter().map(|x| x.reason.as_str()).collect();
         assert_eq!(reasons, vec!["port_sweep", "possible_scan"], "{a:?}");
         assert_eq!(a[1].count, 1500);
-        // The same source again within the hour: no second scan alert.
         let signals = (0..1500u32).map(|n| syn(1 + n as u16, 5000 + n)).collect();
         let a = d.ingest(true, Ok(Snapshot { signals, generation: 1, crowd: vec![] }));
         assert!(a.iter().all(|x| x.reason != "possible_scan"), "{a:?}");
@@ -885,7 +883,6 @@ mod tests {
     }
     #[test]
     fn one_port_tried_on_many_addresses_raises_one_fan_out_alert() {
-        // C-12: 30 unanswered SYNs from one device to 30 hosts on port 445.
         let mut e = Engine::default();
         let signals: Vec<Signal> = (0..30u8)
             .map(|n| {
@@ -903,7 +900,6 @@ mod tests {
         assert_eq!(fan.len(), 1, "{alerts:?}");
         assert_eq!((fan[0].ports.clone(), fan[0].count >= FAN_OUT, fan[0].remote.as_str()), (vec![445], true, ""));
         assert!(alerts.iter().all(|a| a.reason != "tcp_failure"), "one failure per host is not a per-host alert");
-        // Answered connections to many hosts (normal browsing) raise nothing.
         let mut e = Engine::default();
         let mut sigs = vec![];
         for n in 0..30u8 {

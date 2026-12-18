@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-# Bare DHCP client for the tests: asks on IFACE, puts the address on it and
-# prints it, or prints "none" after SECS. Usage: dhcpc.py IFACE [SECS]
 import socket, struct, subprocess, sys, time, os
 iface = sys.argv[1]
 secs = float(sys.argv[2]) if len(sys.argv) > 2 else 40
+for k in ("all", iface):
+    try: open(f"/proc/sys/net/ipv4/conf/{k}/rp_filter", "w").write("0")
+    except OSError: pass
 mac = bytes.fromhex(open(f"/sys/class/net/{iface}/address").read().strip().replace(":", ""))
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -45,5 +46,9 @@ while time.time() < end:
         bits = bin(struct.unpack("!I", opts(ack).get(1, b"\xff\xff\xff\0"))[0]).count("1")
         a = socket.inet_ntoa(ip)
         subprocess.run(["ip", "addr", "replace", f"{a}/{bits}", "dev", iface], check=True)
-        print(a); sys.exit(0)
+        print(a)
+        if os.environ.get("DHCPC_DNS"):
+            d = opts(ack).get(6, b"")
+            print("dns " + ",".join(socket.inet_ntoa(d[i:i + 4]) for i in range(0, len(d), 4)))
+        sys.exit(0)
 print("none")

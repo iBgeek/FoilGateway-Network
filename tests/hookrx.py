@@ -1,7 +1,4 @@
 #!/usr/bin/env python3
-# Webhook receiver for the Notifications tests: answers 200 to every POST
-# and appends {path, headers, body, at} as one JSON line to OUTFILE.
-# Usage: hookrx.py PORT OUTFILE
 import json, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 port, out = int(sys.argv[1]), sys.argv[2]

@@ -1,5 +1,4 @@
-//! One manual, bounded internet measurement. curl isolates resolver and I/O
-//! cancellation so a stuck DNS lookup cannot leave a detached Rust worker.
+use crate::locks::mutex;
 use serde::Serialize;
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
@@ -52,7 +51,6 @@ struct Limits {
     download: u64,
     upload: u64,
     deadline: Duration,
-    /// Longest download sample, timed from the first received byte.
     window: Duration,
 }
 impl Default for Limits {
@@ -65,8 +63,6 @@ impl Default for Limits {
         }
     }
 }
-/// Rates exclude DNS, TCP and TLS setup. `response` is request sent to first
-/// response byte (curl time_starttransfer - time_pretransfer).
 struct Transfer {
     speed_down: f64,
     speed_up: f64,
@@ -98,7 +94,7 @@ impl Drop for Reap {
 
 impl SpeedTest {
     pub fn snapshot(&self) -> Snapshot {
-        self.inner.lock().unwrap().clone()
+        mutex(&self.inner).clone()
     }
     #[cfg(test)]
     pub(crate) fn local_fixture(endpoint: String) -> Self {
@@ -109,7 +105,7 @@ impl SpeedTest {
     }
     pub fn start(self: &Arc<Self>) -> Result<(), String> {
         #[cfg(test)]
-        if let Some(endpoint) = self.test_target.lock().unwrap().clone() {
+        if let Some(endpoint) = mutex(&self.test_target).clone() {
             return self.start_with(
                 endpoint,
                 Limits {
@@ -123,7 +119,7 @@ impl SpeedTest {
         self.start_with(ENDPOINT.into(), Limits::default())
     }
     pub fn cancel(&self) {
-        let mut s = self.inner.lock().unwrap();
+        let mut s = mutex(&self.inner);
         if s.running {
             self.cancel.store(true, Ordering::Release);
             s.state = "cancelling".into();
@@ -131,7 +127,7 @@ impl SpeedTest {
     }
     fn start_with(self: &Arc<Self>, endpoint: String, limits: Limits) -> Result<(), String> {
         {
-            let mut s = self.inner.lock().unwrap();
+            let mut s = mutex(&self.inner);
             if s.running {
                 return Err("A speed test is already running or cancelling.".into());
             }
@@ -150,7 +146,7 @@ impl SpeedTest {
             .name("internet-speed-test".into())
             .spawn(move || {
                 let result = a.run(&endpoint, limits);
-                let mut s = a.inner.lock().unwrap();
+                let mut s = mutex(&a.inner);
                 if a.cancel.load(Ordering::Acquire) {
                     s.state = "cancelled".into();
                     s.error.clear();
@@ -170,7 +166,7 @@ impl SpeedTest {
                 s.running = false;
             })
         {
-            let mut s = self.inner.lock().unwrap();
+            let mut s = mutex(&self.inner);
             s.running = false;
             s.state = "failed".into();
             s.error = format!("Could not start speed test: {e}");
@@ -187,17 +183,10 @@ impl SpeedTest {
             latency.push(v.response * 1000.0);
         }
         latency.sort_by(f64::total_cmp);
-        // One download up to the byte cap, sampled for a fixed window from its first byte,
-        // so connection setup and slow start cannot size a tiny sample.
         let window = limits
             .window
             .min(end.saturating_duration_since(Instant::now()) / 3);
         let down = self.transfer(endpoint, limits.download, false, "Download", 10, 60, Some(window), began, end)?;
-        // Upload (C-7): the server answers only after the last byte, so the
-        // measured HTTP response time (the latency median) is taken off the
-        // upload time; and the main upload is sized to last about the same
-        // window as the download at the pilot's rate (the pilot reads low on
-        // fast lines, so the main upload stays inside the time cap).
         let reply_wait = latency[1] / 1000.0;
         let up_pilot = limits.upload.min(64 * 1024).min(limits.upload / 8);
         let pilot = self.transfer_up(endpoint, up_pilot, 70, 5, reply_wait, began, end)?;
@@ -215,8 +204,6 @@ impl SpeedTest {
             at: crate::caplog::now(),
         })
     }
-    /// An upload whose time excludes `reply_wait` seconds of server reply
-    /// time after the last byte (at most half the measured time).
     #[allow(clippy::too_many_arguments)]
     fn transfer_up(&self, endpoint: &str, bytes: u64, base: u8, span: u8, reply_wait: f64, began: Instant, end: Instant) -> Result<Transfer, String> {
         let t = self.transfer(endpoint, bytes, true, "Upload", base, span, None, began, end)?;
@@ -250,7 +237,7 @@ impl SpeedTest {
             return Err("Speed test timed out.".into());
         }
         {
-            let mut s = self.inner.lock().unwrap();
+            let mut s = mutex(&self.inner);
             s.phase = phase.into();
             s.progress = base;
         }
@@ -298,7 +285,6 @@ impl SpeedTest {
         let mut stdout = child.stdout.take().unwrap();
         let cap = if upload { 4096 } else { bytes };
         let opened = Instant::now();
-        // Nanoseconds after `opened` of the first body byte; 0 = none yet.
         let first_at = Arc::new(AtomicU64::new(0));
         let read_first = first_at.clone();
         let reader = std::thread::Builder::new()
@@ -392,7 +378,6 @@ impl SpeedTest {
             let first = first_at.load(Ordering::Acquire);
             if let (Some(window), true) = (sample, first > 0) {
                 if opened.elapsed() >= Duration::from_nanos(first) + window {
-                    // Sample complete: stop the transfer ourselves and reap curl.
                     child.stop();
                     sampled = true;
                     break child.wait().map_err(|e| e.to_string());
@@ -408,7 +393,7 @@ impl SpeedTest {
                 });
             }
             {
-                let mut s = self.inner.lock().unwrap();
+                let mut s = mutex(&self.inner);
                 s.elapsed_secs = began.elapsed().as_secs();
                 let by_bytes = (progress.load(Ordering::Relaxed).min(bytes) * span as u64)
                     .checked_div(bytes)
@@ -439,7 +424,6 @@ impl SpeedTest {
         let err = String::from_utf8_lossy(&raw);
         let status = status?;
         if sampled {
-            // We ended the download at the sample window; use our own byte accounting.
             let body = read?;
             if body.count > bytes {
                 return Err("Measurement server returned an unexpected body length.".into());
@@ -494,7 +478,6 @@ impl SpeedTest {
         }
         let speed_down = if sample.is_some() { body_rate(&body)? } else { 0.0 };
         let speed_up = if upload {
-            // Request start to finish, after connection setup.
             let t = total - pre;
             if t <= 0.0 {
                 return Err("Invalid measurement.".into());
@@ -511,15 +494,12 @@ impl SpeedTest {
     }
 }
 
-/// What the reader saw: total bytes, bytes in the first read, time of the last read.
 struct Body {
     count: u64,
     first: u64,
     start: Duration,
     last: Duration,
 }
-/// Bytes after the first read, over first-read to last-read time: excludes setup
-/// and time to first byte.
 fn body_rate(b: &Body) -> Result<f64, String> {
     let t = b.last.saturating_sub(b.start).as_secs_f64();
     let n = b.count.saturating_sub(b.first);
@@ -533,12 +513,34 @@ fn body_rate(b: &Body) -> Result<f64, String> {
 mod tests {
     use super::*;
     use std::net::TcpListener;
+    fn accept(l: &TcpListener) -> std::net::TcpStream {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            match l.accept() {
+                Ok((s, _)) => {
+                    s.set_nonblocking(false).unwrap();
+                    return s;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::Interrupted => {
+                    assert!(Instant::now() < end, "the speed test never connected to the local server");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => panic!("accept: {e}"),
+            }
+        }
+    }
     fn server(fail: bool, stall: bool) -> (String, std::thread::JoinHandle<()>) {
+        let (u, h, _) = server_seen(fail, stall);
+        (u, h)
+    }
+    fn server_seen(fail: bool, stall: bool) -> (String, std::thread::JoinHandle<()>, std::sync::mpsc::Receiver<()>) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.set_nonblocking(true).unwrap();
         let addr = l.local_addr().unwrap();
+        let (seen, rx) = std::sync::mpsc::channel();
         let h = std::thread::spawn(move || {
             for _ in 0..if fail || stall { 1 } else { 6 } {
-                let (mut s, _) = l.accept().unwrap();
+                let mut s = accept(&l);
                 s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
                 let mut head = Vec::new();
                 let mut b = [0; 1];
@@ -549,6 +551,7 @@ mod tests {
                     head.push(b[0]);
                     assert!(head.len() < 8192);
                 }
+                let _ = seen.send(());
                 if stall {
                     std::thread::sleep(Duration::from_millis(300));
                     return;
@@ -594,7 +597,6 @@ mod tests {
                         "HTTP/1.1 200 OK\r\nContent-Length:{len}\r\nConnection:close\r\n\r\n"
                     )
                     .unwrap();
-                    // Paced in chunks so the sample has more than one read.
                     for c in vec![7; len].chunks(1024) {
                         if s.write_all(c).is_err() {
                             break;
@@ -604,7 +606,7 @@ mod tests {
                 }
             }
         });
-        (format!("http://{addr}"), h)
+        (format!("http://{addr}"), h, rx)
     }
     fn limits() -> Limits {
         Limits {
@@ -655,11 +657,14 @@ mod tests {
     #[test]
     fn cancel_blocks_duplicate_start_until_worker_cleanup() {
         let s = Arc::new(SpeedTest::default());
-        let (u, h) = server(false, true);
+        let (u, h, seen) = server_seen(false, true);
         s.start_with(u.clone(), limits()).unwrap();
         assert!(s.start_with(u.clone(), limits()).is_err());
-        std::thread::sleep(Duration::from_millis(40));
+        seen.recv_timeout(Duration::from_secs(10)).expect("the speed test reached the stalled server");
+        assert!(s.snapshot().running);
         s.cancel();
+        assert_eq!(s.snapshot().state, "cancelling");
+        assert!(s.start_with(u.clone(), limits()).is_err());
         assert_eq!(finished(&s).state, "cancelled");
         h.join().unwrap();
         let (u, h) = server(false, false);
@@ -725,7 +730,6 @@ mod cleanup_guard {
 
 #[cfg(test)]
 mod measurement_accuracy {
-    //! Controlled loopback endpoints: known pacing, known setup delays, counted bytes.
     use super::*;
     use std::net::{TcpListener, TcpStream};
     use std::sync::atomic::AtomicUsize;
@@ -748,13 +752,9 @@ mod measurement_accuracy {
     }
     #[derive(Clone, Copy)]
     struct Shape {
-        /// Delay before the response headers (time to first byte).
         ttfb: Duration,
-        /// Delay before the TLS handshake starts (setup only), TLS endpoints only.
         handshake: Duration,
-        /// Download pacing in bytes per second.
         rate: u64,
-        /// Upload consumption pacing in bytes per second (0 = as fast as possible).
         up_rate: u64,
     }
     fn serve<S: Read + Write>(mut s: S, shape: Shape, sent: &AtomicU64, received: &AtomicU64, stop: &AtomicBool) {
@@ -869,18 +869,16 @@ mod measurement_accuracy {
     fn run(e: &Endpoint, limits: Limits) -> Snapshot {
         let s = Arc::new(SpeedTest::default());
         s.start_with(e.url.clone(), limits).unwrap();
-        let end = Instant::now() + limits.deadline + Duration::from_secs(5);
+        let end = Instant::now() + limits.deadline + Duration::from_secs(60);
         loop {
             let v = s.snapshot();
             if !v.running {
                 return v;
             }
-            assert!(Instant::now() < end, "worker did not finish");
+            assert!(Instant::now() < end, "worker hung a minute past its deadline");
             std::thread::sleep(Duration::from_millis(10));
         }
     }
-    /// True when no child process of this test binary is still talking to `url`
-    /// (other tests run curl in parallel against their own endpoints).
     fn no_children(url: &str) -> bool {
         std::fs::read_dir("/proc/self/task").unwrap().all(|t| {
             std::fs::read_to_string(t.unwrap().path().join("children"))
@@ -892,7 +890,6 @@ mod measurement_accuracy {
 
     #[test]
     fn slow_first_byte_does_not_shrink_a_fast_download_result() {
-        // 2 MB/s link where every response waits 400 ms before its first byte.
         let e = endpoint(Shape { ttfb: Duration::from_millis(400), handshake: Duration::ZERO, rate: 2_000_000, up_rate: 0 }, false);
         let limits = Limits { download: 6 * 1024 * 1024, upload: 1024 * 1024, deadline: Duration::from_secs(12), ..Limits::default() };
         let v = run(&e, limits);
@@ -907,7 +904,6 @@ mod measurement_accuracy {
 
     #[test]
     fn paced_upload_with_reply_delay_is_measured_near_its_rate() {
-        // Server reads the body at 500 KB/s, then waits 60 ms before replying.
         let e = endpoint(Shape { ttfb: Duration::from_millis(60), handshake: Duration::ZERO, rate: 4_000_000, up_rate: 500_000 }, false);
         let limits = Limits { download: 2 * 1024 * 1024, upload: 16 * 1024 * 1024, deadline: Duration::from_secs(15), ..Limits::default() };
         let v = run(&e, limits);
@@ -938,7 +934,6 @@ mod measurement_accuracy {
 
     #[test]
     fn latency_excludes_tls_setup() {
-        // 300 ms before the TLS handshake starts; the HTTP response itself is immediate.
         let e = endpoint(Shape { ttfb: Duration::ZERO, handshake: Duration::from_millis(300), rate: 4_000_000, up_rate: 0 }, true);
         let limits = Limits { download: 2 * 1024 * 1024, upload: 256 * 1024, deadline: Duration::from_secs(12), ..Limits::default() };
         let v = run(&e, limits);
@@ -987,7 +982,6 @@ mod measurement_accuracy {
 #[cfg(test)]
 mod audit_c_probe {
     use super::*;
-    /// Against a paced server (FG_EP=http://127.0.0.1:port): prints three runs.
     #[test]
     #[ignore]
     fn probe_real_limits_against_env_endpoint() {

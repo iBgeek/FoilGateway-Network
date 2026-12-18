@@ -1,8 +1,3 @@
-//! Blocks from the last hour or so, kept in memory per device, address,
-//! port and reason with a count per minute. The troubleshooter reads it,
-//! and the blocked-attempts map reads actual stopped records. Bounded: lines
-//! older than 70 minutes go, and there's a cap on how many it holds.
-
 use std::collections::{HashMap, VecDeque};
 
 const KEEP_SECS: i64 = 70 * 60;
@@ -15,15 +10,12 @@ pub struct Key {
     pub remote: String,
     pub proto: String,
     pub port: u16,
-    /// The device started it.
     pub outbound: bool,
-    /// Logged by audit and let through.
     pub audit: bool,
 }
 
 #[derive(Default)]
 struct Hit {
-    /// (minute, count), oldest first.
     mins: VecDeque<(i64, u32)>,
     last: i64,
 }
@@ -39,7 +31,6 @@ pub struct Recent {
     map: HashMap<Key, Hit>,
 }
 
-/// One line for the troubleshooter.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
     pub key: Key,
@@ -47,7 +38,6 @@ pub struct Line {
     pub last: i64,
 }
 
-/// One address for the troubleshooter, all its ports together.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Merged {
     pub remote: String,
@@ -59,6 +49,10 @@ pub struct Merged {
 }
 
 impl Recent {
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
     pub fn add(&mut self, key: Key, at: i64) {
         let minute = at.div_euclid(60);
         let h = self.map.entry(key).or_default();
@@ -74,7 +68,6 @@ impl Recent {
             self.prune(at);
         }
         if self.map.len() > CAP {
-            // Still too many: drop the oldest tenth.
             let mut lasts: Vec<i64> = self.map.values().map(|h| h.last).collect();
             let nth = lasts.len() / 10;
             let (_, cut, _) = lasts.select_nth_unstable(nth);
@@ -93,17 +86,11 @@ impl Recent {
         });
     }
 
-    #[cfg(test)]
-    pub fn len(&self) -> usize {
-        self.map.len()
-    }
 
-    /// Only actual drops, never Audit-allowed packets. Counts are minute buckets.
     pub fn stopped_since(&self, since: i64) -> Vec<Line> {
         self.map.iter().filter(|(k,h)| !k.audit && h.last >= since).map(|(k,h)| Line {key:k.clone(),count:h.count_since(since.div_euclid(60)),last:h.last}).collect()
     }
 
-    /// One device's lines since `since`, busiest first.
     pub fn for_device(&self, mac: &str, since: i64) -> Vec<Line> {
         let minute = since.div_euclid(60);
         let mut out: Vec<Line> = self
@@ -117,10 +104,7 @@ impl Recent {
         out
     }
 
-    /// One device's lines for one reason, one per address and outcome: every port
-    /// on it merged and listed (busiest first), the count the total.
     pub fn by_address(lines: &[Line], reason: &str) -> Vec<Merged> {
-        // Per address: the row, outbound hits, and hits per port.
         type Acc = (Merged, u64, Vec<(String, u16, u64)>);
         let mut per: HashMap<(&str,bool), Acc> = HashMap::new();
         for l in lines.iter().filter(|l| l.key.reason == reason) {
@@ -139,7 +123,6 @@ impl Recent {
         let mut out: Vec<Merged> = per
             .into_values()
             .map(|(mut m, out_n, mut ports)| {
-                // Mostly started by the device: outbound.
                 m.outbound = out_n * 2 >= m.count;
                 ports.sort_by(|a, b| b.2.cmp(&a.2).then(a.1.cmp(&b.1)).then(a.0.cmp(&b.0)));
                 m.ports = ports.into_iter().map(|p| (p.0, p.1)).collect();
@@ -207,7 +190,6 @@ mod tests {
         assert_eq!(m[0].count, 5);
         assert_eq!(m[0].ports, vec![("tcp".into(), 443), ("tcp".into(), 80), ("udp".into(), 443)]);
         assert!(m[0].outbound);
-        // The group's badge is the sum of its lines, and of the raw lines.
         let raw: u64 = lines.iter().filter(|l| l.key.reason == "telemetry").map(|l| l.count).sum();
         assert_eq!(m.iter().map(|x| x.count).sum::<u64>(), raw);
         assert_eq!(Recent::by_address(&lines, "black").len(), 1);

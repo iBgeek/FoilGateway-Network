@@ -1,10 +1,3 @@
-// 1.2.0 pages in headless Chrome against the running gateway: admin and
-// Custom users, every new page and dialog, at 1920x1200, 1024 and 390
-// (the narrowest the stylesheet lays out for). Every shot also checks for
-// cut-off text and sideways overflow, and the header for date/time only.
-// Keys and signing secrets in dialogs are masked (same length) before a
-// shot; the real ones go to STATE/secrets only.
-// Usage: node ui120.cjs URL OUTDIR STATE
 const puppeteer = require("puppeteer-core");
 const fs = require("fs");
 const path = require("path");
@@ -15,7 +8,6 @@ const WIDTHS = [[1920, 1200], [1024, 900], [390, 844]];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const report = { shots: [], clipped: [], header: [], errors: {}, net4xx: {}, checks: [] };
 const check = (name, ok, detail) => { report.checks.push({ name, ok: !!ok, detail }); console.log((ok ? "PASS " : "FAIL ") + name + (detail !== undefined ? "  " + JSON.stringify(detail).slice(0, 300) : "")); };
-// Text wider than its own box (button, label, heading, cell ...), measured with a Range.
 function rangeClip() {
   const bad = [];
   for (const el of document.querySelectorAll("button, label, h1, h2, h3, h4, th, td, .pill, a.btn, a.nav, .subnav a, summary, .head .when, .alert, .hint, p")) {
@@ -77,12 +69,10 @@ async function open(p, url) {
 }
 (async () => {
   const b = await puppeteer.launch({ executablePath: process.env.CHROME || "/usr/bin/google-chrome", headless: true, acceptInsecureCerts: true, args: ["--no-sandbox", "--ignore-certificate-errors"] });
-  // ---------- admin ----------
   let { p, ctx } = await session(b, "admin", PW);
   const host = (await p.evaluate(() => fetch("/api/status").then((r) => r.json()))).host || "";
   report.host = host;
   const api = (u, body) => p.evaluate((u, body) => fetch(u, body ? { method: "POST", headers: { "X-FG": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}).then(async (r) => ({ s: r.status, j: await r.json().catch(() => null) })), u, body);
-  // Keep the users table to the ones the pages are about.
   for (const u of (await api("/api/users")).j.users) if (u.name.startsWith("p_") || u.name === "both") await api("/api/users", { action: "remove", name: u.name });
   await api("/api/users", { action: "save", old_name: "", name: "helper", role: "custom", perms: ["status", "handle_alerts", "speed_view", "speed_run", "updates_view", "updates_check"], web: true, api: false, password: UPW });
 
@@ -93,7 +83,6 @@ async function open(p, url) {
   check("admin dashboard: a Clear button on every alert row", clears > 0 && clears === shown, { clears, shown });
   check("admin dashboard: Clear All Shown", (await texts(p, "main button")).includes("Clear All Shown"));
   await shotAll(p, "admin", "dashboard");
-  // Clear All Shown on a filtered list: search, then only those go.
   await p.evaluate(() => { const i = document.querySelector("#alert-q"); i.value = "refused: GET /api/settings"; i.dispatchEvent(new Event("input", { bubbles: true })); });
   await sleep(3500);
   const filtered = await p.evaluate(() => document.querySelectorAll("main .alert-row").length);
@@ -130,13 +119,11 @@ async function open(p, url) {
   check("Users page panels", JSON.stringify(await texts(p, "main .panel h2")) === JSON.stringify(["Users", "Your Password", "Signed In", "API Keys"]), await texts(p, "main .panel h2"));
   check("Users table columns", JSON.stringify(await texts(p, "main .panel:first-child th")), await texts(p, "main .panel:first-child th"));
   await shotAll(p, "admin", "users");
-  // Edit User on jarvis
   await p.evaluate(() => [...document.querySelectorAll("main tr")].find((r) => r.dataset.key === "jarvis").querySelector("button").click());
   await sleep(500);
   const ed = await p.evaluate(() => ({ title: document.querySelector(".overlay h3")?.textContent, h4: [...document.querySelectorAll(".overlay h4")].map((x) => x.textContent), boxes: document.querySelectorAll(".overlay input[type=checkbox][value]").length, seg: [...document.querySelectorAll(".overlay .seg button")].map((x) => x.textContent + (x.classList.contains("on") ? "*" : "")), btns: [...document.querySelectorAll(".overlay button")].map((x) => x.textContent), cols: getComputedStyle(document.querySelector(".overlay .grid2")).gridTemplateColumns }));
   check("Edit User dialog: Who / How This User Gets In / Monitoring / Actions, 13 boxes, Admin|Custom, New Key + Revoke, two columns", ed.title === "Edit User: jarvis" && ed.boxes === 13 && ed.h4.join() === "Who,How This User Gets In,Monitoring,Actions" && ed.seg.join() === "Admin,Custom*" && ed.btns.includes("New Key") && ed.btns.includes("Revoke") && ed.cols.split(" ").length === 2, ed);
   await shotAll(p, "admin", "edit-user");
-  // Typing in the dialog survives the page's 5 s refresh.
   await p.type("#ue-name", "x"); await sleep(6000);
   check("Edit dialog keeps typed text across the page refresh", (await p.$eval("#ue-name", (e) => e.value)) === "jarvisx");
   await p.$eval("#ue-name", (e) => (e.value = "jarvis"));
@@ -150,15 +137,12 @@ async function open(p, url) {
   await maskInput(p);
   await shotAll(p, "admin", "copy-key-now", { before: async () => { const f = await p.$eval(".overlay [readonly]", (e) => ({ sh: e.scrollHeight, ch: e.clientHeight, sw: e.scrollWidth, cw: e.clientWidth })); if (f.sh > f.ch + 1 || f.sw > f.cw + 1) report.clipped.push("copy-key-now value not fully shown " + JSON.stringify(f)); } });
   await clickText(p, "Done", ".overlay"); await sleep(1500);
-  // Add User dialog
   await clickText(p, "Add User"); await sleep(500);
   await shotAll(p, "admin", "add-user");
   await clickText(p, "Cancel", ".overlay"); await sleep(300);
-  // Your Password: typed text survives the refresh.
   await p.type("#my-pw", "abc"); await sleep(6000);
   check("Your Password keeps typed text across the page refresh", (await p.$eval("#my-pw", (e) => e.value)) === "abc");
   await p.$eval("#my-pw", (e) => (e.value = ""));
-  // Open the API Reference
   await clickText(p, "Open the API Reference");
   await p.waitForFunction(() => location.pathname === "/settings/api");
   await p.waitForSelector("main .head h1"); await sleep(1500);
@@ -168,7 +152,6 @@ async function open(p, url) {
   check("API Reference renders every route from /api/reference", refRows === refApi, { refRows, refApi });
   check("API Reference: Users lit in the menu", (await texts(p, ".subnav a.on")).join() === "Users");
   await shotAll(p, "admin", "api-reference");
-  // Notifications
   await open(p, "/settings/notify");
   await headerOk(p, "admin", "notify", host);
   check("Notifications panels", (await texts(p, "main .panel h2")).join("|"), await texts(p, "main .panel h2"));
@@ -183,7 +166,6 @@ async function open(p, url) {
   await maskInput(p);
   await shotAll(p, "admin", "notify-secret-dialog", { before: async () => { const f = await p.$eval(".overlay [readonly]", (e) => ({ sh: e.scrollHeight, ch: e.clientHeight, sw: e.scrollWidth, cw: e.clientWidth })); if (f.sh > f.ch + 1 || f.sw > f.cw + 1) report.clipped.push("secret value not fully shown " + JSON.stringify(f)); } });
   await clickText(p, "Done", ".overlay"); await sleep(1200);
-  // Send Test from the page, then Recent Sends shows it.
   const t0 = Date.now() / 1000;
   await p.evaluate(() => [...document.querySelectorAll("main tr")].find((r) => r.textContent.includes("Phone")).querySelectorAll("button")[1].click());
   await sleep(7000);
@@ -191,7 +173,6 @@ async function open(p, url) {
   const crypto = require("crypto");
   const vh = hk.find((h) => "sha256=" + crypto.createHmac("sha256", sec).update(h.headers["x-foilgateway-timestamp"] + "." + h.body).digest("hex") === h.headers["x-foilgateway-signature"]);
   check("Send Test (page) arrives and verifies with the dialog's secret", !!vh, { arrived: hk.length });
-  // New Secret with confirm
   await p.evaluate(() => [...document.querySelectorAll("main tr")].find((r) => r.textContent.includes("Phone")).querySelector("button").click());
   await sleep(800);
   await clickText(p, "New Secret"); await sleep(400);
@@ -205,7 +186,6 @@ async function open(p, url) {
   check("New Secret gives a different secret", sec2 !== sec && /^[0-9a-f]{64}$/.test(sec2));
   await clickText(p, "Done", ".overlay"); await sleep(3000);
   await shotAll(p, "admin", "notifications-after");
-  // Remove (with its confirm) from the page.
   await p.evaluate(() => [...document.querySelectorAll("main tr")].find((r) => r.textContent.includes("Phone")).querySelector("button").click());
   await sleep(800);
   await clickText(p, "Remove"); await sleep(400);
@@ -213,7 +193,6 @@ async function open(p, url) {
   if (rmc) await clickText(p, rmc.startsWith("Remove") ? "Remove" : "OK", ".overlay");
   await sleep(2500);
   check("Remove (page) takes the destination off", !(await api("/api/notify")).j.dests.some((d) => d.name === "Phone"), rmc);
-  // Speed test and Updates
   await open(p, "/settings");
   await headerOk(p, "admin", "settings", host);
   check("admin /settings has the speed panel with Run", !!(await p.$("#internet-speed-test")) && !(await p.$eval("#speed-test-action", (e) => e.hidden)));
@@ -225,7 +204,6 @@ async function open(p, url) {
   for (const [u, n] of [["/devices", "devices"], ["/firewall", "firewall"], ["/ports", "ports"], ["/log", "log"], ["/settings/help", "help"], ["/settings/about", "about"], ["/settings/general", "general"], ["/settings/log", "settings-log"], ["/settings/certs", "certs"], ["/settings/view", "view"], ["/settings/setup", "setup"]]) { await open(p, u); await headerOk(p, "admin", n, host); }
   await ctx.close();
 
-  // ---------- custom users ----------
   const ALL = ["Dashboard", "Devices", "Firewall", "Ports", "Capture Log", "Settings"];
   const roles = {
     jarvis: { perms: "monitoring + device_actions + block_list", nav: ALL, settingsSub: ["Speed Test", "Updates", "Help", "About"], run: false, check: false, clear: false },

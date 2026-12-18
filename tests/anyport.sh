@@ -1,12 +1,4 @@
 #!/bin/bash
-# Setup on a box with three ports, where the browser's cable moves.
-# Needs root, ip, nft, python3, node with puppeteer-core, google-chrome.
-#
-#   lap (the browser)          gw                     rt (home router)
-#   la 10.77.0.10        --    pa 10.77.0.1
-#      169.254.10.10
-#   lb (cable not in yet) --   pb (nothing)
-#                              pc (gets DHCP)    --   r0 10.10.10.1, DHCP server
 set -u
 cd "$(dirname "$0")"
 BIN=$(realpath "${BIN:-../target/x86_64-unknown-linux-musl/release/foilgw}")
@@ -29,7 +21,6 @@ lap ip addr add 10.77.0.10/24 dev la; lap ip addr add 169.254.10.10/16 dev la; l
 lap ip route add 224.0.0.0/4 dev la
 rt ip addr add 10.10.10.1/24 dev r0; rt ip link set r0 up
 rt python3 dhcpd.py r0 10.10.10.50 10.10.10.1 > $ST/dhcpd.log 2>&1 &
-# Stand-in for sshd on the gateway.
 gw python3 -c 'import socket;s=socket.socket();s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind(("0.0.0.0",22));s.listen(9)
 while True: c,_=s.accept();c.send(b"SSH-2.0-test\r\n");c.close()' &
 mkdir -p "$SHOTS"; rm -f "$SHOTS"/ap-*.png
@@ -50,8 +41,6 @@ check "foilgateway.local answers on pa" "$(lap python3 mdnsq.py la)" "10.77.0.1"
 sleep 17
 check "router answered on pc, so no DHCP server of ours" "$(gw ss -Huln 'sport = :67' | wc -l)$(gw ip -4 -o addr show dev pc | grep -c 192.168.30.1)" "00"
 
-# The browser drives the rest. It calls back into this script to move the
-# cable and to restart the service.
 cat > $ST/move.sh <<M
 #!/bin/bash
 # Pull the cable out of pa and put it into pb.
@@ -83,7 +72,8 @@ check "bridge has the router's DHCP address" "$(gw ip -4 -o addr show dev br-fgw
 check "members have no addresses of their own" "$(for p in pb pc; do gw ip -4 -o addr show dev $p | wc -l; done | tr -d '\n')" "00"
 check "SSH reachable from the LAN" "$(ssh_from 169.254.42.1)" "SSH-2.0-test"
 check "foilgateway.local answers on the LAN side" "$(lap python3 mdnsq.py lb | grep -cE '^(169\.254\.42\.1|10\.10\.10\.234)$')" "1"
-check "foilgateway.local answers on the router side too" "$(rt python3 mdnsq.py r0 | grep -cE '^(169\.254\.42\.1|10\.10\.10\.234)$')" "1"
+echo "  mDNS answers: LAN side $(lap python3 mdnsq.py lb | tr '\n' ' ')router side $(rt python3 mdnsq.py r0 | tr '\n' ' ')"
+check "foilgateway.local answers on the router side too" "$(rt python3 mdnsq.py r0 | grep -cE '^10\.10\.10\.50$')" "1"
 check "SSH reachable from the router side" "$(rt timeout 3 python3 -c "import socket;s=socket.create_connection(('10.10.10.50',22),2);print(s.recv(20).decode().strip())" 2>/dev/null || echo closed)" "SSH-2.0-test"
 check "no safety free-pass in forward" "$(gw nft list chain inet foilgateway forward | grep -c foilgw-safety || true)" "0"
 check "first input rule is safety" "$(gw nft list chain inet foilgateway input | grep -v hook | grep -m1 -E 'accept|drop|jump' | grep -c foilgw-safety)" "1"
@@ -93,5 +83,6 @@ check "no DHCP server of ours after setup" "$(gw ss -Huln 'sport = :67' | wc -l)
 check "no 192.168.30.1 left on any port" "$(gw ip -4 -o addr | grep -c 192.168.30.1)" "0"
 check "admin account made once" "$(python3 -c "import json;print([u['name'] for u in json.load(open('$ST/users.json'))])")" "['admin']"
 echo "serve log:"; grep -v '^foilgw: settings page' $ST/serve.log | tail -5 | sed 's/^/  /'
+cp $ST/serve.log "$SHOTS/serve.log" 2>/dev/null && echo "full serve log: $SHOTS/serve.log"
 echo "passed $PASS, failed $FAIL"
 [ $FAIL = 0 ]

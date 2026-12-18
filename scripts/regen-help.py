@@ -32,7 +32,6 @@ def search_text(md: str) -> str:
     return re.sub(r"\s+", " ", s).strip().lower()
 
 def inline(s: str) -> str:
-    # Links first on raw text, then escape the surrounding pieces.
     parts = []
     last = 0
     for m in re.finditer(r"\[([^\]]+)\]\(([^)]+)\)", s):

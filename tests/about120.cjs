@@ -1,4 +1,3 @@
-// 1.2.0: About page with the Star on GitHub button, at 1920 and 1100 wide.
 const puppeteer = require("puppeteer-core");
 const path = require("path"), fs = require("fs");
 const [base, out] = process.argv.slice(2);

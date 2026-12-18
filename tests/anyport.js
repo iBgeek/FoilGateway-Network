@@ -1,5 +1,3 @@
-// The setup wizard on a three-port gateway, with the cable moving and the
-// service restarting part way. Called by anyport.sh, which sets ST.
 const puppeteer = require("puppeteer-core");
 const fs = require("fs");
 const { execSync } = require("child_process");
@@ -15,6 +13,10 @@ const ok = (name, cond) => { console.log((cond ? "ok   " : "FAIL ") + name); if 
   await p.setViewport({ width: 1200, height: 1000 });
   const errors = [];
   p.on("pageerror", (e) => errors.push(e.message));
+  const t0 = Date.now();
+  p.on("request", (q) => { if (q.url().includes("/api/setup/confirm")) console.log("confirm request +" + (Date.now() - t0) + " ms"); });
+  p.on("response", async (r) => { if (r.url().includes("/api/setup/confirm")) { let t = ""; try { t = await r.text(); } catch (e) { t = "(" + e.message + ")"; } console.log("confirm answer " + r.status() + " +" + (Date.now() - t0) + " ms " + t.slice(0, 300)); } });
+  p.on("requestfailed", (q) => { if (q.url().includes("/api/setup/")) console.log("setup request dropped " + q.url() + " +" + (Date.now() - t0) + " ms " + ((q.failure() || {}).errorText || "")); });
   const shot = async (name) => { const f = `${out}/ap-${name}.png`; await p.screenshot({ path: f, fullPage: true }); console.log("shot", f); };
   const text = () => p.evaluate(() => document.body.innerText);
   const waitText = (t, ms = 30000) => p.waitForFunction((t) => document.body.innerText.includes(t), { timeout: ms }, t);
@@ -40,8 +42,8 @@ const ok = (name, cond) => { console.log((cond ? "ok   " : "FAIL ") + name); if 
   await pw[0].type("correct horse battery");
   await pw[1].type("correct horse battery");
   await click("Next");
-  await waitText("How it sits in your network");
-  ok("Bridge picked, Router not ready", /Bridge[\s\S]*selected[\s\S]*Router[\s\S]*coming later/i.test(await text()));
+  await waitText("Where Does FoilGateway Sit?");
+  ok("both placements are a bridge, Router And Switch picked by default", await p.evaluate(() => { const rows = [...document.querySelectorAll(".ports .portrow")]; const on = document.querySelector(".ports .portrow.here"); return rows.length === 2 && !!on && on.textContent.includes("Between Router And Switch") && on.querySelector(".pill")?.textContent === "Selected" && document.body.innerText.includes("Both options place FoilGateway as a bridge"); }));
   await click("Next");
   await waitText("Which port is which");
   await p.waitForFunction(() => document.body.innerText.includes("10.10.10.50"), { timeout: 20000 });
@@ -60,9 +62,9 @@ const ok = (name, cond) => { console.log((cond ? "ok   " : "FAIL ") + name); if 
 
   console.log("moving the cable from pa to pb");
   execSync(ST + "/move.sh");
-  await p.waitForSelector(".panel.lost", { timeout: 15000 });
-  await shot("reconnect");
-  ok("reconnect list skips the link-local address", !(await text()).includes("169.254"));
+  const lostText = await (await p.waitForFunction(() => document.querySelector(".panel.lost")?.innerText || "", { timeout: 15000 })).jsonValue();
+  await shot("reconnect").catch((e) => console.log("  reconnect shot skipped: " + e.message));
+  ok("reconnect list skips the link-local address", lostText.length > 0 && !lostText.includes("169.254"));
   await p.waitForFunction(() => location.host.startsWith("169.254.42.1") && document.querySelector(".portrow.here"), { timeout: 90000 });
   await sleep(800);
   ok("picked up again (last-resort address)", p.url().startsWith("https://169.254.42.1:8443/setup"));
@@ -76,7 +78,6 @@ const ok = (name, cond) => { console.log((cond ? "ok   " : "FAIL ") + name); if 
   await p.waitForFunction(() => document.querySelector(".portrow.here"), { timeout: 60000 });
   ok("same step after a restart", (await step()) === "Ports");
 
-  // Wrong on purpose: LAN on pa while the browser sits on pb.
   await role("pa", "LAN"); await role("pb", "Not used"); await role("pc", "WAN");
   ok("tells which port to move to", (await text()).includes("move this computer's cable to pa"));
   await click("Next"); await sleep(400);
@@ -101,7 +102,9 @@ const ok = (name, cond) => { console.log((cond ? "ok   " : "FAIL ") + name); if 
   await waitText("The bridge stays", 30000);
   ok("kept when the browser confirms through the bridge", true);
   await shot("done");
-  await click("Sign in");
+  const signIn = await p.evaluate(() => [...document.querySelectorAll("a.btn")].map((a) => ({ t: a.textContent.trim(), href: a.getAttribute("href") })).find((a) => a.t.startsWith("Sign In at ")));
+  if (!signIn || !/\/login$/.test(signIn.href)) throw new Error("done page has no Sign In link: " + JSON.stringify(signIn));
+  await p.goto(new URL("/login", p.url()).href, { waitUntil: "networkidle0" });
   await p.waitForFunction(() => location.pathname === "/login");
   await p.type("input[autocomplete=username]", "admin");
   await p.type("input[type=password]", "correct horse battery");

@@ -1,9 +1,6 @@
-//! Downloaded lists (telemetry hosts, threat lists) and the addresses of
-//! websites named on the lists. Nothing downloads unless its feature is on.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
-use std::net::{IpAddr, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::Path;
 
 pub struct Feed {
@@ -13,8 +10,6 @@ pub struct Feed {
     pub hosts: bool,
 }
 
-// Same lists as the Windows edition, plus the smart TV one since a gateway
-// mostly sees TVs, speakers and cameras.
 pub const TELEMETRY: &[Feed] = &[
     Feed { id: "telemetry-windows", name: "WindowsSpyBlocker spy hosts", url: "https://raw.githubusercontent.com/crazy-max/WindowsSpyBlocker/master/data/hosts/spy.txt", hosts: true },
     Feed { id: "telemetry-windows-ips", name: "WindowsSpyBlocker spy addresses", url: "https://raw.githubusercontent.com/crazy-max/WindowsSpyBlocker/master/data/firewall/spy.txt", hosts: false },
@@ -28,17 +23,18 @@ pub const THREATS: &[Feed] = &[
     Feed { id: "feodo-c2", name: "abuse.ch Feodo C2", url: "https://feodotracker.abuse.ch/downloads/ipblocklist.txt", hosts: false },
 ];
 
-// Hosts on telemetry lists that also carry sign-in or downloads.
 const SKIP: &[&str] = &["login.", "accounts.", "img.", "images.", "assets.", ".edgesuite.net", ".akamaized.net"];
 
 pub fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new().timeout_connect(std::time::Duration::from_secs(15)).timeout(std::time::Duration::from_secs(600)).user_agent(concat!("FoilGateway/", env!("CARGO_PKG_VERSION"))).build()
+    ureq::AgentBuilder::new().timeout_connect(std::time::Duration::from_secs(15)).timeout(std::time::Duration::from_secs(600)).redirects(0).user_agent(concat!("FoilGateway/", env!("CARGO_PKG_VERSION"))).build()
 }
 
-/// Downloads to a file, reporting (done, total) as it goes. Total is 0 when
-/// the server doesn't say.
 pub fn download_to(url: &str, path: &Path, cap: u64, on: &dyn Fn(u64, u64)) -> Result<u64, String> {
     let resp = agent().get(url).call().map_err(|e| failed(url, e))?;
+    let status = resp.status();
+    if !(200..300).contains(&status) {
+        return Err(format!("download failed: the server answered {status}"));
+    }
     let total = resp.header("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
     let mut r = resp.into_reader();
     let tmp = path.with_extension("part");
@@ -52,6 +48,8 @@ pub fn download_to(url: &str, path: &Path, cap: u64, on: &dyn Fn(u64, u64)) -> R
         }
         done += n as u64;
         if done > cap {
+            drop(f);
+            let _ = std::fs::remove_file(&tmp);
             return Err("download was far bigger than expected, stopped".into());
         }
         std::io::Write::write_all(&mut f, &buf[..n]).map_err(|e| e.to_string())?;
@@ -61,9 +59,6 @@ pub fn download_to(url: &str, path: &Path, cap: u64, on: &dyn Fn(u64, u64)) -> R
     Ok(done)
 }
 
-/// Why a download failed, in plain words. A failed name lookup says so
-/// instead of ureq's "Dns Failed ... os error 16" (static glibc reports a
-/// refused lookup that way).
 pub fn failed(url: &str, e: ureq::Error) -> String {
     if let ureq::Error::Transport(t) = &e {
         if t.kind() == ureq::ErrorKind::Dns {
@@ -80,6 +75,10 @@ fn lookup_failed(url: &str) -> String {
 
 pub fn fetch_text(url: &str) -> Result<String, String> {
     let resp = agent().get(url).call().map_err(|e| failed(url, e))?;
+    let status = resp.status();
+    if !(200..300).contains(&status) {
+        return Err(format!("download failed: the server answered {status}"));
+    }
     let mut s = String::new();
     resp.into_reader().take(30_000_000).read_to_string(&mut s).map_err(|e| e.to_string())?;
     if s.trim().is_empty() {
@@ -88,8 +87,6 @@ pub fn fetch_text(url: &str) -> Result<String, String> {
     Ok(s)
 }
 
-/// Addresses and networks in a downloaded list. Comments start with ; or #.
-/// Entries a block list must never hold are left out (see `feed_net_ok`).
 pub fn parse_addresses(text: &str) -> Vec<String> {
     let mut seen = BTreeSet::new();
     for line in text.lines().map(str::trim) {
@@ -104,14 +101,9 @@ pub fn parse_addresses(text: &str) -> Vec<String> {
     seen.into_iter().collect()
 }
 
-/// False for a network a downloaded list must not block (B-20): wider
-/// than /8 (IPv4) or /19 (IPv6), or touching private, loopback,
-/// link-local, multicast or unspecified space. One such line in a broken
-/// or tampered list would otherwise cut off the whole internet or the LAN.
 pub fn feed_net_ok(net: &str) -> bool {
     let (addr, prefix) = net.split_once('/').map_or((net, None), |(a, p)| (a, p.parse::<u32>().ok()));
     let Ok(ip) = addr.parse::<IpAddr>() else { return false };
-    // Does addr/len overlap base/blen? (One holds the other.)
     fn overlap(a: u128, len: u32, base: u128, blen: u32, bits: u32) -> bool {
         let l = len.min(blen);
         let mask = if l == 0 { 0 } else { u128::MAX << (bits - l) } & if bits == 128 { u128::MAX } else { (1u128 << bits) - 1 };
@@ -131,21 +123,16 @@ pub fn feed_net_ok(net: &str) -> bool {
     }
 }
 
-/// Why a fresh download shouldn't replace the list already in use, if it
-/// shouldn't (B-20). A list that parses to nothing, or to under half of
-/// what it had, is more likely an error page or a broken mirror than real.
 pub fn suspicious_drop(new: usize, old: usize) -> Option<String> {
     if new == 0 {
         return Some("the new copy had no usable entries, so the old list is kept".into());
     }
-    // Tony, 29 Nov 2026: small lists (under 100) always take the new copy.
     if old >= 100 && new * 2 < old {
         return Some(format!("the new copy had {new} entries, under half of the {old} before, so the old list is kept"));
     }
     None
 }
 
-/// Host names in a hosts-style file ("0.0.0.0 host" or one name per line).
 pub fn parse_hosts(text: &str) -> Vec<String> {
     let mut seen = BTreeSet::new();
     for line in text.lines().map(|l| l.split('#').next().unwrap_or("").trim()) {
@@ -163,22 +150,140 @@ pub fn resolve(name: &str) -> Vec<IpAddr> {
     lookup(name).unwrap_or_default()
 }
 
-/// Like `resolve`, but Err when the lookup failed. A name that doesn't
-/// exist and a server that refused look the same here (glibc on some
-/// systems reports both as EBUSY), so callers tell them apart with a
-/// name that resolved before.
 pub fn lookup(name: &str) -> Result<Vec<IpAddr>, ()> {
+    let servers = upstream_servers(&std::fs::read_to_string("/run/systemd/resolve/resolv.conf").unwrap_or_default());
+    lookup_from(name, &servers, std::time::Duration::from_millis(1500))
+}
+
+pub const LOOKUP_QPS: u64 = 12;
+
+static NEXT_SEND: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+pub fn pace_slot(next: &mut Option<std::time::Instant>, now: std::time::Instant, gap: std::time::Duration) -> std::time::Duration {
+    let at = match *next {
+        Some(t) if t > now => t,
+        _ => now,
+    };
+    *next = Some(at + gap);
+    at - now
+}
+
+fn wait_turn() {
+    let gap = std::time::Duration::from_millis(1000 / LOOKUP_QPS);
+    let wait = pace_slot(&mut crate::locks::mutex(&NEXT_SEND), std::time::Instant::now(), gap);
+    if !wait.is_zero() {
+        std::thread::sleep(wait);
+    }
+}
+
+pub fn lookup_from(name: &str, servers: &[SocketAddr], wait: std::time::Duration) -> Result<Vec<IpAddr>, ()> {
+    if !servers.is_empty() {
+        return match lookup_via(name, servers, wait) {
+            Some(Ok(v)) => Ok(v.into_iter().filter(|ip| !ip.is_loopback() && !ip.is_unspecified()).collect()),
+            _ => Err(()),
+        };
+    }
     (name, 443).to_socket_addrs().map(|a| a.map(|s| s.ip()).filter(|ip| !ip.is_loopback() && !ip.is_unspecified()).collect()).map_err(|_| ())
 }
 
-/// Addresses not seen in a lookup for this long are dropped (B-19, Tony
-/// 29 Nov 2026), so shared CDN addresses a site has moved off stop
-/// blocking or allowing other sites.
+pub fn upstream_servers(conf: &str) -> Vec<SocketAddr> {
+    let mut v: Vec<IpAddr> = conf.lines().filter_map(|l| l.trim().strip_prefix("nameserver")).filter_map(|a| a.trim().split('%').next().and_then(|x| x.parse().ok())).filter(|ip: &IpAddr| !ip.is_loopback() && !ip.is_unspecified()).collect();
+    v.sort_by_key(|ip| ip.is_ipv6());
+    v.dedup();
+    v.into_iter().map(|ip| SocketAddr::new(ip, 53)).collect()
+}
+
+fn dns_question(name: &str, qtype: u16, id: u16) -> Vec<u8> {
+    let mut q = vec![(id >> 8) as u8, id as u8, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+    for part in name.trim_end_matches('.').split('.').filter(|p| !p.is_empty()) {
+        q.push(part.len().min(63) as u8);
+        q.extend(part.as_bytes().iter().take(63));
+    }
+    q.extend([0, (qtype >> 8) as u8, qtype as u8, 0, 1]);
+    q
+}
+
+fn skip_name(b: &[u8], mut i: usize) -> Option<usize> {
+    loop {
+        let l = *b.get(i)? as usize;
+        if l == 0 {
+            return Some(i + 1);
+        }
+        if l & 0xC0 == 0xC0 {
+            return Some(i + 2);
+        }
+        i += 1 + l;
+    }
+}
+
+fn dns_reply(b: &[u8], id: u16, qtype: u16) -> Option<Result<Vec<IpAddr>, ()>> {
+    if b.len() < 12 || u16::from_be_bytes([b[0], b[1]]) != id || b[2] & 0x80 == 0 {
+        return None;
+    }
+    match b[3] & 15 {
+        0 => {}
+        3 => return Some(Ok(vec![])),
+        _ => return Some(Err(())),
+    }
+    let qd = u16::from_be_bytes([b[4], b[5]]) as usize;
+    let an = u16::from_be_bytes([b[6], b[7]]) as usize;
+    let mut i = 12;
+    for _ in 0..qd {
+        i = skip_name(b, i)? + 4;
+    }
+    let mut out = vec![];
+    for _ in 0..an {
+        i = skip_name(b, i)?;
+        let h = b.get(i..i + 10)?;
+        let (t, len) = (u16::from_be_bytes([h[0], h[1]]), u16::from_be_bytes([h[8], h[9]]) as usize);
+        let d = b.get(i + 10..i + 10 + len)?;
+        match (t, len) {
+            (1, 4) if qtype == 1 => out.push(IpAddr::from([d[0], d[1], d[2], d[3]])),
+            (28, 16) if qtype == 28 => out.push(IpAddr::from(<[u8; 16]>::try_from(d).ok()?)),
+            _ => {}
+        }
+        i += 10 + len;
+    }
+    Some(Ok(out))
+}
+
+fn ask_one(server: SocketAddr, name: &str, qtype: u16, wait: std::time::Duration) -> Option<Result<Vec<IpAddr>, ()>> {
+    let local: SocketAddr = if server.is_ipv6() { "[::]:0".parse().ok()? } else { "0.0.0.0:0".parse().ok()? };
+    let sock = std::net::UdpSocket::bind(local).ok()?;
+    sock.set_read_timeout(Some(wait)).ok()?;
+    wait_turn();
+    let id = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(7) as u16) ^ qtype;
+    sock.send_to(&dns_question(name, qtype, id), server).ok()?;
+    let end = std::time::Instant::now() + wait;
+    let mut buf = [0u8; 1500];
+    while std::time::Instant::now() < end {
+        let Ok((n, from)) = sock.recv_from(&mut buf) else { return None };
+        if from == server {
+            if let Some(r) = dns_reply(&buf[..n], id, qtype) {
+                return Some(r);
+            }
+        }
+    }
+    None
+}
+
+pub fn lookup_via(name: &str, servers: &[SocketAddr], wait: std::time::Duration) -> Option<Result<Vec<IpAddr>, ()>> {
+    for s in servers {
+        match ask_one(*s, name, 1, wait) {
+            Some(Ok(mut v)) => {
+                if let Some(Ok(six)) = ask_one(*s, name, 28, wait) {
+                    v.extend(six);
+                }
+                return Some(Ok(v));
+            }
+            Some(Err(())) | None => continue,
+        }
+    }
+    None
+}
+
 pub const ADDR_KEEP_DAYS: i64 = 30;
 
-/// The addresses each site resolved to, with when each was last seen.
-/// Big sites rotate addresses, so ones seen in the last ADDR_KEEP_DAYS
-/// stay. Saved so a restart doesn't forget them.
 #[derive(Default, serde::Serialize)]
 pub struct SeenAddrs {
     pub sites: BTreeMap<String, BTreeMap<String, i64>>,
@@ -192,9 +297,6 @@ impl SeenAddrs {
     pub fn load(path: &str) -> SeenAddrs {
         std::fs::read_to_string(path).ok().map(|t| SeenAddrs::parse(&t, now())).unwrap_or_default()
     }
-    /// Reads the saved file. Files from before B-19 hold a plain list per
-    /// site; those addresses count as seen now, so they get the full
-    /// 30 days before they can go.
     fn parse(text: &str, t: i64) -> SeenAddrs {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else { return SeenAddrs::default() };
         let mut out = SeenAddrs::default();
@@ -213,9 +315,8 @@ impl SeenAddrs {
         out
     }
     pub fn save(&self, path: &str) {
-        let _ = std::fs::write(path, serde_json::to_string(self).unwrap_or_default());
+        let _ = crate::safefile::write(path, serde_json::to_string(self).unwrap_or_default().as_bytes(), false, false);
     }
-    /// Looks the site up now and adds what it finds. True when anything was new.
     pub fn refresh(&mut self, site: &str) -> bool {
         let mut names = vec![site.to_string()];
         if !site.starts_with("www.") {
@@ -224,7 +325,6 @@ impl SeenAddrs {
         let found: Vec<String> = names.iter().flat_map(|n| resolve(n)).map(|ip| ip.to_string()).collect();
         self.merge(site, &found, now())
     }
-    /// `refresh`, but Err (and nothing merged) when every lookup failed.
     pub fn refresh_checked(&mut self, site: &str) -> Result<bool, ()> {
         let names = if site.starts_with("www.") { vec![site.to_string()] } else { vec![site.to_string(), format!("www.{site}")] };
         let got: Vec<Result<Vec<IpAddr>, ()>> = names.iter().map(|n| lookup(n)).collect();
@@ -234,9 +334,6 @@ impl SeenAddrs {
         let found: Vec<String> = got.into_iter().flatten().flatten().map(|ip| ip.to_string()).collect();
         Ok(self.merge(site, &found, now()))
     }
-    /// Records addresses a lookup just found. When it found any, the
-    /// site's addresses not seen for ADDR_KEEP_DAYS go; a lookup that found
-    /// nothing (DNS down) drops nothing. True when anything was new.
     pub fn merge(&mut self, site: &str, found: &[String], t: i64) -> bool {
         let e = self.sites.entry(site.to_string()).or_default();
         let before = e.len();
@@ -253,7 +350,6 @@ impl SeenAddrs {
     pub fn of(&self, site: &str) -> Vec<String> {
         self.sites.get(site).map(|s| s.keys().cloned().collect()).unwrap_or_default()
     }
-    /// The other given sites that share at least one address with `site`.
     pub fn shared_with(&self, site: &str, others: &[String]) -> Vec<String> {
         let Some(mine) = self.sites.get(site) else { return vec![] };
         others.iter().filter(|o| o.as_str() != site).filter(|o| self.sites.get(o.as_str()).is_some_and(|m| m.keys().any(|a| mine.contains_key(a)))).cloned().collect()
@@ -263,6 +359,82 @@ impl SeenAddrs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fake_dns() -> (SocketAddr, std::net::UdpSocket) {
+        let live = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = live.local_addr().unwrap();
+        let srv = live.try_clone().unwrap();
+        std::thread::spawn(move || {
+            let mut b = [0u8; 1500];
+            while let Ok((n, from)) = srv.recv_from(&mut b) {
+                let q = &b[..n];
+                let end = skip_name(q, 12).unwrap();
+                let qtype = u16::from_be_bytes([q[end], q[end + 1]]);
+                let gone = q[12..end].windows(4).any(|w| w == b"gone");
+                let mut r = q[..end + 4].to_vec();
+                r[2] = 0x81;
+                r[3] = if gone { 0x83 } else { 0x80 };
+                let ans = !gone && qtype == 1;
+                r[7] = ans as u8;
+                if ans {
+                    r.extend([0xC0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 203, 0, 113, 7]);
+                }
+                let _ = srv.send_to(&r, from);
+            }
+        });
+        let dead = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        (addr, dead)
+    }
+
+    #[test]
+    fn site_lookups_skip_a_silent_upstream_and_take_no_such_name_as_an_answer() {
+        let (live, dead) = fake_dns();
+        let dead_addr = dead.local_addr().unwrap();
+        let wait = std::time::Duration::from_millis(300);
+        let ok: IpAddr = "203.0.113.7".parse().unwrap();
+        assert_eq!(lookup_via("ok.example", &[dead_addr, live], wait), Some(Ok(vec![ok])), "the silent first upstream is skipped");
+        assert_eq!(lookup_via("gone.example", &[dead_addr, live], wait), Some(Ok(vec![])), "no such name is an answer, not a failure");
+        assert_eq!(lookup_via("ok.example", &[dead_addr], wait), None, "only silent upstreams means no answer");
+        assert_eq!(lookup_via("ok.example", &[], wait), None);
+    }
+
+    #[test]
+    fn lookups_are_paced_so_a_site_pass_never_floods_the_upstream_resolver() {
+        let gap = std::time::Duration::from_millis(1000 / LOOKUP_QPS);
+        let t0 = std::time::Instant::now();
+        let mut next = None;
+        let waits: Vec<std::time::Duration> = (0..4).map(|_| pace_slot(&mut next, t0, gap)).collect();
+        assert_eq!(waits, vec![std::time::Duration::ZERO, gap, gap * 2, gap * 3]);
+        assert_eq!(pace_slot(&mut next, t0 + gap * 10, gap), std::time::Duration::ZERO, "an idle resolver is asked at once");
+        assert!(LOOKUP_QPS <= 20);
+    }
+
+    #[test]
+    fn a_silent_upstream_is_not_asked_again_through_the_system_resolver() {
+        let (_, dead) = fake_dns();
+        let dead_addr = dead.local_addr().unwrap();
+        assert_eq!(lookup_from("localhost", &[dead_addr], std::time::Duration::from_millis(200)), Err(()), "no second burst through getaddrinfo to the same silent servers");
+        assert_eq!(lookup_from("localhost", &[], std::time::Duration::from_millis(200)), Ok(vec![]), "no upstream list at all still uses the system resolver");
+    }
+
+    #[test]
+    fn a_lookup_pass_with_the_same_addresses_reports_no_change_so_no_rules_rebuild() {
+        let mut seen = SeenAddrs::default();
+        assert!(seen.merge("example.com", &["203.0.113.7".into()], now()), "first sight is a change");
+        assert!(!seen.merge("example.com", &["203.0.113.7".into()], now()), "same answer again is not");
+        assert!(seen.merge("example.com", &["203.0.113.8".into()], now()), "a new address is");
+    }
+
+    #[test]
+    fn upstreams_come_from_the_real_resolver_list_with_ipv4_first() {
+        let conf = "nameserver fd25:6dd4:df5e:8::1
+nameserver 192.168.1.1
+nameserver 127.0.0.53
+search lan
+";
+        let v = upstream_servers(conf);
+        assert_eq!(v, vec!["192.168.1.1:53".parse::<SocketAddr>().unwrap(), "[fd25:6dd4:df5e:8::1]:53".parse().unwrap()]);
+    }
 
     #[test]
     fn failed_lookup_says_so_plainly() {
@@ -279,10 +451,8 @@ mod tests {
         assert_eq!(s.of("a.com").len(), 2, "both seen within 30 days");
         s.merge("a.com", &["2.2.2.2".into()], 31 * day);
         assert_eq!(s.of("a.com"), vec!["2.2.2.2"]);
-        // A failed lookup drops nothing, however old.
         s.merge("a.com", &[], 400 * day);
         assert_eq!(s.of("a.com"), vec!["2.2.2.2"]);
-        // Old saved files (plain lists) still load, stamped as seen now.
         let old = SeenAddrs::parse(r#"{"sites":{"b.com":["3.3.3.3"]}}"#, 5);
         assert_eq!(old.sites["b.com"]["3.3.3.3"], 5);
         let saved = serde_json::to_string(&s).unwrap();
@@ -314,7 +484,6 @@ mod tests {
         assert!(parse_addresses(bad).is_empty(), "{:?}", parse_addresses(bad));
         let good = "1.10.16.0/20\n5.0.0.0/8\n172.32.0.1\n2a00:1:2::/48\n2600::/19\n";
         assert_eq!(parse_addresses(good).len(), 5, "{:?}", parse_addresses(good));
-        // An HTML error page parses to nothing.
         assert!(parse_addresses("<html><body>502 Bad Gateway</body></html>").is_empty());
         assert!(suspicious_drop(0, 0).is_some());
         assert!(suspicious_drop(49, 100).is_some());
@@ -329,5 +498,46 @@ mod tests {
     fn hosts_files() {
         let t = "# comment\n0.0.0.0 vortex.data.microsoft.com\n0.0.0.0 login.live.com\nsamsungads.com\n127.0.0.1 localhost\n";
         assert_eq!(parse_hosts(t), vec!["samsungads.com", "vortex.data.microsoft.com"]);
+    }
+
+    fn serve_once(listener: std::net::TcpListener, resp: String) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut c, _) = listener.accept().unwrap();
+            let mut b = [0u8; 2048];
+            let _ = c.read(&mut b);
+            c.write_all(resp.as_bytes()).unwrap();
+        })
+    }
+
+    #[test]
+    fn download_does_not_follow_http_redirects() {
+        use std::net::TcpListener;
+        let dest = TcpListener::bind("127.0.0.1:0").unwrap();
+        let dest_addr = dest.local_addr().unwrap();
+        let src = TcpListener::bind("127.0.0.1:0").unwrap();
+        let src_addr = src.local_addr().unwrap();
+        let body = "example.com\n";
+        let hd = serve_once(dest, format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ));
+        let hs = serve_once(src, format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://{dest_addr}/ok.txt\r\nConnection: close\r\n\r\n"
+        ));
+        let dir = std::env::temp_dir().join(format!("fgw-h2-dl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("list.txt");
+        let got = download_to(&format!("http://{src_addr}/x.txt"), &path, 1024, &|_, _| {});
+        assert!(got.is_err(), "a 302 must not be followed: {got:?}");
+        let err = got.unwrap_err();
+        assert!(err.contains("302"), "{err}");
+        assert!(!path.exists(), "a refused redirect must not write the list file");
+        download_to(&format!("http://{dest_addr}/ok.txt"), &path, 1024, &|_, _| {}).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), body, "a normal 200 is still saved");
+        hd.join().unwrap();
+        hs.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

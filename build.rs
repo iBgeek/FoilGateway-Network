@@ -1,10 +1,3 @@
-//! Build-time inputs that live in the repo, so a fresh clone builds with
-//! plain `cargo build`:
-//! - the systemd unit, taken from the one written by scripts/install.sh
-//!   (one copy only, so the installer and the binary never disagree);
-//! - the release signing public key from keys/release-signing.pub, if the
-//!   publisher has made one. FOILGW_RELEASE_PUBKEY_FILE points at another
-//!   public key file (forks, or testing with a throwaway key).
 use std::{env, fs, path::Path};
 
 fn main() {
@@ -28,4 +21,10 @@ fn main() {
         panic!("{key_path} is not a PEM public key (expected -----BEGIN PUBLIC KEY-----)");
     }
     fs::write(out.join("release-signing.pub"), key).unwrap();
+
+    println!("cargo:rerun-if-changed=assets/app");
+    let mut parts: Vec<_> = fs::read_dir("assets/app").expect("assets/app is missing").map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "js")).collect();
+    parts.sort();
+    let js: String = parts.iter().map(|p| fs::read_to_string(p).unwrap()).collect();
+    fs::write(out.join("app.js"), js).unwrap();
 }

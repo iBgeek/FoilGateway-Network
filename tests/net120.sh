@@ -1,11 +1,4 @@
 #!/bin/bash
-# 1.2.0 test bench, adapted from web.sh: the same throwaway namespaces, but
-# kept up between steps so the gateway can be stopped and a newer build
-# started on the same state (upgrade test). Needs root.
-#   net120.sh up | start BIN | stop | traffic | down
-#   lap 10.10.10.60-.62 ┐
-#   rtr 10.10.10.1      ┴ rbr -- eth-wan [gw: foilgw serve] eth-lan -- cli (DHCP)
-# rtr also runs hookrx.py on :8797 (webhook receiver for Notifications).
 set -u
 cd "$(dirname "$0")"
 HERE=$(pwd)
@@ -50,7 +43,6 @@ start)
 stop)
   B=$(cat $ST/bin); P=$(pgrep -f "$B serve"); [ -n "$P" ] && kill $P; for i in $(seq 50); do pgrep -f "$B serve" >/dev/null || break; sleep 0.2; done; pgrep -f "$B serve" && kill -9 $(pgrep -f "$B serve"); echo stopped ;;
 traffic)
-  # A device on the LAN side, and someone on the router side knocking on it.
   CIP=$(cli python3 "$HERE/dhcpc.py" c-lan 30); cli ip route replace default via 10.10.10.1
   echo "$CIP" > $ST/device.txt; echo "LAN device $CIP"
   for i in 1 2 3; do

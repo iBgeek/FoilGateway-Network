@@ -1,5 +1,4 @@
 "use strict";
-// Dummy marketing data only. No real customer IPs/devices.
 const now = Math.floor(Date.now() / 1000);
 const port = (name, speed) => ({ name, link: true, speed, ips: ["192.0.2.1/24"], mac: "02:00:00:00:00:01" });
 

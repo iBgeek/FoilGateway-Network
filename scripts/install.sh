@@ -1,19 +1,4 @@
 #!/bin/sh
-# FoilGateway Network installer (POSIX sh).
-#
-#   curl -fsSL https://github.com/iBgeek/FoilGateway-Network/releases/latest/download/install.sh | sudo sh
-#
-# Testing only: set FOILGW_RELEASE_BASE to a directory URL (no trailing slash)
-# that serves the same asset names as a GitHub Release. Example:
-#   FOILGW_RELEASE_BASE=http://127.0.0.1:8765 sudo -E sh install.sh
-#
-# Re-runs upgrade in place via `foilgw update` and never write or replace
-# /etc/foilgateway or /var/lib/foilgateway.
-#
-# Nothing is installed unless SHA256SUMS carries a valid Ed25519 signature
-# (SHA256SUMS.sig) from the publisher's key below. The check uses OpenSSL 3
-# when present, else an already-installed foilgw (`foilgw verify-release`).
-
 set -eu
 
 REPO_SLUG="iBgeek/FoilGateway-Network"
@@ -27,11 +12,7 @@ UNIT_DST="/etc/systemd/system/foilgw.service"
 CONF_DIR="/etc/foilgateway"
 STATE_DIR="/var/lib/foilgateway"
 
-# The publisher's release signing public key. scripts/make-github-release.sh
-# fills this in from keys/release-signing.pub in the release copy of this file.
-# BEGIN RELEASE PUBLIC KEY
 RELEASE_PUBKEY=''
-# END RELEASE PUBLIC KEY
 
 err() { printf '%s\n' "$*" >&2; exit 1; }
 info() { printf '%s\n' "$*"; }
@@ -83,8 +64,6 @@ verify_sums() {
   )
 }
 
-# Check SHA256SUMS.sig against the built-in public key before any checksum
-# is trusted. Refuses on a missing, bad or uncheckable signature.
 verify_signature() {
   dir=$1
   [ -n "$RELEASE_PUBKEY" ] || err "This installer has no publisher key, so it cannot prove the download is genuine. Use install.sh from the GitHub release page."
@@ -98,7 +77,6 @@ verify_signature() {
       *"Signature Verification Failure"*)
         err "The release signature does not match the publisher's key. The download may have been tampered with. Nothing was installed." ;;
     esac
-    # Older OpenSSL (before 3.0) cannot check Ed25519 this way; try foilgw.
   fi
   if [ -x "$BIN_DST" ]; then
     if out=$("$BIN_DST" verify-release "$dir/SHA256SUMS" "$dir/SHA256SUMS.sig" 2>&1); then
@@ -188,7 +166,6 @@ main() {
   chmod +x "$tmp/$bin_name"
   verify_sums "$tmp" "$arch"
 
-  # Confirm the binary runs here before touching the install.
   ver=$("$tmp/$bin_name" version 2>/dev/null || true)
   case "$ver" in
     foilgw\ *) info "Package: $ver" ;;
@@ -203,13 +180,11 @@ main() {
       || err "foilgw update failed."
   else
     info "First install."
-    # Use the downloaded binary's own update path so slots/web land the same way.
     FOILGW_BIN="$BIN_DST" FOILGW_LIB="$LIB_DST" FOILGW_WEB="$WEB_DST" \
       "$tmp/$bin_name" update "$tmp/$bin_name" "$tmp/foilgw-web.tar.gz" \
       || err "foilgw update (first install) failed."
   fi
 
-  # Never create or overwrite gateway.conf / users / policy — wizard owns first run.
   preserve_notice
 
   write_unit_if_missing
@@ -219,12 +194,10 @@ main() {
   if systemctl restart foilgw; then
     info "Service foilgw restarted."
   else
-    # First install: restart may fail if never started; try start.
     systemctl start foilgw || err "Could not start foilgw.service"
     info "Service foilgw started."
   fi
 
-  # Wait until the service is active (and preferably answering on the settings port).
   i=0
   while [ "$i" -lt 60 ]; do
     if systemctl is-active --quiet foilgw; then
@@ -234,7 +207,6 @@ main() {
     sleep 0.5
   done
   systemctl is-active --quiet foilgw || err "foilgw.service is not active after install."
-  # Soft wait for the settings page; do not fail the install if curl is missing.
   if command -v curl >/dev/null 2>&1; then
     port=8443
     if [ -f "$CONF_DIR/gateway.conf" ]; then

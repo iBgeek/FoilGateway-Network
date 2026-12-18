@@ -1,4 +1,3 @@
-// Exercises actual authenticated Rust routes and streaming transport with loopback-only measurements.
 const fs=require('fs'),path=require('path'),http=require('http'),https=require('https'),{spawn,execFileSync}=require('child_process'),assert=require('assert'),puppeteer=require('puppeteer-core');
 const ROOT=path.resolve(__dirname,'..'),OUT=path.join(ROOT,'versions/1.1.0/verification/api-ui');fs.mkdirSync(OUT,{recursive:true});
 let mode='success',downloadBytes=0,uploadBytes=0,serverLog='',api,browser;

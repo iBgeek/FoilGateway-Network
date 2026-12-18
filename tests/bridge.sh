@@ -1,11 +1,4 @@
 #!/bin/bash
-# Bridge mode against the real kernel, in throwaway network namespaces.
-# Needs root, ip, nft, python3, curl. Nothing touches the host's own links.
-#
-#   rtr (home router)           gw                         cli (a LAN device)
-#   10.10.10.1 DHCP+DNS  --  eth-wan ┐                 ┌ eth-lan  --  c-lan (DHCP)
-#   1.1.1.1 9.9.9.9 8.8.8.8          br-fgw (10.10.10.x)
-#                                                      └ eth-lan2 --  safe 10.10.10.42
 set -u
 HERE=$(realpath "$(dirname "$0")")
 BIN=$(realpath "${BIN:-$HERE/../target/x86_64-unknown-linux-musl/release/foilgw}")
@@ -25,7 +18,6 @@ ip link add eth-lan netns fgb-gw type veth peer name c-lan netns fgb-cli
 ip link add eth-lan2 netns fgb-gw type veth peer name s-lan netns fgb-safe
 rtr ip addr add 10.10.10.1/24 dev r-lan; rtr ip link set r-lan up
 for a in 1.1.1.1 9.9.9.9 8.8.8.8; do rtr ip addr add $a/32 dev lo; done
-# Before setup the gateway has a plain address on its WAN port.
 gw ip addr add 10.10.10.5/24 dev eth-wan
 for p in eth-wan eth-lan eth-lan2; do gw ip link set $p up; done
 gw ip route add default via 10.10.10.1
@@ -35,12 +27,9 @@ mkdir -p /etc/netns/fgb-gw; echo "nameserver 10.10.10.1" > /etc/netns/fgb-gw/res
 sysctl -qw net.netfilter.nf_log_all_netns=1 2>/dev/null
 rtr python3 -u "$HERE/router.py" r-lan 10.10.10.1 >$ST/router.log 2>&1 &
 rtr python3 -m http.server 80 --bind 0.0.0.0 </dev/null >/dev/null 2>&1 &
-# Ports on the router side, to try Block from LAN against.
 for p in 445 5000 853; do rtr python3 -m http.server $p --bind 0.0.0.0 </dev/null >/dev/null 2>&1 & done
 safe python3 -m http.server 80 --bind 0.0.0.0 </dev/null >/dev/null 2>&1 &
 for p in 80 3389 445 5000; do cli python3 -m http.server $p --bind 0.0.0.0 </dev/null >/dev/null 2>&1 & done
-# Stand-ins for the settings page and SSH on the gateway.
-# A plain echo service, to hold one connection open across a policy change.
 rtr python3 -c "
 import socket,threading
 s=socket.socket();s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind(('0.0.0.0',7000));s.listen(8)
@@ -60,7 +49,7 @@ mkdir -p $ST/feeds; echo 8.8.8.8 > $ST/feeds/telemetry-windows-ips.txt
 
 res() { if [ "$2" = "$3" ]; then PASS=$((PASS+1)); echo "  ok   $1"; else FAIL=$((FAIL+1)); echo "  FAIL $1 (expected $2, got $3)"; fi; }
 reach() { if "$3" curl -s -o /dev/null -m 2 "http://$4/" 2>/dev/null; then echo ok; else echo blocked; fi; }
-check() { res "$1" "$2" "$(reach "$1" "$2" "$3" "$4")"; } # name expect ns-fn dest
+check() { res "$1" "$2" "$(reach "$1" "$2" "$3" "$4")"; }
 policy() { cat > $ST/policy.json; gw $BIN apply >/dev/null 2>$ST/err || { echo "apply failed: $(cat $ST/err)"; FAIL=$((FAIL+1)); }; gw $BIN confirm >/dev/null 2>&1; }
 dev() { echo "\"$CMAC\": {\"policy\": \"$1\" ${2:-}}"; }
 resolve() { "$1" python3 -c "
@@ -104,7 +93,6 @@ policy <<J
 J
 check "Black list stops nine.test" blocked cli 9.9.9.9
 check "safety host does not bypass Black list" blocked safe 9.9.9.9
-# C-3: every drop is counted by the kernel, even past the log limit.
 N=$(gw nft -j list counter inet foilgateway blocked | python3 -c "import json,sys;print(next(e['counter']['packets'] for e in json.load(sys.stdin)['nftables'] if 'counter' in e))" 2>/dev/null || echo 0)
 res "drops are counted (C-3)" yes "$([ "${N:-0}" -gt 0 ] && echo yes || echo no)"
 echo "Black list, with a device address (D-1)"
@@ -154,7 +142,6 @@ check "trusted stopped" blocked cli 8.8.8.8
 check "safety host has no internet in Block Everything" blocked safe 8.8.8.8
 check "safety host still reaches FoilGateway" ok safe $GWIP:8443
 check "RDP from the router side blocked" blocked rtr $CIP:3389
-# B-7: only the safety computers reach the settings page and SSH.
 check "settings page from the router side blocked" blocked rtr $GWIP:8443
 check "SSH from a LAN device blocked" blocked cli $GWIP:22
 check "settings page from a LAN device blocked" blocked cli $GWIP:8443
@@ -174,21 +161,21 @@ check "RDP open when switched on" ok rtr $CIP:3389
 check "listed port 445 open when switched on" ok rtr $CIP:445
 check "custom port 5000 open" ok rtr $CIP:5000
 check "port 80 still shut" blocked rtr $CIP:80
-# B-13: discovery a device profile opened lets multicast through, not
-# packets sent straight to one device.
 policy <<J
 {"mode":"normal","inbound":[{"proto":"udp","port":5353,"on":true,"custom":true,"group":true}],"devices":{$(dev normal)}}
 J
+rm -f $ST/udp.ready
 cli python3 -c "
 import socket,struct,sys
 s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind(('',5353))
 s.setsockopt(socket.IPPROTO_IP,socket.IP_ADD_MEMBERSHIP,socket.inet_aton('224.0.0.251')+socket.inet_aton('$CIP'))
 s.settimeout(6)
+open('$ST/udp.ready','w').close()
 try:
   while True:
     d,_=s.recvfrom(64);open('$ST/udp.log','a').write(d.decode()+'\n')
 except Exception: pass" </dev/null >/dev/null 2>&1 &
-sleep 0.5
+for i in $(seq 100); do [ -e $ST/udp.ready ] && break; sleep 0.1; done
 rtr python3 -c "
 import socket
 s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
@@ -248,7 +235,6 @@ policy <<J
 {"mode":"lan_only","inbound":[{"proto":"tcp","port":3389,"on":true}],"devices":{$(dev normal)}}
 J
 check "LAN only beats a port Allow" blocked rtr $CIP:3389
-# Strict Outbound (B-2): DNS and the ports devices already used stay open.
 policy <<J
 {"mode":"normal","strict_outbound":true,"strict_ports":["tcp 445"],"devices":{$(dev normal)}}
 J
@@ -300,8 +286,6 @@ J
 check "whole-network audit lets a Black list address through" ok cli 9.9.9.9
 sleep 1
 res "the would-be block is logged as audit" yes "$(dmesg 2>/dev/null | grep -q 'fgw:audit:black .*DST=9.9.9.9' && echo yes || echo no)"
-# B-6: Audit never changes traffic; a new router-side connection is let in
-# and written down as one that would have been blocked.
 check "audit lets a new router-side connection in" ok rtr $CIP:3389
 sleep 1
 res "it is logged as a would-be router-side block" yes "$(dmesg 2>/dev/null | grep -q "fgw:audit:wan .*DST=$CIP .*DPT=3389" && echo yes || echo no)"
@@ -357,24 +341,23 @@ policy <<<'{"mode":"normal"}'
 gw timeout 6 $BIN dns-watch eth-lan 5 > $ST/dnsw 2>&1 &
 W=$!; sleep 1
 resolve cli one.test >/dev/null; resolve cli eight.test >/dev/null
-# A query the device sends (source port 53 is the answer only) mustn't show.
 wait $W
 grep -qi "$CMAC looked up one.test: 1.1.1.1 ttl 60" $ST/dnsw && res "answer seen for the device that asked" y y || res "answer seen for the device that asked" y "n: $(head -3 $ST/dnsw)"
 grep -qi "looked up eight.test: 8.8.8.8" $ST/dnsw && res "second answer seen" y y || res "second answer seen" y n
 res "only answers reach the watcher" 2 "$(grep -c 'looked up' $ST/dnsw)"
 
 echo "Traffic that isn't IP (B-1)"
-# Sends N frames of a type from the LAN device; prints how many the router side got.
-l2send() { rtr timeout 4 python3 -c "
+l2send() { rm -f $ST/l2ready $ST/l2got; rtr timeout 20 python3 -c "
 import socket,time
-s=socket.socket(socket.AF_PACKET,socket.SOCK_RAW,socket.htons(3));s.bind(('r-lan',0));s.settimeout(0.3);n=0;end=time.time()+3
+s=socket.socket(socket.AF_PACKET,socket.SOCK_RAW,socket.htons(3));s.bind(('r-lan',0));s.settimeout(0.3);n=0
+open('$ST/l2ready','w').close();end=time.time()+3
 while time.time()<end:
     try:
         f=s.recv(2000)
         if f[12:14]==bytes.fromhex('$1') and f[14:18]==b'fgw1': n+=1
     except socket.timeout: pass
 print(n)" > $ST/l2got &
-  sleep 0.5
+  for _ in $(seq 100); do [ -e $ST/l2ready ] && break; sleep 0.1; done
   cli python3 -c "
 import socket
 s=socket.socket(socket.AF_PACKET,socket.SOCK_RAW);s.bind(('c-lan',0))
@@ -394,9 +377,88 @@ res "other types still pass" 2 "$(l2send 88b5 2)"
 policy <<<'{"mode":"normal"}'
 res "allowed again" 2 "$(l2send 88cc 2)"
 
+echo "DNS module"
+UP='{"id":"rt","name":"Router","proto":"plain","ip":"10.10.10.1","tls_name":"","path":"","on":true}'
+dnspol() { policy <<J
+{"mode":"normal","black":["nine.test"],"devices":{$(dev normal)},"dns_on":$1,"dns":{"upstreams":[$UP],"dnssec":false,"records":[{"id":"r1","name":"nas.home","type":"A","answer":"10.10.10.77"}]}}
+J
+}
+serve() { gw env FOILGW_PORT=9443 FOILGW_NO_SANDBOX=1 FOILGW_NO_HOLD_UNIT=1 $BIN serve >>$ST/serve.log 2>&1 & SRV=$!; }
+waitfor() { for _ in $(seq 1 40); do eval "$1" && return 0; sleep 0.25; done; return 1; }
+dnspol true
+serve
+waitfor 'gw nft list table inet foilgateway_dns >/dev/null 2>&1' && res "DNS starts and catches port 53" y y || res "DNS starts and catches port 53" y "n: $(tail -3 $ST/serve.log)"
+res "local record answered by the gateway" 10.10.10.77 "$(resolve cli nas.home)"
+res "other names asked upstream" 1.1.1.1 "$(resolve cli one.test)"
+res "exact Black list domain blocked" 0.0.0.0 "$(resolve cli nine.test)"
+res "safety host is caught too" 10.10.10.77 "$(resolve safe nas.home)"
+res "queries written to the query log" yes "$(python3 -c "
+import sqlite3;c=sqlite3.connect('$ST/dns/queries.db')
+print('yes' if c.execute(\"select count(*) from q where domain='nine.test' and result='blocked'\").fetchone()[0]>0 else 'no')")"
+pkill -9 -f "$BIN serve"; wait $SRV 2>/dev/null; waitfor "! pgrep -f \"$BIN serve\" >/dev/null"
+dnspol false
+serve
+waitfor '! gw nft list table inet foilgateway_dns >/dev/null 2>&1' && res "module off: catching gone after a crash and restart" y y || res "module off: catching gone after a crash and restart" y n
+res "module off: devices use the router's DNS again" 1.1.1.1 "$(resolve cli one.test)"
+res "module off: local records are not answered" nx "$(resolve cli nas.home)"
+res "module off: nothing listens on the private port" no "$(gw ss -lun | grep -q ':5335 ' && echo yes || echo no)"
+pkill -f "$BIN serve"; wait $SRV 2>/dev/null
+
+echo "H3: LAN-only when the firewall rules are missing"
+page() { "$1" curl -sk -o /dev/null -m 3 -w '%{http_code}' "https://$GWIP:9443/" 2>/dev/null | grep -qE '^[1-5][0-9][0-9]$' && echo ok || echo blocked; }
+dns5335() { "$1" python3 -c "
+import socket
+s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.settimeout(2)
+q=b'\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x03nas\x04home\x00\x00\x01\x00\x01'
+s.sendto(q,('$GWIP',5335))
+try: r=s.recv(512); print('answered' if r[7] else 'refused')
+except Exception: print('blocked')"; }
+sed -i 's/^admin_from.*//' $ST/gateway.conf; echo admin_from=lan >> $ST/gateway.conf
+dnspol true
+serve
+waitfor "gw ss -ltn | grep -q ':9443 '" || res "H3 settings page started" y n
+waitfor "gw ss -lun | grep -q ':5335 '" || res "H3 DNS started" y n
+links() { gw ss -ltnH 'sport = :9443' | awk '{print $4}' | sed 's/.*%\([^:]*\):.*/\1/' | sort | xargs; }
+waitfor '[ "$(links)" = "br-fgw lo" ]'
+res "H1 settings page listens on the bridge and loopback only" "br-fgw lo" "$(links)"
+res "H3 rules on: settings page from the LAN" ok "$(page cli)"
+res "H3 rules on: settings page from the router side shut" blocked "$(page rtr)"
+gw nft flush chain inet foilgateway input
+res "H3 rules gone: settings page from the LAN" ok "$(page cli)"
+res "H3 rules gone: safety host still gets the page" ok "$(page safe)"
+res "H3 rules gone: settings page from the router side still shut" blocked "$(page rtr)"
+res "H3 rules gone: DNS answers the LAN" answered "$(dns5335 cli)"
+res "H3 rules gone: DNS answers the safety host" answered "$(dns5335 safe)"
+res "H3 rules gone: DNS refuses the router side" blocked "$(dns5335 rtr)"
+GWMAC=$(gw cat /sys/class/net/br-fgw/address)
+unmet() { local dev; dev=$("$1" ip -o route get $GWIP | sed -n 's/.* dev \([^ ]*\).*/\1/p'); "$1" ip neigh replace $GWIP lladdr $GWMAC dev $dev nud permanent; }
+forget() { local dev; dev=$("$1" ip -o route get $GWIP | sed -n 's/.* dev \([^ ]*\).*/\1/p'); "$1" ip neigh del $GWIP dev $dev; }
+unmet cli; unmet rtr; gw ip neigh flush dev br-fgw; sleep 11
+res "H3 device the gateway hasn't met: DNS answers it on the LAN" answered "$(dns5335 cli)"
+res "H3 device the gateway hasn't met: DNS still refuses the router side" blocked "$(dns5335 rtr)"
+forget cli; forget rtr
+CIP=$(cli ip -4 -o addr show dev c-lan | awk '{print $4}' | cut -d/ -f1)
+cli ip addr add 172.20.0.5/32 dev lo
+gw ip route add 172.20.0.0/24 via $CIP
+rpage() { "$1" curl -sk --interface "$2" -o /dev/null -m 3 -w '%{http_code}' "https://$GWIP:9443/" 2>/dev/null | grep -qE '^[1-5][0-9][0-9]$' && echo ok || echo blocked; }
+rdns() { "$1" python3 -c "
+import socket
+s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.settimeout(2);s.bind(('$2',0))
+q=b'\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x03nas\x04home\x00\x00\x01\x00\x01'
+s.sendto(q,('$GWIP',5335))
+try: r=s.recv(512); print('answered' if r[7] else 'refused')
+except Exception: print('blocked')"; }
+res "H3 rules gone: device routed by a LAN-side router gets the page" ok "$(rpage cli 172.20.0.5)"
+res "H3 rules gone: device routed by a LAN-side router gets DNS" answered "$(rdns cli 172.20.0.5)"
+res "H3 rules gone: address routed by the router side still shut" blocked "$(rpage rtr 1.1.1.1)"
+res "H3 rules gone: address routed by the router side gets no DNS" blocked "$(rdns rtr 1.1.1.1)"
+gw ip route del 172.20.0.0/24 via $CIP; cli ip addr del 172.20.0.5/32 dev lo
+pkill -f "$BIN serve"; wait $SRV 2>/dev/null
+sed -i 's/^admin_from.*//' $ST/gateway.conf
+dnspol false
+
 echo "Safety and logging"
 gw nft list chain inet foilgateway input | grep -v hook | grep -m1 -E 'accept|drop|jump' | grep -q foilgw-safety && res "first input rule is safety" y y || res "first input rule is safety" y n
-# Forward no longer gives safety hosts a free pass to the internet.
 res "no safety free-pass in forward" 0 "$(gw nft list chain inet foilgateway forward | grep -c foilgw-safety || true)"
 n=$(dmesg 2>/dev/null | grep 'fgw:' | grep -c 'PHYSIN=eth-wan')
 res "blocked router-side tries logged with PHYSIN" yes "$([ "$n" -gt 0 ] && echo yes || echo no)"

@@ -1,6 +1,3 @@
-//! Where the setup wizard is, kept on disk so moving a cable, a reload or
-//! a restart of the service doesn't lose anyone's place.
-
 use serde::{Deserialize, Serialize};
 
 #[derive(Default, Serialize, Deserialize, Clone, Debug)]
@@ -8,7 +5,6 @@ pub struct Wizard {
     pub active: bool,
     pub step: String,
     pub user: String,
-    /// argon2 hash; the password itself is never stored or sent back.
     #[serde(default)]
     pub pw_hash: String,
     pub lan: Vec<String>,
@@ -17,16 +13,11 @@ pub struct Wizard {
     pub safety: String,
     pub safety_hosts: String,
     pub new_devices: String,
-    /// Cable-path placement: internet_switch or router_switch.
     #[serde(default)]
     pub placement: String,
-    /// Set while the new layout waits for the browser to confirm it.
     pub applied: Option<Applied>,
-    /// What happened last, shown on the Review step ("undone, nobody confirmed").
     pub note: String,
-    /// The account this run made, taken away again if it's undone.
     pub created_user: String,
-    /// Settings file from before, put back if it's undone.
     pub old_cfg: Option<String>,
 }
 
@@ -44,9 +35,6 @@ pub fn load(dir: &str) -> Wizard {
     std::fs::read_to_string(path(dir)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
-/// Saves the setup state in full or not at all (temp file, fsync, rename),
-/// so a power cut can't leave an empty file and lose the settings to put
-/// back on undo (C-20). A failure (a full disk) is returned.
 pub fn save(dir: &str, w: &Wizard) -> Result<(), String> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;

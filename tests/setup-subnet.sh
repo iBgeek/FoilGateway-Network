@@ -1,6 +1,4 @@
 #!/bin/sh
-# B-29: the setup DHCP address moves off 192.168.30.1 when a device on the
-# port already uses 192.168.30.x. Needs root. Usage: sudo sh tests/setup-subnet.sh TESTBIN
 set -eu
 T=${1:?test binary}
 cleanup() { ip netns del fgs-gw 2>/dev/null || true; ip netns del fgs-dev 2>/dev/null || true; }

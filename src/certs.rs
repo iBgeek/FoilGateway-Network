@@ -1,23 +1,4 @@
-//! The settings page's certificate. The gateway keeps its own small
-//! certificate authority (ca.pem, ca-key.pem 0600, never sent anywhere)
-//! and issues the page's certificate (cert.pem, key.pem 0600) from it, for
-//! every address the gateway has plus foilgateway.local and its host name.
-//! A new one is issued when an address changes or 30 days before it runs
-//! out, and the page switches to it without a restart.
-//!
-//! The CA is name-limited: it can only vouch for local names (.local,
-//! foilgateway, the host name) and private, link-local and carrier-grade
-//! NAT addresses, so even a stolen CA key can't impersonate a bank or a
-//! mail site to the computers that installed it.
-//!
-//! Upgrades: a page certificate this CA didn't issue (a self-signed one
-//! from before 0.5.4, or one we have no record of) is replaced at start.
-//! A CA from before 1.2.7 has no name limits: at start it is replaced by a
-//! limited one and its private key is deleted. The page certificate it
-//! issued keeps being served until its names change or it nears its end,
-//! so computers that trusted the old CA keep working while admins install
-//! the new one (the Certificates page says so).
-
+use crate::locks::{mutex, read_lock, write_lock};
 use rcgen::{BasicConstraints, CertificateParams, CidrSubnet, DistinguishedName, DnType, ExtendedKeyUsagePurpose, GeneralSubtree, IsCa, KeyPair, KeyUsagePurpose, NameConstraints, SanType};
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
@@ -29,9 +10,7 @@ const CA_DAYS: i64 = 3650;
 const CERT_DAYS: i64 = 397;
 const RENEW_DAYS: i64 = 30;
 
-/// What is being served right now; swapped in place on a new certificate.
 static LIVE: RwLock<Option<Arc<CertifiedKey>>> = RwLock::new(None);
-/// One issue at a time.
 static ISSUING: Mutex<()> = Mutex::new(());
 
 #[derive(Debug)]
@@ -39,16 +18,14 @@ pub struct Resolver;
 
 impl ResolvesServerCert for Resolver {
     fn resolve(&self, _: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        LIVE.read().unwrap().clone()
+        read_lock(&LIVE).clone()
     }
 }
 
-/// What the page shows about a certificate.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct Info {
     pub subject: String,
     pub sha256: String,
-    /// Unix time it runs out; 0 when unknown (an old self-signed one).
     pub not_after: i64,
     pub names: Vec<String>,
 }
@@ -57,10 +34,7 @@ pub struct Info {
 pub struct State {
     pub ca: Option<Info>,
     pub server: Option<Info>,
-    /// The served one came from an earlier version, not from our CA.
     pub legacy: bool,
-    /// When an old CA with no name limits was replaced by a limited one;
-    /// 0 when it never was. Admins see a notice until they dismiss it.
     #[serde(default)]
     pub ca_replaced: i64,
     #[serde(default)]
@@ -94,7 +68,6 @@ pub fn fingerprint(der: &[u8]) -> String {
     ring::digest::digest(&ring::digest::SHA256, der).as_ref().iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":")
 }
 
-/// What Windows calls the Thumbprint, shown in its certificate dialogs.
 pub fn thumbprint(der: &[u8]) -> String {
     ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, der).as_ref().iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ")
 }
@@ -124,22 +97,15 @@ fn ca_params() -> CertificateParams {
     c
 }
 
-/// Names the CA may vouch for: these and anything under them.
 const PERMITTED_DNS: [&str; 5] = ["local", "foilgateway", "lan", "home.arpa", "internal"];
-/// Addresses the CA may vouch for: private, link-local and carrier-grade NAT.
 const PERMITTED_NETS: [&str; 8] = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16", "127.0.0.0/8", "fc00::/7", "fe80::/10"];
 
-/// The gateway's host name when it is one plain label (it is then also a
-/// permitted name of its own, for https://<hostname>/).
 fn host_label() -> Option<String> {
     let h = std::fs::read_to_string("/etc/hostname").ok()?;
     let h = h.trim().to_ascii_lowercase();
     (!h.is_empty() && h.len() <= 63 && !h.contains('.') && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).then_some(h)
 }
 
-/// Whether the name-limited CA may vouch for `name` (a host name or an
-/// address). Names it can't are left off the page certificate, which
-/// browsers would otherwise refuse as a whole.
 pub fn permitted(name: &str) -> bool {
     match name.parse::<std::net::IpAddr>() {
         Ok(ip) => PERMITTED_NETS.iter().any(|n| crate::web::net_has(n, ip)),
@@ -151,13 +117,10 @@ pub fn permitted(name: &str) -> bool {
     }
 }
 
-/// True when the CA certificate carries name limits (NameConstraints,
-/// OID 2.5.29.30).
 fn has_name_limits(der: &[u8]) -> bool {
     der.windows(5).any(|w| w == [0x06, 0x03, 0x55, 0x1d, 0x1e])
 }
 
-/// The names the page's certificate should carry now.
 pub fn wanted_names() -> Vec<String> {
     let mut names = vec!["foilgateway.local".to_string(), "foilgateway".to_string()];
     if let Ok(h) = std::fs::read_to_string("/etc/hostname") {
@@ -186,22 +149,16 @@ fn save_state(dir: &str, s: &State) -> Result<(), String> {
     write_public(&p(dir, "certs.json"), &serde_json::to_string_pretty(s).unwrap())
 }
 
-/// Makes the CA when there is none. The key stays in ca-key.pem.
 fn ensure_ca(dir: &str, st: &mut State) -> Result<KeyPair, String> {
     let key_pem = std::fs::read_to_string(p(dir, "ca-key.pem"));
     let ca_der = std::fs::read_to_string(p(dir, "ca.pem")).ok().as_deref().and_then(pem_der);
     if let (Ok(k), Some(der)) = (&key_pem, &ca_der) {
         if has_name_limits(der) {
-            // A lost or damaged certs.json must not mean a new CA: computers
-            // that installed this one would stop trusting the page (A-14).
             if st.ca.as_ref().is_none_or(|c| c.sha256 != fingerprint(der)) {
                 st.ca = Some(Info { subject: CA_NAME.into(), sha256: fingerprint(der), not_after: 0, names: vec![] });
             }
             return KeyPair::from_pem(k).map_err(|e| e.to_string());
         }
-        // A CA with no name limits, from before 1.2.7: replace it, keep its
-        // certificate for reference, and delete its key so it can never
-        // sign anything again.
         let _ = std::fs::rename(p(dir, "ca.pem"), p(dir, "ca-old-unlimited.pem"));
         let _ = std::fs::remove_file(p(dir, "ca-key.pem"));
         st.ca_replaced = now();
@@ -218,14 +175,10 @@ fn ensure_ca(dir: &str, st: &mut State) -> Result<KeyPair, String> {
     Ok(key)
 }
 
-/// Issues the page's certificate from the CA for `names`, saves it and
-/// serves it from the next connection on.
 pub fn issue(dir: &str, names: Vec<String>) -> Result<State, String> {
-    let _one = ISSUING.lock().unwrap();
+    let _one = mutex(&ISSUING);
     let mut st = state(dir);
     let ca_key = ensure_ca(dir, &mut st)?;
-    // The issuer is rebuilt from the same name and key: the signature and
-    // the key id it leaves on the new certificate match the saved CA.
     let issuer = ca_params().self_signed(&ca_key).map_err(|e| e.to_string())?;
     let key = KeyPair::generate().map_err(|e| e.to_string())?;
     let mut c = CertificateParams::default();
@@ -245,7 +198,6 @@ pub fn issue(dir: &str, names: Vec<String>) -> Result<State, String> {
     c.not_after = when(CERT_DAYS);
     let cert = c.signed_by(&key, &issuer, &ca_key).map_err(|e| e.to_string())?;
     let ca_pem = std::fs::read_to_string(p(dir, "ca.pem")).map_err(|e| e.to_string())?;
-    // The chain goes out with it, so a client holding the CA can build it.
     write_private(&p(dir, "key.pem"), &key.serialize_pem())?;
     write_public(&p(dir, "cert.pem"), &(cert.pem() + &ca_pem))?;
     st.server = Some(Info { subject: "foilgateway.local".into(), sha256: fingerprint(cert.der()), not_after: now() + CERT_DAYS * 86400, names });
@@ -255,22 +207,17 @@ pub fn issue(dir: &str, names: Vec<String>) -> Result<State, String> {
     Ok(st)
 }
 
-/// Puts cert.pem / key.pem in service.
 pub fn load(dir: &str) -> Result<(), String> {
     let certs = rustls_pemfile::certs(&mut std::io::BufReader::new(std::fs::File::open(p(dir, "cert.pem")).map_err(|e| e.to_string())?)).collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
     let key = rustls_pemfile::private_key(&mut std::io::BufReader::new(std::fs::File::open(p(dir, "key.pem")).map_err(|e| e.to_string())?)).map_err(|e| e.to_string())?.ok_or("no key in key.pem")?;
     let signer = rustls::crypto::ring::sign::any_supported_type(&key).map_err(|e| e.to_string())?;
-    *LIVE.write().unwrap() = Some(Arc::new(CertifiedKey::new(certs, signer)));
+    *write_lock(&LIVE) = Some(Arc::new(CertifiedKey::new(certs, signer)));
     Ok(())
 }
 
-/// At start: a CA always exists, and the page certificate is one it issued.
 pub fn startup(dir: &str) -> Result<(), String> {
     let mut st = state(dir);
     let had_cert = std::fs::metadata(p(dir, "cert.pem")).is_ok() && std::fs::metadata(p(dir, "key.pem")).is_ok();
-    // A certificate this gateway's CA didn't issue (an earlier version's
-    // self-signed one, or one we have no record of) is replaced at once:
-    // computers that installed the CA must see a page they trust.
     let ours = had_cert && !st.legacy && st.server.as_ref().is_some_and(|s| {
         let pem = std::fs::read_to_string(p(dir, "cert.pem")).unwrap_or_default();
         pem_der(&pem).is_some_and(|d| fingerprint(&d) == s.sha256)
@@ -284,8 +231,6 @@ pub fn startup(dir: &str) -> Result<(), String> {
     }
 }
 
-/// Run now and then: a new certificate when the addresses changed, the
-/// end is near, or the one in use isn't from this gateway's CA.
 pub fn check(dir: &str) -> Option<Result<State, String>> {
     let st = state(dir);
     if st.legacy || st.server.is_none() {
@@ -300,8 +245,6 @@ pub fn check(dir: &str) -> Option<Result<State, String>> {
     Some(issue(dir, names))
 }
 
-/// True when the page certificate in use was issued by an earlier CA,
-/// not by the one in ca.pem (it carries its issuer after it in cert.pem).
 pub fn served_by_old_ca(dir: &str) -> bool {
     let chain = std::fs::read_to_string(p(dir, "cert.pem")).unwrap_or_default();
     let issuer = rustls_pemfile::certs(&mut chain.as_bytes()).nth(1).and_then(|c| c.ok()).map(|c| fingerprint(&c));
@@ -309,9 +252,8 @@ pub fn served_by_old_ca(dir: &str) -> bool {
     issuer.is_some() && issuer != ca
 }
 
-/// Admins dismissed the notice about the replaced CA.
 pub fn notice_seen(dir: &str) -> Result<(), String> {
-    let _one = ISSUING.lock().unwrap();
+    let _one = mutex(&ISSUING);
     let mut st = state(dir);
     st.ca_notice_seen = true;
     save_state(dir, &st)
@@ -345,11 +287,9 @@ mod tests {
             assert_eq!(std::fs::metadata(p(&d, k)).unwrap().permissions().mode() & 0o777, 0o600, "{k}");
         }
         assert!(!st.legacy && st.server.as_ref().unwrap().not_after > now() + 300 * 86400);
-        // The same CA signs the next one.
         let ca1 = ca_pem(&d).unwrap();
         issue(&d, vec!["foilgateway.local".into()]).unwrap();
         assert_eq!(ca1, ca_pem(&d).unwrap());
-        // An address the certificate lacks makes check() issue again.
         let mut s = state(&d);
         s.server.as_mut().unwrap().names = vec![];
         save_state(&d, &s).unwrap();
@@ -377,7 +317,6 @@ mod tests {
     #[test]
     fn an_unlimited_ca_is_replaced_and_its_key_deleted_but_the_page_keeps_working() {
         let d = tmp();
-        // A CA as 1.2.6 and earlier made it: no name limits.
         let key = KeyPair::generate().unwrap();
         let mut c = ca_params();
         c.name_constraints = None;
@@ -386,7 +325,6 @@ mod tests {
         write_public(&p(&d, "ca.pem"), &old.pem()).unwrap();
         let mut st = State { ca: Some(Info { subject: CA_NAME.into(), sha256: fingerprint(old.der()), not_after: 0, names: vec![] }), ..Default::default() };
         save_state(&d, &st).unwrap();
-        // Its page certificate, issued the old way.
         let leaf_key = KeyPair::generate().unwrap();
         let mut lp = CertificateParams::new(vec!["foilgateway.local".to_string()]).unwrap();
         lp.not_after = when(CERT_DAYS);
@@ -402,7 +340,6 @@ mod tests {
         assert_ne!(st.ca.unwrap().sha256, fingerprint(old.der()));
         assert!(std::fs::metadata(p(&d, "ca-old-unlimited.pem")).is_ok());
         assert!(!std::fs::read_to_string(p(&d, "ca-key.pem")).unwrap().contains(&key.serialize_pem()), "old key is gone");
-        // The old page certificate is still served until it is renewed.
         assert!(std::fs::read_to_string(p(&d, "cert.pem")).unwrap().starts_with(&leaf.pem()));
         assert!(served_by_old_ca(&d));
         issue(&d, wanted_names()).unwrap();
@@ -418,7 +355,6 @@ mod tests {
         let c = rcgen::generate_simple_self_signed(vec!["foilgateway".into()]).unwrap();
         std::fs::write(p(&d, "cert.pem"), c.cert.pem()).unwrap();
         std::fs::write(p(&d, "key.pem"), c.key_pair.serialize_pem()).unwrap();
-        // 0.5.4-0.5.6 left this state behind: CA made, old cert marked legacy.
         let mut st = state(&d);
         ensure_ca(&d, &mut st).unwrap();
         st.legacy = true;
@@ -428,7 +364,6 @@ mod tests {
         let pem = std::fs::read_to_string(p(&d, "cert.pem")).unwrap();
         assert!(!st.legacy && st.ca.is_some() && pem != c.cert.pem());
         assert!(pem.ends_with(&ca_pem(&d).unwrap()), "chain carries the CA");
-        // A cert.pem swapped behind our back is replaced too.
         std::fs::write(p(&d, "cert.pem"), c.cert.pem()).unwrap();
         std::fs::write(p(&d, "key.pem"), c.key_pair.serialize_pem()).unwrap();
         startup(&d).unwrap();

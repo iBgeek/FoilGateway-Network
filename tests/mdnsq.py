@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-# Asks for foilgateway.local the way a one-shot resolver does and prints
-# the address, or "none". Usage: mdnsq.py IFACE
 import socket, sys
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, sys.argv[1].encode())

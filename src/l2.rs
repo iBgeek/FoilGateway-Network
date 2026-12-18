@@ -1,23 +1,12 @@
-//! Traffic that isn't IP (B-1): which device sent which Ethernet frame type,
-//! how much and when. The kernel counts it in the netdev table's `l2_seen`
-//! set (rules.rs, side_table_for); this keeps a running total that survives
-//! rule reloads and restarts, in l2seen.json. Each type can be blocked
-//! (Policy::l2_block); Block Everything blocks every one.
-
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const SET: &str = "l2_seen";
-/// How long the kernel keeps an idle entry; `expires` counts down from it.
 pub const TIMEOUT_SECS: u64 = 7 * 86400;
-/// Stands for every 802.3 frame that carries a length instead of a type
-/// (Spanning Tree, NetBIOS, older printers and switches).
 pub const LLC: u16 = 0;
-/// Types the IP rules already check (rules::L2_CHECKED), so they aren't listed here.
 const CHECKED: [u16; 6] = [0x0800, 0x86dd, 0x0806, 0x8100, 0x8863, 0x8864];
 const MAX_KEYS: usize = 2048;
 
-/// The type as stored: any length-coded frame becomes LLC.
 pub fn key(raw: u16) -> u16 {
     if raw < 0x0600 { LLC } else { raw }
 }
@@ -71,7 +60,6 @@ pub fn name(t: u16) -> &'static str {
     }
 }
 
-/// "LLDP (0x88cc)", or "Unknown (0x1234)".
 pub fn label(t: u16) -> String {
     match (t, name(t)) {
         (LLC, n) => n.to_string(),
@@ -88,16 +76,12 @@ pub struct Seen {
     pub last: i64,
 }
 
-/// One kernel set entry: (MAC, raw type, packets, bytes, seconds since last frame).
 pub type Elem = (String, u16, u64, u64, i64);
 
 #[derive(Default)]
 pub struct Tracker {
-    /// "mac type" -> totals.
     pub seen: BTreeMap<String, Seen>,
-    /// The kernel's counters at the last read, to add only what's new.
     kernel: BTreeMap<String, (u64, u64)>,
-    /// The kernel set's handle: a new one means the rules were reloaded and its counters restarted.
     handle: Option<u64>,
     dirty: bool,
 }
@@ -124,13 +108,11 @@ impl Tracker {
         }
     }
 
-    /// Adds one read of the kernel set. Returns the (MAC, type) pairs seen for the first time.
     pub fn merge(&mut self, handle: Option<u64>, elems: &[Elem], now: i64) -> Vec<(String, u16)> {
         if handle != self.handle {
             self.kernel.clear();
             self.handle = handle;
         }
-        // Length-coded frames of every length count as one type.
         let mut now_k: BTreeMap<String, (u64, u64, i64)> = BTreeMap::new();
         for (mac, raw, p, b, ago) in elems {
             let e = now_k.entry(format!("{mac} {}", key(*raw))).or_insert((0, 0, i64::MAX));
@@ -166,40 +148,40 @@ impl Tracker {
     }
 }
 
-/// Reads `nft -j list set netdev <table> l2_seen` output.
-pub fn parse(json: &str) -> (Option<u64>, Vec<Elem>) {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return (None, vec![]) };
-    let Some(set) = v["nftables"].as_array().and_then(|a| a.iter().find_map(|x| x.get("set"))) else { return (None, vec![]) };
-    let mut out = Vec::new();
-    for e in set["elem"].as_array().into_iter().flatten() {
-        let e = &e["elem"];
-        let c = &e["val"]["concat"];
-        let (Some(mac), Some(t)) = (c[0].as_str(), c[1].as_u64()) else { continue };
-        let expires = e["expires"].as_u64().unwrap_or(TIMEOUT_SECS);
-        out.push((mac.to_lowercase(), t as u16, e["counter"]["packets"].as_u64().unwrap_or(0), e["counter"]["bytes"].as_u64().unwrap_or(0), TIMEOUT_SECS.saturating_sub(expires) as i64));
-    }
-    (set["handle"].as_u64(), out)
+pub fn elems(set: &[crate::nftnl::Elem]) -> Vec<Elem> {
+    set.iter()
+        .filter_map(|e| {
+            let f = crate::nftnl::fields(&e.key, &[6, 2])?;
+            let expires = e.expires_ms.map_or(TIMEOUT_SECS, |ms| ms / 1000);
+            Some((crate::nftnl::mac(&f[0]), u16::from_be_bytes([f[1][0], f[1][1]]), e.packets.unwrap_or(0), e.bytes.unwrap_or(0), TIMEOUT_SECS.saturating_sub(expires) as i64))
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const READ: &str = r#"{"nftables": [{"metainfo": {"version": "1.1.3"}}, {"set": {"family": "netdev", "name": "l2_seen", "table": "t", "handle": 2, "elem": [{"elem": {"val": {"concat": ["02:00:00:00:00:77", 48]}, "expires": 604799, "counter": {"packets": 1, "bytes": 48}}}, {"elem": {"val": {"concat": ["02:00:00:00:00:77", 35020]}, "expires": 604790, "counter": {"packets": 3, "bytes": 138}}}]}}]}"#;
+    fn read() -> Vec<crate::nftnl::Elem> {
+        let el = |ty: u16, exp: u64, p: u64, b: u64| {
+            let mut key = vec![2, 0, 0, 0, 0, 0x77, 0, 0];
+            key.extend_from_slice(&ty.to_be_bytes());
+            key.extend_from_slice(&[0, 0]);
+            crate::nftnl::Elem { key, packets: Some(p), bytes: Some(b), expires_ms: Some(exp * 1000 + 400) }
+        };
+        vec![el(48, 604799, 1, 48), el(35020, 604790, 3, 138)]
+    }
 
     #[test]
     fn reads_the_kernel_set_and_keeps_totals_across_reloads() {
-        let (h, e) = parse(READ);
-        assert_eq!(h, Some(2));
+        let (h, e) = (Some(2), elems(&read()));
         assert_eq!(e[1], ("02:00:00:00:00:77".into(), 0x88cc, 3, 138, 10));
         let mut t = Tracker::default();
         let fresh = t.merge(h, &e, 1000);
         assert_eq!(fresh, vec![("02:00:00:00:00:77".into(), LLC), ("02:00:00:00:00:77".into(), 0x88cc)]);
         assert_eq!(t.seen["02:00:00:00:00:77 35020"], Seen { packets: 3, bytes: 138, first: 990, last: 990 });
-        // Same read again: nothing new.
         assert!(t.merge(h, &e, 1005).is_empty());
         assert_eq!(t.seen["02:00:00:00:00:77 35020"].packets, 3);
-        // Rules reloaded (new handle, counters start over): the new count is added.
         let e2 = vec![("02:00:00:00:00:77".to_string(), 0x88cc, 2, 92, 0)];
         assert!(t.merge(Some(9), &e2, 2000).is_empty());
         assert_eq!(t.seen["02:00:00:00:00:77 35020"], Seen { packets: 5, bytes: 230, first: 990, last: 2000 });

@@ -1,7 +1,4 @@
 #!/usr/bin/env python3
-# One Send Test to the unreachable Dead End, no other events, then watch its
-# Recent Sends row until it is given up (failed = "Not delivered").
-# Usage (in fgw-lap): dead120.py URL OUT.json
 import http.client, json, ssl, sys, time, urllib.parse
 URL, OUT = sys.argv[1:3]; u = urllib.parse.urlparse(URL); CTX = ssl._create_unverified_context()
 def call(m, p, b=None, ck=None):

@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-# Notification grouping and sign-in check (run in fgw-lap, bench up, traffic run).
-# Usage: group120.py URL STATE_DIR OUT.json
 import json, os, re, ssl, sys, time, http.client, urllib.parse, subprocess
 URL, ST, OUT = sys.argv[1:4]
 u = urllib.parse.urlparse(URL); CTX = ssl._create_unverified_context(); results = []

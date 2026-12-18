@@ -1,0 +1,28 @@
+name: tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unit tests (fresh clone, locked dependencies)
+        run: cargo test --locked
+      - name: Installer refuses unsigned and tampered releases
+        run: sh tests/install-signature.sh
+      - name: Release scripts parse
+        run: |
+          bash -n scripts/make-github-release.sh
+          bash -n scripts/build-release.sh
+          sh -n scripts/install.sh
+  bridge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: sudo apt-get update && sudo apt-get install -y nftables iproute2 curl
+      - name: Build
+        run: cargo build --release --locked
+      - name: Bridge mode against the real kernel (namespaces)
+        run: sudo env PATH=$PATH:/usr/sbin:/sbin BIN=$PWD/target/release/foilgw bash tests/bridge.sh

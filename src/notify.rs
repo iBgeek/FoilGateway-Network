@@ -1,6 +1,4 @@
-//! Sends gateway events to webhook addresses as short signed JSON messages.
-//! One worker thread, a bounded queue, and retries for 10 minutes.
-
+use crate::locks::mutex as lock;
 use ring::hmac;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -8,7 +6,6 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-/// Event ids, their titles, and what the Notifications page says about them.
 pub const EVENTS: &[(&str, &str)] = &[
     ("new_device", "New device"),
     ("look", "Needs a look"),
@@ -24,8 +21,6 @@ const QUEUE_MAX: usize = 200;
 const RECENT_MAX: usize = 50;
 const RETRY_FOR: u64 = 600;
 const SAME_WINDOW: i64 = 60;
-/// Needs-a-look, new-device and blocked messages: the first one for a device
-/// goes out at once, the rest in the next 5 minutes go as one message with a count.
 const GROUP_WINDOW: i64 = 300;
 const GROUPED: [&str; 3] = ["look", "new_device", "blocked"];
 const MAX_DESTS: usize = 10;
@@ -45,13 +40,8 @@ pub struct Dest {
     pub last_sent: i64,
     #[serde(default)]
     pub last_result: String,
-    /// SHA-256 fingerprint of the receiver's certificate, as colon hex, or
-    /// empty. When set, only that certificate is accepted, in place of the
-    /// public certificate authorities, so a receiver with its own
-    /// self-signed certificate can be used.
     #[serde(default)]
     pub pin: String,
-    /// The owner ticked "send to an address on this gateway or link-local".
     #[serde(default)]
     pub local_ok: bool,
 }
@@ -60,7 +50,6 @@ pub struct Dest {
 struct Saved {
     #[serde(default)]
     dests: Vec<Dest>,
-    /// The last version an "update available" message went out for.
     #[serde(default)]
     update_sent: String,
 }
@@ -71,7 +60,6 @@ struct Sent {
     at: i64,
     to: String,
     what: String,
-    /// delivered, retrying, failed or dropped
     result: String,
     tries: u32,
     done_at: i64,
@@ -99,7 +87,6 @@ struct Hub {
     seq: Mutex<u64>,
 }
 
-/// One device's grouped messages in the current window.
 #[derive(Default)]
 struct Group {
     start: i64,
@@ -113,11 +100,18 @@ fn hub() -> Option<&'static Hub> {
     HUB.get()
 }
 
-/// Loads notify.json and starts the sender. Safe to call once at startup.
 pub fn start(dir: &str) {
+    if HUB.set(new_hub(dir)).is_ok() {
+        if let Some(h) = hub() {
+            run(h);
+        }
+    }
+}
+
+fn new_hub(dir: &str) -> Hub {
     let path = format!("{dir}/notify.json");
     let saved = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    let h = Hub {
+    Hub {
         path,
         saved: Mutex::new(saved),
         queue: Mutex::new(VecDeque::new()),
@@ -126,30 +120,24 @@ pub fn start(dir: &str) {
         seen: Mutex::new(HashMap::new()),
         groups: Mutex::new(HashMap::new()),
         seq: Mutex::new(0),
-    };
-    if HUB.set(h).is_ok() {
-        std::thread::Builder::new().name("notify".into()).spawn(worker).ok();
-        // Sends each group's count once its window is over.
-        std::thread::Builder::new().name("notify-groups".into()).spawn(|| loop {
-            std::thread::sleep(Duration::from_secs(15));
-            let Some(h) = hub() else { return };
-            let due = group_flush(&mut lock(&h.groups), now());
-            for (ev, device, text) in due {
-                send_event(h, &ev, &device, &text, now(), None);
-            }
-        }).ok();
     }
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
+fn run(h: &'static Hub) {
+    std::thread::Builder::new().name("notify".into()).spawn(move || worker(h)).ok();
+    std::thread::Builder::new().name("notify-groups".into()).spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(15));
+        let due = group_flush(&mut lock(&h.groups), now());
+        for (ev, device, text) in due {
+            send_event(h, &ev, &device, &text, now(), None);
+        }
+    }).ok();
 }
 
 fn now() -> i64 {
     crate::caplog::now()
 }
 
-/// Which event a Capture Log line is, if any.
 pub fn classify(kind: &str, text: &str) -> Option<&'static str> {
     match kind {
         "device" if text.starts_with("New device") => Some("new_device"),
@@ -157,23 +145,24 @@ pub fn classify(kind: &str, text: &str) -> Option<&'static str> {
         "block" => Some("blocked"),
         "audit" => Some("audit"),
         "setting" if text.starts_with("FoilGateway ") && text.contains(" started,") => Some("started"),
-        // Sign-ins are their own event, off unless a destination ticks it.
         "setting" if text.contains(" signed in from ") => Some("signins"),
         "setting" => Some("settings"),
         _ => None,
     }
 }
 
-/// Called for every new Capture Log line. Never blocks on the network.
 #[allow(dead_code)]
 pub fn event(kind: &str, device: &str, text: &str) {
     event_at(kind, device, text, None);
 }
 
-/// Same as `event`, and when `id` is set the message includes that log line
-/// and a link to it.
 pub fn event_at(kind: &str, device: &str, text: &str, id: Option<i64>) {
-    let Some(h) = hub() else { return };
+    if let Some(h) = hub() {
+        event_in(h, kind, device, text, id);
+    }
+}
+
+fn event_in(h: &Hub, kind: &str, device: &str, text: &str, id: Option<i64>) {
     let Some(ev) = classify(kind, text) else { return };
     let at = now();
     if GROUPED.contains(&ev) {
@@ -198,7 +187,6 @@ pub fn event_at(kind: &str, device: &str, text: &str, id: Option<i64>) {
     send_event(h, ev, device, text, at, id);
 }
 
-/// Called after an update check finds a newer version. One message per version.
 pub fn update_available(version: &str) {
     let Some(h) = hub() else { return };
     {
@@ -228,8 +216,6 @@ fn group_summary(ev: &str, device: &str, g: &Group) -> Msg {
     (ev.to_string(), device.to_string(), text)
 }
 
-/// What to send now for one grouped event: the event itself when it opens a
-/// window (after the last window's count, if any), else nothing.
 fn group_step(groups: &mut HashMap<String, Group>, ev: &str, device: &str, text: &str, at: i64) -> Vec<Msg> {
     let mut out = Vec::new();
     let g = groups.entry(group_key(ev, device)).or_default();
@@ -246,7 +232,6 @@ fn group_step(groups: &mut HashMap<String, Group>, ev: &str, device: &str, text:
     out
 }
 
-/// Counts for windows that are over; quiet groups are forgotten.
 fn group_flush(groups: &mut HashMap<String, Group>, at: i64) -> Vec<Msg> {
     let mut out = Vec::new();
     groups.retain(|k, g| {
@@ -269,8 +254,6 @@ fn send_event(h: &Hub, ev: &str, device: &str, text: &str, at: i64, id: Option<i
     }
 }
 
-/// A same-site path for the webhook: the log line when we have its id,
-/// otherwise the Capture Log filtered to that device and kind.
 fn event_link(ev: &str, device: &str, id: Option<i64>) -> String {
     if let Some(id) = id.filter(|n| *n > 0) {
         return format!("/?alert={id}");
@@ -364,7 +347,6 @@ fn finish(h: &Hub, seq: u64, result: &str, tries: u32, error: &str) {
     }
 }
 
-/// The value of the signature header: HMAC-SHA256 of "timestamp.body".
 pub fn sign(secret: &str, ts: i64, body: &str) -> String {
     let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
     let tag = hmac::sign(&key, format!("{ts}.{body}").as_bytes());
@@ -380,8 +362,6 @@ fn agent() -> ureq::Agent {
         .build()
 }
 
-/// A certificate fingerprint as uppercase colon hex. Accepts hex with or
-/// without colons or spaces; empty stays empty.
 pub fn norm_pin(pin: &str) -> Result<String, String> {
     let hex: String = pin.chars().filter(|c| !matches!(c, ':' | ' ' | '-')).collect();
     if hex.is_empty() {
@@ -394,7 +374,6 @@ pub fn norm_pin(pin: &str) -> Result<String, String> {
     Ok(up.as_bytes().chunks(2).map(|c| std::str::from_utf8(c).unwrap_or("")).collect::<Vec<_>>().join(":"))
 }
 
-/// The pin to save for an address: refused on an http:// address.
 pub fn check_pin(url: &str, pin: &str) -> Result<String, String> {
     let pin = norm_pin(pin)?;
     if !pin.is_empty() && !url.starts_with("https://") {
@@ -407,8 +386,6 @@ fn pin_bytes(pin: &str) -> Vec<u8> {
     pin.split(':').filter_map(|b| u8::from_str_radix(b, 16).ok()).collect()
 }
 
-/// Accepts only the certificate whose SHA-256 matches the pin. The
-/// handshake signature is still checked with that certificate's key.
 #[derive(Debug)]
 struct PinVerifier {
     pin: Vec<u8>,
@@ -455,7 +432,6 @@ impl rustls::client::danger::ServerCertVerifier for PinVerifier {
     }
 }
 
-/// An agent that trusts only the certificate with this fingerprint.
 fn pinned_agent(pin: &str) -> Result<ureq::Agent, String> {
     let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
     let verifier = PinVerifier { pin: pin_bytes(pin), provider: provider.clone() };
@@ -503,13 +479,8 @@ fn post(agent: &ureq::Agent, d: &Dest, ev: &str, body: &str) -> Result<(), Strin
     }
 }
 
-fn worker() {
-    let Some(h) = hub() else { return };
+fn worker(h: &'static Hub) {
     let agent = agent();
-    // Addresses that just failed, and when to try them next. Their other
-    // messages wait until then, so one unreachable address costs one
-    // connect timeout per retry instead of one per waiting message, and
-    // doesn't hold up the others.
     let mut held: HashMap<String, Instant> = HashMap::new();
     loop {
         let job = {
@@ -548,21 +519,22 @@ fn worker() {
                 d.last_sent = now();
                 d.last_result = if ok { "delivered".into() } else { state.into() };
             }
+            let _ = save(&h.path, &s);
         }
         if ok {
             held.remove(&job.dest);
             continue;
         }
-        // 5 s, 10 s, 20 s ... up to 2 minutes between tries.
         let wait = (5u64 << job.tries.min(6).saturating_sub(1)).min(120);
         let next = Instant::now() + Duration::from_secs(if gave_up { 5 } else { wait });
         held.insert(job.dest.clone(), next);
         let mut q = lock(&h.queue);
-        // The address is down now, so its messages past 10 minutes stop here.
+        let mut update_lost = gave_up && job.event == "update";
         q.retain(|j| {
             let old = j.dest == job.dest && j.started.elapsed().as_secs() >= RETRY_FOR;
             if old {
                 finish(h, j.seq, "failed", j.tries, &err);
+                update_lost |= j.event == "update";
             }
             !old
         });
@@ -570,25 +542,18 @@ fn worker() {
             job.due = next;
             q.push_back(job);
         }
+        drop(q);
+        if update_lost {
+            let mut s = lock(&h.saved);
+            s.update_sent.clear();
+            let _ = save(&h.path, &s);
+        }
     }
 }
 
 fn save(path: &str, s: &Saved) -> Result<(), String> {
-    use std::io::Write;
-    let tmp = format!("{path}.new");
     let text = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
-    let mut o = std::fs::OpenOptions::new();
-    o.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.mode(0o600);
-    }
-    let mut f = o.open(&tmp).map_err(|e| e.to_string())?;
-    f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
-    f.sync_all().map_err(|e| e.to_string())?;
-    drop(f);
-    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    crate::safefile::write(path, text.as_bytes(), true, false).map_err(|e| e.to_string())
 }
 
 fn random_hex(n: usize) -> Result<String, String> {
@@ -609,9 +574,7 @@ pub fn check_url(url: &str, local_ok: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// The gateway itself (localhost, 127.x, ::1, 0.0.0.0) or link-local
-/// (169.254.x, fe80::). `host` may carry a port and IPv6 brackets.
-fn is_local_only(host: &str) -> bool {
+pub(crate) fn is_local_only(host: &str) -> bool {
     let name = if let Some(r) = host.strip_prefix('[') { r.split(']').next().unwrap_or("") } else { host.rsplit_once(':').map(|(h, _)| h).unwrap_or(host) };
     let name = name.trim_end_matches('.').to_ascii_lowercase();
     if name == "localhost" || name.ends_with(".localhost") {
@@ -633,10 +596,14 @@ fn check_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// What the Notifications page shows. Secrets never leave the gateway
-/// except once, when they're made.
 pub fn view() -> Value {
-    let Some(h) = hub() else { return json!({"dests": [], "recent": [], "events": events_json()}) };
+    match hub() {
+        Some(h) => view_in(h),
+        None => json!({"dests": [], "recent": [], "events": events_json()}),
+    }
+}
+
+fn view_in(h: &Hub) -> Value {
     let dests: Vec<Value> = lock(&h.saved)
         .dests
         .iter()
@@ -650,10 +617,11 @@ fn events_json() -> Vec<Value> {
     EVENTS.iter().map(|(id, t)| json!({"id": id, "title": t})).collect()
 }
 
-/// Changes from the Notifications page. Returns the new view, plus the
-/// secret once when one is made, and a log line.
 pub fn change(b: &Value) -> Result<(Value, String), String> {
-    let h = hub().ok_or("Notifications aren't running.")?;
+    change_in(hub().ok_or("Notifications aren't running.")?, b)
+}
+
+fn change_in(h: &Hub, b: &Value) -> Result<(Value, String), String> {
     let s = |k: &str| b[k].as_str().unwrap_or("").trim().to_string();
     let id = s("id");
     let mut secret = None;
@@ -663,8 +631,6 @@ pub fn change(b: &Value) -> Result<(Value, String), String> {
             let name = s("name");
             let url = s("url");
             check_name(&name)?;
-            // An address saved before this check came in keeps working when
-            // edited without changing it.
             let unchanged = !id.is_empty() && lock(&h.saved).dests.iter().any(|d| d.id == id && d.url == url);
             let local_ok = b["local_ok"].as_bool().unwrap_or(false) || (unchanged && is_local_only(url.split("://").nth(1).unwrap_or("").split(['/', '?', '#']).next().unwrap_or("")));
             check_url(&url, local_ok)?;
@@ -722,7 +688,7 @@ pub fn change(b: &Value) -> Result<(Value, String), String> {
         }
         _ => return Err("Unknown action.".into()),
     }
-    let mut v = view();
+    let mut v = view_in(h);
     if let Some(sec) = secret {
         v["secret"] = json!(sec);
     }
@@ -735,7 +701,6 @@ mod tests {
 
     #[test]
     fn signature_matches_known_hmac() {
-        // HMAC-SHA256 of "1.{}" with key "key", worked out with openssl.
         let sig = sign("key", 1, "{}");
         assert_eq!(sig, "sha256=1ba6b8171186efc613e8bcc0cbdab2748f24984d7c5a84faa2637afa0e40d224");
         assert_ne!(sig, sign("key", 2, "{}"));
@@ -746,19 +711,15 @@ mod tests {
     fn repeats_for_a_device_go_as_one_message_with_a_count() {
         let mut g = HashMap::new();
         let t = 1_000_000;
-        // The first goes at once; the next ones in 5 minutes are only counted.
         assert_eq!(group_step(&mut g, "look", "aa", "port 1", t).len(), 1);
         for i in 2..=5 {
             assert!(group_step(&mut g, "look", "aa", &format!("port {i}"), t + i).is_empty());
         }
-        // Another device has its own window.
         assert_eq!(group_step(&mut g, "look", "bb", "port 9", t + 10).len(), 1);
         assert!(group_flush(&mut g, t + 100).is_empty(), "window still open");
         let due = group_flush(&mut g, t + GROUP_WINDOW);
         assert_eq!(due, vec![("look".to_string(), "aa".to_string(), "4 more like this in 5 minutes. Latest: port 5".to_string())]);
-        // A new event after the window sends at once again.
         assert_eq!(group_step(&mut g, "look", "aa", "port 6", t + GROUP_WINDOW + 1).len(), 1);
-        // If it comes before the flush ran, the count goes first.
         assert!(group_step(&mut g, "look", "aa", "port 7", t + GROUP_WINDOW + 2).is_empty());
         let out = group_step(&mut g, "look", "aa", "port 8", t + 2 * GROUP_WINDOW + 5);
         assert_eq!(out.len(), 2);
@@ -792,7 +753,6 @@ mod tests {
         assert!(check_url("http://", false).is_err());
         assert!(check_url("http://user@host/", false).is_err());
         assert!(check_url("http://a b/", false).is_err());
-        // The gateway itself and link-local only when ticked (A-30).
         for u in ["http://127.0.0.1:8080/x", "http://localhost/x", "http://[::1]:9/x", "http://169.254.1.1/x", "https://[fe80::1]/x", "http://0.0.0.0/"] {
             assert!(check_url(u, false).is_err(), "{u}");
             assert!(check_url(u, true).is_ok(), "{u}");
@@ -800,7 +760,6 @@ mod tests {
         assert!(check_url("http://[2001:db8::1]:8080/x", false).is_ok());
     }
 
-    /// Reads one HTTP request from a listener and answers 200.
     fn take(l: &std::net::TcpListener) -> (HashMap<String, String>, String) {
         use std::io::{BufRead, BufReader, Read, Write};
         let (mut c, _) = l.accept().unwrap();
@@ -825,7 +784,6 @@ mod tests {
         (heads, String::from_utf8(body).unwrap())
     }
 
-    /// Other tests in this run also write log lines, so skip their messages.
     fn take_for(l: &std::net::TcpListener, text: &str) -> (HashMap<String, String>, String) {
         loop {
             let (h, b) = take(l);
@@ -839,39 +797,36 @@ mod tests {
     fn signed_messages_arrive_and_failed_sends_are_retried() {
         let dir = std::env::temp_dir().join(format!("foilgw-notify-{}", crate::auth::token()));
         std::fs::create_dir_all(&dir).unwrap();
-        start(dir.to_str().unwrap());
+        let nh: &'static Hub = Box::leak(Box::new(new_hub(dir.to_str().unwrap())));
+        run(nh);
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
-        let (v, _) = change(&json!({"action": "save", "name": "Jarvis", "url": format!("http://127.0.0.1:{port}/hook"), "local_ok": true, "events": ["new_device", "settings"]})).unwrap();
+        let (v, _) = change_in(nh, &json!({"action": "save", "name": "Jarvis", "url": format!("http://127.0.0.1:{port}/hook"), "local_ok": true, "events": ["new_device", "settings"]})).unwrap();
         let secret = v["secret"].as_str().unwrap().to_string();
         assert_eq!(secret.len(), 64);
         let id = v["dests"][0]["id"].as_str().unwrap().to_string();
         assert!(v["dests"][0].get("secret").is_none(), "the secret is only returned once");
-        // Editing without changing a local address keeps it; a new local one needs the tick.
-        assert!(change(&json!({"action": "save", "id": id, "name": "Jarvis", "url": format!("http://127.0.0.1:{port}/hook"), "events": ["new_device", "settings"]})).is_ok());
-        assert!(change(&json!({"action": "save", "id": id, "name": "Jarvis", "url": "http://127.0.0.1:1/other", "events": ["new_device", "settings"]})).is_err());
+        assert!(change_in(nh, &json!({"action": "save", "id": id, "name": "Jarvis", "url": format!("http://127.0.0.1:{port}/hook"), "events": ["new_device", "settings"]})).is_ok());
+        assert!(change_in(nh, &json!({"action": "save", "id": id, "name": "Jarvis", "url": "http://127.0.0.1:1/other", "events": ["new_device", "settings"]})).is_err());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(std::fs::metadata(dir.join("notify.json")).unwrap().permissions().mode() & 0o777, 0o600);
         }
-        // Not subscribed: nothing goes out. Subscribed: one signed message.
-        event("block", "aa", "stopped");
-        event("device", "aa", "New device Pixel at 192.168.1.9.");
+        event_in(nh, "block", "aa", "stopped", None);
+        event_in(nh, "device", "aa", "New device Pixel at 192.168.1.9.", None);
         let (h, body) = take_for(&l, "Pixel at 192.168.1.9");
         assert_eq!(h["x-foilgateway-event"], "new_device");
         let ts: i64 = h["x-foilgateway-timestamp"].parse().unwrap();
         assert_eq!(h["x-foilgateway-signature"], sign(&secret, ts, &body));
         let b: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(b["text"], "New device Pixel at 192.168.1.9.");
-        // The same event again within a minute is not sent twice.
-        event("device", "aa", "New device Pixel at 192.168.1.9.");
-        // A failed send is retried: stop listening, send, then listen again.
+        event_in(nh, "device", "aa", "New device Pixel at 192.168.1.9.", None);
         let addr = l.local_addr().unwrap();
         drop(l);
-        event("setting", "", "tony changed the block list.");
+        event_in(nh, "setting", "", "tony changed the block list.", None);
         let end = Instant::now() + Duration::from_secs(5);
-        while !view()["recent"].as_array().unwrap().iter().any(|r| r["result"] == "retrying" && r["tries"].as_u64() >= Some(1)) {
+        while !view_in(nh)["recent"].as_array().unwrap().iter().any(|r| r["result"] == "retrying" && r["tries"].as_u64() >= Some(1)) {
             assert!(Instant::now() < end, "first try never failed");
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -880,7 +835,7 @@ mod tests {
         assert_eq!(h["x-foilgateway-event"], "settings");
         let end = Instant::now() + Duration::from_secs(5);
         loop {
-            let r = view()["recent"].as_array().unwrap().iter().find(|r| r["what"].as_str().unwrap().contains("tony changed the block list.")).cloned().unwrap();
+            let r = view_in(nh)["recent"].as_array().unwrap().iter().find(|r| r["what"].as_str().unwrap().contains("tony changed the block list.")).cloned().unwrap();
             if r["result"] == "delivered" {
                 assert!(r["tries"].as_u64().unwrap() >= 2);
                 break;
@@ -888,20 +843,17 @@ mod tests {
             assert!(Instant::now() < end);
             std::thread::sleep(Duration::from_millis(50));
         }
-        // Send Test, a new secret, then remove.
-        change(&json!({"action": "test", "id": id})).unwrap();
+        change_in(nh, &json!({"action": "test", "id": id})).unwrap();
         let (h, _) = take_for(&l, "This is a test message");
         assert_eq!(h["x-foilgateway-event"], "test");
-        let (v, _) = change(&json!({"action": "new_secret", "id": id})).unwrap();
+        let (v, _) = change_in(nh, &json!({"action": "new_secret", "id": id})).unwrap();
         assert_ne!(v["secret"].as_str().unwrap(), secret);
-        assert!(change(&json!({"action": "save", "name": "x", "url": "ftp://a/", "events": []})).is_err());
-        change(&json!({"action": "remove", "id": id})).unwrap();
-        assert!(view()["dests"].as_array().unwrap().is_empty());
+        assert!(change_in(nh, &json!({"action": "save", "name": "x", "url": "ftp://a/", "events": []})).is_err());
+        change_in(nh, &json!({"action": "remove", "id": id})).unwrap();
+        assert!(view_in(nh)["dests"].as_array().unwrap().is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A TLS receiver with a fresh self-signed certificate. Returns its
-    /// port, the certificate's fingerprint, and the requests it took.
     fn tls_receiver() -> (u16, String, std::sync::Arc<Mutex<Vec<String>>>) {
         use std::io::{Read, Write};
         let c = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
@@ -1000,9 +952,6 @@ mod tests {
         assert_eq!(s.dests[0].events, vec!["look".to_string()]);
     }
 
-    /// Sends one signed test message with this build's notify code to a
-    /// real receiver. Run by hand: FG_E2E_URL, FG_E2E_PIN and
-    /// FG_E2E_SECRET_FILE (the secret is read from the file, never printed).
     #[test]
     #[ignore]
     fn e2e_send_test_message() {

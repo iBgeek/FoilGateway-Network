@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-# Round-2 fixes against the running gateway (run in fgw-lap).
-# Usage: fix120.py URL STATE_DIR OUT.json   Keys stay in STATE_DIR/secrets.
 import json, os, re, ssl, sys, time, http.client, urllib.parse, subprocess
 URL, ST, OUT = sys.argv[1:4]
 u = urllib.parse.urlparse(URL); CTX = ssl._create_unverified_context()
@@ -31,7 +29,6 @@ check("5 test users with keys made", all(k.startswith("fgk_") for k in K.values(
 def keep(name): return call("POST", "/api/confirm", {}, key=K[name])[1]
 def lists(): j = adm("GET", "/api/firewall")[1]; return j.get("white", j.get("policy", {}).get("white")), j.get("black", j.get("policy", {}).get("black"))
 w0 = adm("GET", "/api/firewall")[1]
-# --- Fix 1
 s, j, _ = call("POST", "/api/list", {"list": "black", "add": "8.8.8.8"}, key=K["blocker"])
 check("1 block_list only: Black-listing a White list entry refused", s == 403 and "White list" in (j or {}).get("error", ""), (s, j))
 s, j, _ = call("POST", "/api/list", {"list": "white", "add": "9.9.9.9"}, key=K["allower"])
@@ -47,7 +44,6 @@ s, j, _ = call("POST", "/api/allow", {"mac": mac, "reason": "devdeny", "remote":
 check("1 allow_list only: /api/allow devdeny refused", s == 403, (s, j))
 s, j, _ = call("POST", "/api/allow", {"mac": mac, "reason": "devdeny", "remote": "192.0.2.1"}, key=K["both"])
 check("1 both: /api/allow devdeny passes the permission check", s != 403, (s, j))
-# --- Fix 2
 adm("POST", "/api/list", {"list": "black", "add": "203.0.113.62"}); adm("POST", "/api/confirm")
 logrows = adm("GET", "/api/log?limit=200")[1]["rows"]
 sid = next(r["id"] for r in logrows if r["kind"] == "setting")
@@ -63,7 +59,6 @@ s, j, _ = call("POST", "/api/alerts/clear", {"ids": [aid, sid]}, key=K["helper"]
 check("2 mixed alert + settings ids refused, nothing cleared", s == 400 and any(a["id"] == aid for a in adm("GET", "/api/dashboard")[1]["alerts"]), (s, j))
 s, j, _ = call("POST", "/api/alerts/clear", {"ids": [aid]}, key=K["helper"])
 check("2 clear a real alert allowed", s == 200 and (j or {}).get("cleared") == 1, (s, j))
-# --- Fix 3
 s, j, _ = call("POST", "/api/list", {"list": "black", "add": "203.0.113.63"}, key=K["blocker"])
 k_other = keep("kid"); st = adm("GET", "/api/status")[1]
 check("3 another user's confirm: kept false, still waiting", s == 200 and k_other.get("kept") is False and st.get("pending"), (k_other, bool(st.get("pending"))))
@@ -76,7 +71,6 @@ adm("POST", "/api/confirm")
 ref = adm("GET", "/api/reference")[1]
 cf = next(r for r in ref["routes"] if r["path"] == "/api/confirm")
 check("3 API Reference says who can keep a change", "Only the user who made the change, or an admin" in cf["what"], cf["what"])
-# --- Fix 4
 before = [a for a in adm("GET", "/api/dashboard")[1]["alerts"] if "refused" in a["text"]]
 for p in ["/api/settings", "/api/users", "/api/notify", "/api/log", "/api/devices"]:
     call("GET", p, key=K["kid"])

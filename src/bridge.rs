@@ -1,17 +1,4 @@
-//! Bridge mode: the WAN port and the LAN ports become members of one
-//! bridge, br-fgw. The router keeps handing out addresses and answering
-//! DNS for everything behind us; the gateway itself gets its address on
-//! the bridge, by DHCP like any other device.
-//!
-//! What the member ports had before is written to bridge.json, so an
-//! unconfirmed setup (or `foilgw rollback`) puts them back as they were.
-//!
-//! When systemd-networkd looks after the ports (Armbian's netplan does
-//! DHCP on every eth*), we don't build the bridge behind its back: it would
-//! keep configuring the members. networkd builds it from our own files
-//! instead. They go in /run until the change is confirmed, so a reboot
-//! before then is an undo too, and move to /etc once it is.
-
+use crate::net::ip_json;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::process::{Command, Stdio};
@@ -20,14 +7,10 @@ pub const NAME: &str = "br-fgw";
 
 #[derive(Default, Serialize, Deserialize, Debug, Clone)]
 pub struct Saved {
-    /// port -> addresses ("ip/len") it had, minus the ones setup put there.
     pub addrs: Vec<(String, Vec<String>)>,
-    /// port -> default route gateway it had.
     pub routes: Vec<(String, String)>,
-    /// networkd built the bridge from our files.
     #[serde(default)]
     pub networkd: bool,
-    /// Ports we told NetworkManager to leave alone.
     #[serde(default)]
     pub nm: Vec<String>,
 }
@@ -41,10 +24,6 @@ fn ip(args: &[&str]) -> Result<(), String> {
     }
 }
 
-fn ip_json(args: &[&str]) -> Vec<Value> {
-    Command::new("ip").args(args).output().ok().and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or_default()
-}
-
 fn path(dir: &str) -> String {
     format!("{dir}/bridge.json")
 }
@@ -53,7 +32,6 @@ pub fn exists() -> bool {
     std::path::Path::new(&format!("/sys/class/net/{NAME}/bridge")).exists()
 }
 
-/// Ports currently in the bridge.
 pub fn members() -> Vec<String> {
     let Ok(dir) = std::fs::read_dir(format!("/sys/class/net/{NAME}/brif")) else { return vec![] };
     let mut out: Vec<String> = dir.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
@@ -61,21 +39,18 @@ pub fn members() -> Vec<String> {
     out
 }
 
-/// Bridged IPv4 and IPv6 go through the inet rules only with br_netfilter.
-/// IP inside a VLAN tag or a PPPoE session goes through them too; without
-/// the last two switches it would cross the bridge past every rule.
 fn filtering_on() -> Result<(), String> {
-    let _ = Command::new("modprobe").arg("br_netfilter").stdout(Stdio::null()).stderr(Stdio::null()).status();
+    if !std::path::Path::new("/proc/sys/net/bridge/bridge-nf-call-iptables").exists() {
+        let _ = Command::new("modprobe").arg("br_netfilter").stdout(Stdio::null()).stderr(Stdio::null()).status();
+    }
     for f in ["bridge-nf-call-iptables", "bridge-nf-call-ip6tables", "bridge-nf-filter-vlan-tagged", "bridge-nf-filter-pppoe-tagged"] {
         std::fs::write(format!("/proc/sys/net/bridge/{f}"), "1").map_err(|_| "the kernel has no br_netfilter, so bridged traffic can't be filtered".to_string())?;
     }
     Ok(())
 }
 
-/// Builds the bridge from `wan` and `lan`. Addresses in `ours` were put
-/// there by setup and aren't saved; everything else on a member is saved
-/// and taken off (a bridge member can't have its own addresses).
 pub fn up(dir: &str, wan: &str, lan: &[String], ours: &[String]) -> Result<(), String> {
+    let _l = net_lock();
     filtering_on()?;
     let ports: Vec<String> = std::iter::once(wan.to_string()).chain(lan.iter().cloned()).collect();
     if !exists() && ports.iter().any(|p| networkd_manages(p)) {
@@ -100,13 +75,11 @@ pub fn up(dir: &str, wan: &str, lan: &[String], ours: &[String]) -> Result<(), S
                 }
             }
         }
-        // NetworkManager would take the members' addresses back otherwise.
         for p in ports.iter().filter(|p| nm_manages(p)) {
             nmcli_managed(p, false);
             saved.nm.push(p.clone());
         }
         std::fs::write(path(dir), serde_json::to_string_pretty(&saved).unwrap_or_default()).map_err(|e| format!("can't save the port state: {e}"))?;
-        // Same MAC as the WAN port, so the router hands us the same lease.
         let mac = std::fs::read_to_string(format!("/sys/class/net/{wan}/address")).unwrap_or_default();
         ip(&["link", "add", NAME, "type", "bridge", "stp_state", "0", "forward_delay", "0"])?;
         if !mac.trim().is_empty() {
@@ -124,24 +97,20 @@ pub fn up(dir: &str, wan: &str, lan: &[String], ours: &[String]) -> Result<(), S
     ip(&["link", "set", NAME, "up"])
 }
 
-/// Takes the bridge apart and gives the ports back what they had.
 pub fn down(dir: &str) -> Result<(), String> {
     let saved: Saved = std::fs::read_to_string(path(dir)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     let had: Vec<String> = members();
     if saved.networkd || networkd_files().iter().any(|f| std::path::Path::new(f).exists()) {
+        let mut removed = false;
         for f in networkd_files() {
-            let _ = std::fs::remove_file(f);
+            removed |= std::fs::remove_file(f).is_ok();
         }
-        networkctl(&["reload"]);
-        // networkd doesn't delete a bridge whose file went away.
         if exists() {
             let _ = ip(&["link", "del", NAME]);
         }
-        // The ports go back to whatever networkd's other files say.
-        if !had.is_empty() {
-            let mut again = vec!["reconfigure"];
-            again.extend(had.iter().map(String::as_str));
-            networkctl(&again);
+        for args in teardown_calls(removed, &had) {
+            let a: Vec<&str> = args.iter().map(String::as_str).collect();
+            networkctl(&a);
         }
         let _ = std::fs::remove_file(path(dir));
         return Ok(());
@@ -153,8 +122,6 @@ pub fn down(dir: &str) -> Result<(), String> {
         ip(&["link", "del", NAME])?;
     }
     for (p, addrs) in &saved.addrs {
-        // Brings back the port's own IPv6 link address without dropping
-        // the link, which would make devices on it ask DHCP again.
         let v6 = format!("/proc/sys/net/ipv6/conf/{p}/disable_ipv6");
         let _ = std::fs::write(&v6, "1");
         let _ = std::fs::write(&v6, "0");
@@ -173,7 +140,6 @@ pub fn down(dir: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Which member port a MAC was last seen on, from the bridge's own table.
 pub fn port_of_mac(mac: &str) -> Option<String> {
     let mac = mac.to_ascii_lowercase();
     ip_json_bridge(&["-j", "fdb", "show", "br", NAME]).iter().find(|e| e["mac"].as_str().is_some_and(|m| m.eq_ignore_ascii_case(&mac)) && e["flags"].as_array().is_none_or(|f| !f.iter().any(|x| x == "self"))).and_then(|e| e["ifname"].as_str().map(String::from))
@@ -187,7 +153,6 @@ fn flag(dir: &str) -> String {
     format!("{dir}/bridge-pending")
 }
 
-/// The bridge was built by a change that isn't confirmed yet: an undo takes it apart.
 pub fn mark_pending(dir: &str) {
     let _ = std::fs::write(flag(dir), "");
 }
@@ -200,14 +165,12 @@ pub fn pending(dir: &str) -> bool {
     std::path::Path::new(&flag(dir)).exists()
 }
 
-/// MACs the bridge has learned on these ports (not its own).
 pub fn macs_on(ports: &[String]) -> Vec<String> {
     let mut out: Vec<String> = ip_json_bridge(&["-j", "fdb", "show", "br", NAME])
         .iter()
         .filter(|e| e["state"].as_str() != Some("permanent") && e["flags"].as_array().is_none_or(|f| !f.iter().any(|x| x == "self")))
         .filter(|e| e["ifname"].as_str().is_some_and(|i| ports.iter().any(|p| p == i)))
         .filter_map(|e| crate::policy::normal_mac(e["mac"].as_str()?))
-        // Group addresses (multicast and broadcast) are never one device.
         .filter(|m| u8::from_str_radix(&m[..2], 16).is_ok_and(|b| b & 1 == 0))
         .collect();
     out.sort();
@@ -219,8 +182,6 @@ fn prev_path(dir: &str) -> String {
     format!("{dir}/bridge-prev.json")
 }
 
-/// Changes which ports are in the bridge after setup. The old set is kept
-/// until the change is confirmed, so an undo can put it back.
 pub fn reshape(dir: &str, wan: &str, lan: &[String]) -> Result<(), String> {
     let want: Vec<String> = std::iter::once(wan.to_string()).chain(lan.iter().cloned()).collect();
     let had = members();
@@ -242,7 +203,6 @@ fn set_members(had: &[String], want: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Undo of `reshape`.
 pub fn unshape(dir: &str) {
     if let Some(old) = std::fs::read_to_string(prev_path(dir)).ok().and_then(|t| serde_json::from_str::<Vec<String>>(&t).ok()) {
         if exists() {
@@ -258,15 +218,82 @@ pub fn keep_shape(dir: &str) {
 
 const RUN_NET: &str = "/run/systemd/network";
 const ETC_NET: &str = "/etc/systemd/network";
-/// Sorts ahead of netplan's 10-*, and networkd uses the first file that matches.
 const FILES: [&str; 3] = ["05-foilgw-bridge.netdev", "05-foilgw-bridge.network", "05-foilgw-ports.network"];
+const PENDING: &str = "04-foilgw-pending.network";
 
-fn networkd_files() -> Vec<String> {
-    [RUN_NET, ETC_NET].iter().flat_map(|d| FILES.iter().map(move |f| format!("{d}/{f}"))).collect()
+fn teardown_calls(files_removed: bool, had: &[String]) -> Vec<Vec<String>> {
+    let mut v = vec![vec!["reload".to_string()]];
+    if !files_removed && !had.is_empty() {
+        v.push(std::iter::once("reconfigure".to_string()).chain(had.iter().cloned()).collect());
+    }
+    v
 }
 
-fn networkctl(args: &[&str]) -> bool {
-    Command::new("networkctl").args(args).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
+fn networkd_files() -> Vec<String> {
+    let mut v: Vec<String> = [RUN_NET, ETC_NET].iter().flat_map(|d| FILES.iter().map(move |f| format!("{d}/{f}"))).collect();
+    v.push(format!("{RUN_NET}/{PENDING}"));
+    v
+}
+
+pub static LOCAL_DNS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub const LOCAL_DNS_SERVER: &str = "127.0.0.1:5335";
+
+static NETWORKCTL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+const RELOAD_TRIES: u32 = 5;
+const RELOAD_WAIT_MS: u64 = 400;
+
+pub(crate) fn networkctl_failure(code: Option<i32>, stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    let text = text.trim();
+    let code = code.map_or_else(|| "killed by a signal".to_string(), |c| format!("exit {c}"));
+    if text.is_empty() { code } else { format!("{code}: {text}") }
+}
+
+fn networkctl_with(args: &[&str], run: &mut dyn FnMut(&[&str]) -> Result<(), String>, wait: std::time::Duration) -> Result<(), String> {
+    let _one_at_a_time = mutex(&NETWORKCTL);
+    let tries = if args.first() == Some(&"reload") { RELOAD_TRIES } else { 1 };
+    let mut last = String::new();
+    for n in 0..tries {
+        if n > 0 {
+            std::thread::sleep(wait);
+        }
+        match run(args) {
+            Ok(()) => return Ok(()),
+            Err(e) => last = e,
+        }
+    }
+    Err(format!("networkctl {} failed: {last}", args.join(" ")))
+}
+
+fn reload_and_apply_with(file_changed: bool, link: &str, run: &mut dyn FnMut(&[&str]) -> Result<(), String>, wait: std::time::Duration) -> Result<(), String> {
+    networkctl_with(&["reload"], run, wait)?;
+    if file_changed {
+        return Ok(());
+    }
+    networkctl_with(&["reconfigure", link], run, wait)
+}
+
+pub(crate) fn networkctl_try(args: &[&str]) -> Result<(), String> {
+    networkctl_with(args, &mut system_networkctl, std::time::Duration::from_millis(RELOAD_WAIT_MS))
+}
+
+fn system_networkctl(a: &[&str]) -> Result<(), String> {
+    let o = Command::new("networkctl").args(a).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).output().map_err(|e| format!("can't run networkctl: {e}"))?;
+    if o.status.success() { Ok(()) } else { Err(networkctl_failure(o.status.code(), &o.stderr)) }
+}
+
+fn reload_and_apply(file_changed: bool, link: &str) -> Result<(), String> {
+    reload_and_apply_with(file_changed, link, &mut system_networkctl, std::time::Duration::from_millis(RELOAD_WAIT_MS))
+}
+
+pub(crate) fn networkctl(args: &[&str]) -> bool {
+    match networkctl_try(args) {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("bridge: {e}");
+            false
+        }
+    }
 }
 
 fn listed(cmd: &str, args: &[&str]) -> String {
@@ -292,32 +319,63 @@ fn nm_conf() -> String {
     "/etc/NetworkManager/conf.d/90-foilgw.conf".into()
 }
 
-/// The DHCP client id networkd used on the WAN port, from its lease file:
-/// 01 + MAC, or ff + IAID + DUID. The bridge asks with the same one, so
-/// the router hands it the address the WAN port had.
-fn wan_client_id(wan: &str) -> Option<String> {
+pub(crate) fn wan_client_id(wan: &str) -> Option<String> {
     let idx = std::fs::read_to_string(format!("/sys/class/net/{wan}/ifindex")).ok()?;
     let lease = std::fs::read_to_string(format!("/run/systemd/netif/leases/{}", idx.trim())).ok()?;
     lease.lines().find_map(|l| l.strip_prefix("CLIENTID=")).map(|c| c.trim().to_ascii_lowercase())
 }
 
-/// What goes in the bridge's [DHCPv4] section for that client id.
-pub fn dhcp_section(client_id: Option<&str>) -> String {
+pub fn setup_dhcp(client_id: Option<&str>) -> String {
     match client_id {
         Some(c) if c.starts_with("ff") && c.len() >= 10 => match u32::from_str_radix(&c[2..10], 16) {
             Ok(iaid) => format!("ClientIdentifier=duid\nIAID={iaid}\n"),
-            Err(_) => "ClientIdentifier=mac\n".into(),
+            Err(_) => dhcp_section(),
         },
-        _ => "ClientIdentifier=mac\n".into(),
+        _ => dhcp_section(),
     }
 }
 
-/// A fixed address for the bridge, when the owner set one. Read when
-/// networkd's files are written.
+pub fn to_mac(text: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut changed = false;
+    for l in text.lines() {
+        let bare = l.trim_start_matches("# ");
+        let note = if bare.len() < l.len() { "# " } else { "" };
+        if bare.starts_with("IAID=") {
+            changed = true;
+            continue;
+        }
+        if bare.starts_with("ClientIdentifier=") && bare != "ClientIdentifier=mac" {
+            changed = true;
+            out += &format!("{note}ClientIdentifier=mac\n");
+            continue;
+        }
+        out += l;
+        out.push('\n');
+    }
+    changed.then_some(out)
+}
+
+fn ask_with_mac() {
+    let f = format!("{ETC_NET}/{}", FILES[1]);
+    let Some(new) = std::fs::read_to_string(&f).ok().and_then(|t| to_mac(&t)) else { return };
+    if std::fs::write(&f, &new).is_err() || !new.contains("DHCP=yes") {
+        return;
+    }
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        if let Err(e) = reload_and_apply(true, NAME) {
+            eprintln!("bridge: {e}");
+        }
+    });
+}
+
+pub fn dhcp_section() -> String {
+    "ClientIdentifier=mac\n".into()
+}
+
 pub static FIXED: std::sync::Mutex<Option<crate::config::Fixed>> = std::sync::Mutex::new(None);
 
-/// The bridge's own .network: DHCP (with the client id the WAN port used)
-/// or the fixed address.
 pub fn bridge_network(dhcp: &str, fixed: Option<&crate::config::Fixed>) -> String {
     let head = format!("[Match]\nName={NAME}\n\n[Network]\n");
     let common = "LinkLocalAddressing=ipv6\nIPv6AcceptRA=yes\nConfigureWithoutCarrier=yes\n";
@@ -325,62 +383,129 @@ pub fn bridge_network(dhcp: &str, fixed: Option<&crate::config::Fixed>) -> Strin
         None => format!("{head}DHCP=yes\n{common}\n[DHCPv4]\n{dhcp}RouteMetric=100\nUseMTU=yes\n"),
         Some(f) => {
             let gw = f.gateway.map(|g| format!("Gateway={g}\n")).unwrap_or_default();
-            let dns: String = f.dns.iter().map(|d| format!("DNS={d}\n")).collect();
-            // The DHCP client id stays in the file for going back to DHCP.
+            let mut dns: String = f.dns.iter().map(|d| format!("DNS={d}\n")).collect();
+            if dns.is_empty() && LOCAL_DNS.load(std::sync::atomic::Ordering::Relaxed) {
+                dns = format!("DNS={LOCAL_DNS_SERVER}\n");
+            }
             let keep: String = dhcp.lines().map(|l| format!("# {l}\n")).collect();
             format!("{head}DHCP=no\nAddress={}\n{gw}{dns}{common}\n{keep}", f.cidr())
         }
     }
 }
 
-/// The client id lines from the bridge's current .network, so a change of
-/// address keeps asking the router the same way.
-fn current_dhcp() -> Option<String> {
-    let f = FILES[1];
-    let t = std::fs::read_to_string(format!("{RUN_NET}/{f}")).or_else(|_| std::fs::read_to_string(format!("{ETC_NET}/{f}"))).ok()?;
-    let lines: String = t.lines().map(|l| l.trim_start_matches("# ")).filter(|l| l.starts_with("ClientIdentifier=") || l.starts_with("IAID=")).map(|l| format!("{l}\n")).collect();
-    (!lines.is_empty()).then_some(lines)
-}
-
-/// Gives a networkd-built bridge a new address setting. The file goes in
-/// /run, ahead of the confirmed one in /etc, until the change is kept.
-/// False when networkd doesn't own the bridge.
 pub fn networkd_address(fixed: Option<&crate::config::Fixed>) -> Result<bool, String> {
     if !networkd_owned() {
         return Ok(false);
     }
-    let dhcp = current_dhcp().unwrap_or_else(|| dhcp_section(None));
+    let dhcp = dhcp_section();
     std::fs::create_dir_all(RUN_NET).map_err(|e| format!("can't write networkd files: {e}"))?;
-    std::fs::write(format!("{RUN_NET}/{}", FILES[1]), bridge_network(&dhcp, fixed)).map_err(|e| format!("can't write networkd files: {e}"))?;
-    networkctl(&["reload"]);
-    networkctl(&["reconfigure", NAME]);
+    let file = format!("{RUN_NET}/{PENDING}");
+    let text = bridge_network(&dhcp, fixed);
+    let changed = std::fs::read_to_string(&file).ok().as_deref() != Some(text.as_str());
+    std::fs::write(&file, text).map_err(|e| format!("can't write networkd files: {e}"))?;
+    let ip = fixed.map(|f| f.ip.to_string());
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        if let Err(e) = reload_and_apply(changed, NAME) {
+            eprintln!("bridge: {e}");
+        }
+        if let Some(ip) = ip {
+            announce(&ip);
+        }
+    });
     Ok(true)
 }
 
-pub fn networkd_text(wan: &str, lan: &[String], mac: &str, client_id: Option<&str>) -> [String; 3] {
+fn announce(ip: &str) {
+    for _ in 0..20 {
+        let up = std::process::Command::new("ip").args(["-4", "-o", "addr", "show", "dev", NAME]).output().map(|o| String::from_utf8_lossy(&o.stdout).contains(&format!("inet {ip}/"))).unwrap_or(false);
+        if up {
+            let mac = std::fs::read_to_string(format!("/sys/class/net/{NAME}/address")).unwrap_or_default();
+            let mac: Vec<u8> = mac.trim().split(':').filter_map(|h| u8::from_str_radix(h, 16).ok()).collect();
+            if let (Ok(a), Ok(m)) = (ip.parse::<std::net::Ipv4Addr>(), <[u8; 6]>::try_from(mac.as_slice())) {
+                for _ in 0..3 {
+                    gratuitous_arp(&m, a);
+                    std::thread::sleep(std::time::Duration::from_millis(1000));
+                }
+            }
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
+fn garp_packet(mac: &[u8; 6], ip: std::net::Ipv4Addr, op: u8) -> Vec<u8> {
+    let mut p = vec![0u8, 1, 8, 0, 6, 4, 0, op];
+    p.extend_from_slice(mac);
+    p.extend_from_slice(&ip.octets());
+    p.extend_from_slice(if op == 2 { &[0xff; 6] } else { &[0; 6] });
+    p.extend_from_slice(&ip.octets());
+    p
+}
+
+fn gratuitous_arp(mac: &[u8; 6], ip: std::net::Ipv4Addr) {
+    let Ok(name) = std::ffi::CString::new(NAME) else { return };
+    let proto = (libc::ETH_P_ARP as u16).to_be();
+    unsafe {
+        let idx = libc::if_nametoindex(name.as_ptr());
+        if idx == 0 {
+            return;
+        }
+        let fd = libc::socket(libc::AF_PACKET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, proto as libc::c_int);
+        if fd < 0 {
+            return;
+        }
+        let mut to: libc::sockaddr_ll = std::mem::zeroed();
+        to.sll_family = libc::AF_PACKET as u16;
+        to.sll_protocol = proto;
+        to.sll_ifindex = idx as libc::c_int;
+        to.sll_halen = 6;
+        to.sll_addr[..6].copy_from_slice(&[0xff; 6]);
+        let sl = std::mem::size_of::<libc::sockaddr_ll>() as libc::socklen_t;
+        for op in [1u8, 2] {
+            let p = garp_packet(mac, ip, op);
+            libc::sendto(fd, p.as_ptr() as *const libc::c_void, p.len(), 0, &to as *const _ as *const libc::sockaddr, sl);
+        }
+        libc::close(fd);
+    }
+}
+
+fn mutex<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+
+pub fn networkd_text(wan: &str, lan: &[String], mac: &str, dhcp: &str) -> [String; 3] {
     let mac = if mac.is_empty() { String::new() } else { format!("MACAddress={mac}\n") };
     let ports: Vec<&str> = std::iter::once(wan).chain(lan.iter().map(String::as_str)).collect();
     [
         format!("# FoilGateway bridge mode.\n[NetDev]\nName={NAME}\nKind=bridge\n{mac}\n[Bridge]\nSTP=no\nForwardDelaySec=0\n"),
-        bridge_network(&dhcp_section(client_id), FIXED.lock().unwrap().as_ref()),
+        bridge_network(dhcp, mutex(&FIXED).as_ref()),
         format!("[Match]\nName={}\n\n[Network]\nBridge={NAME}\nLinkLocalAddressing=no\nDHCP=no\nIPv6AcceptRA=no\n", ports.join(" ")),
     ]
 }
 
 fn networkd_up(wan: &str, lan: &[String]) -> Result<(), String> {
     let mac = std::fs::read_to_string(format!("/sys/class/net/{wan}/address")).unwrap_or_default();
-    let text = networkd_text(wan, lan, mac.trim(), wan_client_id(wan).as_deref());
+    let text = networkd_text(wan, lan, mac.trim(), &setup_dhcp(wan_client_id(wan).as_deref()));
     std::fs::create_dir_all(RUN_NET).map_err(|e| format!("can't write networkd files: {e}"))?;
+    let _ = std::fs::remove_file(format!("{RUN_NET}/{PENDING}"));
+    let mut changed = false;
     for (f, t) in FILES.iter().zip(text.iter()) {
-        std::fs::write(format!("{RUN_NET}/{f}"), t).map_err(|e| format!("can't write networkd files: {e}"))?;
+        let fp = format!("{RUN_NET}/{f}");
+        if std::fs::read_to_string(&fp).is_ok_and(|old| old == *t) {
+            continue;
+        }
+        std::fs::write(&fp, t).map_err(|e| format!("can't write networkd files: {e}"))?;
+        changed = true;
     }
-    if !networkctl(&["reload"]) {
-        return Err("networkctl reload failed".into());
-    }
+    networkctl_try(&["reload"])?;
     let ports: Vec<String> = std::iter::once(wan.to_string()).chain(lan.iter().cloned()).collect();
-    let mut again = vec!["reconfigure"];
-    again.extend(ports.iter().map(String::as_str));
-    networkctl(&again);
+    if !changed {
+        let mut again = vec!["reconfigure"];
+        again.extend(ports.iter().map(String::as_str));
+        networkctl(&again);
+    }
     for _ in 0..50 {
         let m = members();
         if ports.iter().all(|p| m.contains(p)) {
@@ -391,8 +516,6 @@ fn networkd_up(wan: &str, lan: &[String]) -> Result<(), String> {
     Err(format!("networkd didn't put {} in {NAME}", ports.join(", ")))
 }
 
-/// The bridge is confirmed: networkd's files move to /etc so it comes back
-/// after a reboot, and NetworkManager is told to leave the ports alone for good.
 pub fn persist(dir: &str) {
     let saved: Saved = std::fs::read_to_string(path(dir)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     for f in FILES {
@@ -404,6 +527,14 @@ pub fn persist(dir: &str) {
             }
         }
     }
+    let pending = format!("{RUN_NET}/{PENDING}");
+    if let Ok(t) = std::fs::read_to_string(&pending) {
+        let _ = std::fs::create_dir_all(ETC_NET);
+        if std::fs::write(format!("{ETC_NET}/{}", FILES[1]), t).is_ok() {
+            let _ = std::fs::remove_file(&pending);
+        }
+    }
+    ask_with_mac();
     if !saved.nm.is_empty() {
         let mut names: Vec<String> = saved.nm.iter().map(|p| format!("interface-name:{p}")).collect();
         names.push(format!("interface-name:{NAME}"));
@@ -411,40 +542,101 @@ pub fn persist(dir: &str) {
     }
 }
 
-/// networkd builds this bridge itself, at boot too.
 pub fn networkd_owned() -> bool {
     networkd_files().iter().any(|f| std::path::Path::new(f).exists())
 }
 
-/// Turns br_netfilter on, which a reboot loses.
+pub struct NetLock {
+    _file: Option<std::fs::File>,
+    _guard: Option<std::sync::MutexGuard<'static, ()>>,
+}
+
+thread_local!(static NET_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+static NET_IN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub fn net_lock() -> NetLock {
+    net_lock_in(&crate::state_dir())
+}
+
+pub fn net_lock_in(dir: &str) -> NetLock {
+    if NET_DEPTH.with(|d| d.get()) > 0 {
+        NET_DEPTH.with(|d| d.set(d.get() + 1));
+        return NetLock { _file: None, _guard: None };
+    }
+    let guard = NET_IN.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = std::fs::create_dir_all(&dir);
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(format!("{dir}/net.lock")).ok().filter(|f| {
+        use std::os::fd::AsRawFd;
+        loop {
+            if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } == 0 {
+                return true;
+            }
+            if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                return false;
+            }
+        }
+    });
+    NET_DEPTH.with(|d| d.set(1));
+    NetLock { _file: file, _guard: Some(guard) }
+}
+
+impl Drop for NetLock {
+    fn drop(&mut self) {
+        NET_DEPTH.with(|d| d.set(d.get() - 1));
+    }
+}
+
 pub fn filtering() -> Result<(), String> {
+    let _l = net_lock();
+    let loaded = lan_table_loaded();
+    #[cfg(test)]
+    if let Some(ms) = std::env::var("FOILGW_TEST_FILTER_GAP_MS").ok().and_then(|v| v.parse().ok()) {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+    if loaded { filtering_off() } else { filtering_on() }
+}
+
+pub fn filtering_on_now() -> Result<(), String> {
+    let _l = net_lock();
     filtering_on()
 }
 
-// ---- the hold (B-3) ----
-//
-// A bridge with no rules loaded passes everything. So the bridge is held
-// shut (nothing forwarded between its ports) from early boot, and
-// whenever the rules or the bridge filter fail to load, until the
-// daemon's own rules are in. The hold sits in the bridge family's forward
-// hook only: the gateway's own address, its settings page, SSH and its
-// DHCP client are not forwarded traffic and keep working.
+fn filtering_off() -> Result<(), String> {
+    for f in ["bridge-nf-call-iptables", "bridge-nf-call-ip6tables"] {
+        let p = format!("/proc/sys/net/bridge/{f}");
+        if std::path::Path::new(&p).exists() {
+            std::fs::write(&p, "0").map_err(|e| format!("can't turn bridge filtering off: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+pub fn lan_table_loaded() -> bool {
+    crate::nftnl::table_exists("bridge", crate::rules::TABLE)
+}
+
+pub fn lan_table_supported() -> bool {
+    static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OK.get_or_init(|| {
+        let _ = Command::new("modprobe").args(["-a", "nf_conntrack_bridge", "nft_meta_bridge"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        let t = "foilgateway_probe";
+        let text = format!("table bridge {t}\ndelete table bridge {t}\ntable bridge {t} {{\n  chain forward {{\n    type filter hook forward priority filter; policy accept;\n    meta protocol != {{ ip, ip6 }} accept\n    ct state established,related accept\n    ct mark set ct mark or 0x1\n  }}\n}}\ndelete table bridge {t}\n");
+        crate::nft(&["-f", "-"], Some(&text)).is_ok()
+    })
+}
 
 pub const HOLD_TABLE: &str = "foilgateway_hold";
 
-/// The hold in the bridge family: every frame type, no br_netfilter needed.
 pub fn hold_text() -> String {
     format!("table bridge {HOLD_TABLE}\ndelete table bridge {HOLD_TABLE}\ntable bridge {HOLD_TABLE} {{\n  chain forward {{\n    type filter hook forward priority -300; policy drop;\n  }}\n}}\n")
 }
 
-/// For kernels without nftables' bridge family: the same hold on the inet
-/// forward hook, which sees bridged IP once br_netfilter is on.
 pub fn hold_text_inet() -> String {
     format!("table inet {HOLD_TABLE}\ndelete table inet {HOLD_TABLE}\ntable inet {HOLD_TABLE} {{\n  chain forward {{\n    type filter hook forward priority -300; policy drop;\n  }}\n}}\n")
 }
 
-/// Shuts forwarding across the bridge until `release`.
 pub fn hold() -> Result<(), String> {
+    let _l = net_lock();
     match crate::nft(&["-f", "-"], Some(&hold_text())) {
         Ok(_) => Ok(()),
         Err(e) => {
@@ -454,10 +646,10 @@ pub fn hold() -> Result<(), String> {
     }
 }
 
-/// Lets bridged traffic through again (to the daemon's rules).
 pub fn release() -> Result<(), String> {
+    let _l = net_lock();
     for fam in ["bridge", "inet"] {
-        if crate::nft(&["list", "table", fam, HOLD_TABLE], None).is_ok() {
+        if crate::nftnl::table_exists(fam, HOLD_TABLE) {
             crate::nft(&["delete", "table", fam, HOLD_TABLE], None)?;
         }
     }
@@ -465,14 +657,11 @@ pub fn release() -> Result<(), String> {
 }
 
 pub fn holding() -> bool {
-    ["bridge", "inet"].iter().any(|fam| crate::nft(&["list", "table", fam, HOLD_TABLE], None).is_ok())
+    ["bridge", "inet"].iter().any(|fam| crate::nftnl::table_exists(fam, HOLD_TABLE))
 }
 
 pub const HOLD_UNIT: &str = "foilgw-hold.service";
 
-/// The early boot unit: runs `<this binary> hold` before networkd builds
-/// the bridge. An older binary has no `hold` command, so after going back
-/// to an older version the unit fails harmlessly and holds nothing.
 pub fn hold_unit_text(exe: &str) -> String {
     format!(
         "[Unit]\nDescription=FoilGateway: hold bridged traffic until the rules load\nDefaultDependencies=no\nAfter=local-fs.target systemd-modules-load.service\nBefore=systemd-networkd.service network-pre.target\nWants=network-pre.target\n\n[Service]\nType=oneshot\nExecStart={exe} hold\n\n[Install]\nWantedBy=sysinit.target\n"
@@ -497,14 +686,21 @@ mod tests {
 
     #[test]
     fn bridge_asks_with_the_wan_ports_client_id() {
-        assert_eq!(dhcp_section(Some("ffebb18c4900020000ab11acdbe9ec0cbafbfd")), "ClientIdentifier=duid\nIAID=3954281545\n");
-        assert_eq!(dhcp_section(Some("0162f884709c72")), "ClientIdentifier=mac\n");
-        assert_eq!(dhcp_section(None), "ClientIdentifier=mac\n");
+        assert_eq!(dhcp_section(), "ClientIdentifier=mac\n", "always the MAC, so a MAC reservation matches");
+        assert_eq!(setup_dhcp(Some("ff00000007000200")), "ClientIdentifier=duid\nIAID=7\n", "setup keeps the WAN port's id");
+        assert_eq!(setup_dhcp(Some("01aabbccddeeff")), "ClientIdentifier=mac\n");
+        assert_eq!(setup_dhcp(None), "ClientIdentifier=mac\n");
+        let kept = bridge_network("ClientIdentifier=duid\nIAID=7\n", None);
+        let m = to_mac(&kept).expect("a DUID file changes");
+        assert!(m.contains("ClientIdentifier=mac\n") && !m.contains("IAID") && !m.contains("duid") && m.contains("DHCP=yes"));
+        assert!(to_mac(&m).is_none(), "already the MAC: nothing to do");
+        let fixed = "[Network]\nDHCP=no\nAddress=10.10.10.3/24\n# ClientIdentifier=duid\n# IAID=7\n";
+        assert_eq!(to_mac(fixed).unwrap(), "[Network]\nDHCP=no\nAddress=10.10.10.3/24\n# ClientIdentifier=mac\n");
     }
 
     #[test]
     fn networkd_files_name_the_ports() {
-        let t = networkd_text("eth3", &["eth2".into()], "aa:bb:cc:dd:ee:ff", None);
+        let t = networkd_text("eth3", &["eth2".into()], "aa:bb:cc:dd:ee:ff", &dhcp_section());
         assert!(t[0].contains("MACAddress=aa:bb:cc:dd:ee:ff"));
         assert!(t[2].contains("Name=eth3 eth2") && t[2].contains("Bridge=br-fgw"));
     }
@@ -516,5 +712,233 @@ mod tests {
         assert!(t.contains("DHCP=no\nAddress=10.10.10.5/24\nGateway=10.10.10.1\nDNS=9.9.9.9\n"));
         assert!(t.contains("# IAID=7"));
         assert!(bridge_network("ClientIdentifier=mac\n", None).contains("DHCP=yes"));
+    }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+
+    fn pause() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    fn sysctl() -> String {
+        std::fs::read_to_string("/proc/sys/net/bridge/bridge-nf-call-iptables").unwrap_or_default().trim().to_string()
+    }
+
+    #[test]
+    #[ignore]
+    fn filtering_matches_loaded_rules_under_races() {
+        let st = format!("/run/fgw-lock-{}", std::process::id());
+        std::env::set_var("FOILGW_STATE", &st);
+        std::env::set_var("FOILGW_TEST_FILTER_GAP_MS", "30");
+        let t = crate::rules::TABLE;
+        let load = format!("table bridge {t}\ndelete table bridge {t}\ntable bridge {t} {{\n  chain forward {{\n    type filter hook forward priority filter; policy accept;\n  }}\n}}\n");
+        let _ = Command::new("modprobe").args(["-a", "br_netfilter", "nf_conntrack_bridge", "nft_meta_bridge"]).status();
+        filtering_on().unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut hs = vec![];
+        let (l, s) = (load.clone(), stop.clone());
+        hs.push(std::thread::spawn(move || while !s.load(std::sync::atomic::Ordering::Relaxed) {
+            {
+                let _g = net_lock();
+                if let Err(e) = crate::nft(&["-f", "-"], Some(&l)).and_then(|_| filtering()) {
+                    eprintln!("lock race worker: load: {e}");
+                }
+            }
+            pause();
+        }));
+        let s2 = stop.clone();
+        hs.push(std::thread::spawn(move || while !s2.load(std::sync::atomic::Ordering::Relaxed) {
+            {
+                let _g = net_lock();
+                if let Err(e) = filtering_on_now() {
+                    eprintln!("lock race worker: on: {e}");
+                }
+                let _ = crate::nft(&["delete", "table", "bridge", crate::rules::TABLE], None);
+            }
+            pause();
+        }));
+        for _ in 0..2 {
+            let s3 = stop.clone();
+            hs.push(std::thread::spawn(move || while !s3.load(std::sync::atomic::Ordering::Relaxed) {
+                if let Err(e) = filtering() {
+                    eprintln!("lock race worker: decide: {e}");
+                }
+                pause();
+            }));
+        }
+        let mut checks = 0;
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while checks < 300 && std::time::Instant::now() < end {
+            {
+                let _g = net_lock();
+                let want = if lan_table_loaded() { "0" } else { "1" };
+                assert_eq!(sysctl(), want, "br_netfilter doesn't match the loaded rules after {checks} checks");
+                checks += 1;
+            }
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        for h in hs {
+            h.join().unwrap();
+        }
+        let _ = crate::nft(&["delete", "table", "bridge", crate::rules::TABLE], None);
+        let _ = std::fs::remove_dir_all(&st);
+        assert!(checks >= 300, "only {checks} checks ran");
+        eprintln!("lock race: {checks} checks, all consistent");
+    }
+
+    #[test]
+    fn net_lock_blocks_another_process() {
+        if let Ok(st) = std::env::var("FOILGW_TEST_LOCK_HOLD") {
+            let _g = net_lock_in(&st);
+            std::fs::write(format!("{st}/held"), "").unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            return;
+        }
+        let st = std::env::temp_dir().join(format!("fgw-lock2-{}", std::process::id())).to_string_lossy().into_owned();
+        let _ = std::fs::remove_dir_all(&st);
+        std::fs::create_dir_all(&st).unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "bridge::lock_tests::net_lock_blocks_another_process", "--test-threads", "1"])
+            .env("FOILGW_TEST_LOCK_HOLD", &st)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let t0 = std::time::Instant::now();
+        while !std::path::Path::new(&format!("{st}/held")).exists() {
+            assert!(t0.elapsed().as_secs() < 20, "the child never took the lock");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let t1 = std::time::Instant::now();
+        let g = net_lock_in(&st);
+        let waited = t1.elapsed();
+        drop(g);
+        child.wait().unwrap();
+        let _ = std::fs::remove_dir_all(&st);
+        assert!(waited.as_millis() >= 900, "took the lock after {waited:?} while another process held it");
+    }
+}
+
+#[cfg(test)]
+mod networkctl_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[test]
+    fn two_networkctl_calls_never_run_at_the_same_time() {
+        let inside = Arc::new(AtomicUsize::new(0));
+        let overlaps = Arc::new(AtomicUsize::new(0));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let threads: Vec<_> = (0..8)
+            .map(|n| {
+                let (inside, overlaps, runs) = (inside.clone(), overlaps.clone(), runs.clone());
+                std::thread::spawn(move || {
+                    let args: &[&str] = if n % 2 == 0 { &["reload"] } else { &["reconfigure", NAME] };
+                    let mut run = |_: &[&str]| -> Result<(), String> {
+                        if inside.fetch_add(1, Ordering::SeqCst) != 0 {
+                            overlaps.fetch_add(1, Ordering::SeqCst);
+                        }
+                        runs.fetch_add(1, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(15));
+                        inside.fetch_sub(1, Ordering::SeqCst);
+                        Ok(())
+                    };
+                    networkctl_with(args, &mut run, Duration::ZERO)
+                })
+            })
+            .collect();
+        for t in threads {
+            assert_eq!(t.join().unwrap(), Ok(()));
+        }
+        assert_eq!(runs.load(Ordering::SeqCst), 8);
+        assert_eq!(overlaps.load(Ordering::SeqCst), 0, "reloads collided");
+    }
+
+    #[test]
+    fn a_busy_reload_is_tried_again_and_goes_in() {
+        let mut calls = 0;
+        let mut run = |_: &[&str]| -> Result<(), String> {
+            calls += 1;
+            if calls < 3 { Err(networkctl_failure(Some(1), b"Failed to reload network settings: Device or resource busy\n")) } else { Ok(()) }
+        };
+        assert_eq!(networkctl_with(&["reload"], &mut run, Duration::ZERO), Ok(()));
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn a_reload_that_keeps_failing_names_the_exit_code_and_networkctls_own_words() {
+        let mut calls = 0u32;
+        let mut run = |_: &[&str]| -> Result<(), String> {
+            calls += 1;
+            Err(networkctl_failure(Some(1), b"Failed to reload network settings: Connection timed out\n"))
+        };
+        let e = networkctl_with(&["reload"], &mut run, Duration::ZERO).unwrap_err();
+        assert_eq!(calls, RELOAD_TRIES);
+        assert_eq!(e, "networkctl reload failed: exit 1: Failed to reload network settings: Connection timed out");
+    }
+
+    #[test]
+    fn a_link_whose_network_file_changed_is_restarted_once_by_the_reload_alone() {
+        let mut seen: Vec<String> = Vec::new();
+        let mut run = |a: &[&str]| -> Result<(), String> {
+            seen.push(a.join(" "));
+            Ok(())
+        };
+        assert_eq!(reload_and_apply_with(true, NAME, &mut run, Duration::ZERO), Ok(()));
+        assert_eq!(seen, vec!["reload"]);
+    }
+
+    #[test]
+    fn a_link_whose_network_file_is_unchanged_is_still_reconfigured() {
+        let mut seen: Vec<String> = Vec::new();
+        let mut run = |a: &[&str]| -> Result<(), String> {
+            seen.push(a.join(" "));
+            Ok(())
+        };
+        assert_eq!(reload_and_apply_with(false, NAME, &mut run, Duration::ZERO), Ok(()));
+        assert_eq!(seen, vec!["reload".to_string(), format!("reconfigure {NAME}")]);
+    }
+
+    #[test]
+    fn a_busy_reload_before_applying_is_still_tried_again() {
+        let mut calls = 0;
+        let mut run = |_: &[&str]| -> Result<(), String> {
+            calls += 1;
+            if calls < 3 { Err(networkctl_failure(Some(1), b"Failed to reload network settings: Device or resource busy
+")) } else { Ok(()) }
+        };
+        assert_eq!(reload_and_apply_with(true, NAME, &mut run, Duration::ZERO), Ok(()));
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn a_bridge_teardown_that_removed_its_files_only_reloads_so_dhcp_is_not_restarted_twice() {
+        let had = vec!["eth2".to_string(), "eth3".to_string()];
+        assert_eq!(teardown_calls(true, &had), vec![vec!["reload".to_string()]]);
+    }
+
+    #[test]
+    fn a_bridge_teardown_with_no_files_to_remove_still_reconfigures_the_former_members() {
+        let had = vec!["eth2".to_string(), "eth3".to_string()];
+        assert_eq!(teardown_calls(false, &had), vec![vec!["reload".to_string()], vec!["reconfigure".to_string(), "eth2".to_string(), "eth3".to_string()]]);
+        assert_eq!(teardown_calls(false, &[]), vec![vec!["reload".to_string()]]);
+    }
+
+    #[test]
+    fn other_networkctl_commands_run_once() {
+        let mut calls = 0;
+        let mut run = |_: &[&str]| -> Result<(), String> {
+            calls += 1;
+            Err(networkctl_failure(None, b""))
+        };
+        let e = networkctl_with(&["reconfigure", "eth0"], &mut run, Duration::ZERO).unwrap_err();
+        assert_eq!(calls, 1);
+        assert_eq!(e, "networkctl reconfigure eth0 failed: killed by a signal");
+        assert_eq!(networkctl_failure(Some(4), b"  \n"), "exit 4");
     }
 }

@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-# How long a Send Test to Jarvis takes to arrive while other destinations
-# are failing. Usage (in fgw-lap): latency120.py URL STATE
 import http.client, json, ssl, sys, time, urllib.parse
 URL, ST = sys.argv[1:3]; u = urllib.parse.urlparse(URL); CTX = ssl._create_unverified_context()
 def call(m, p, b=None, ck=None):

@@ -1,5 +1,3 @@
-// 1.2.0 round 3: in Add User, ticking an action ticks its view and locks it; unticking unlocks.
-// Usage (in fgw-lap): node lock120.cjs URL OUTDIR
 const puppeteer = require("puppeteer-core");
 const path = require("path"), fs = require("fs");
 const [base, out] = process.argv.slice(2);
@@ -23,10 +21,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     await click(a); const on = await st(v);
     if (a === "speed_run") await p.screenshot({ path: path.join(out, "landing", "add-user-speed-run-locks-view.png") });
     await click(a); const off = await st(v);
-    if (off.checked) await click(v); // leave it clean for the next pair
+    if (off.checked) await click(v);
     res.push({ action: a, view: v, ticked: on, unticked: off, pass: on.checked && on.disabled && !off.disabled });
   }
-  // Both list actions hold Firewall view; one unticked still holds it.
   await click("block_list"); await click("allow_list"); await click("block_list");
   const held = await st("firewall_view"); await click("allow_list"); const freed = await st("firewall_view");
   res.push({ action: "block_list+allow_list, untick one", view: "firewall_view", held, freed, pass: held.checked && held.disabled && !freed.disabled });

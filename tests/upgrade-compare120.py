@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-# Compares what snap120.py saved under 1.1.2 and under 1.2.0 on the same
-# state. Usage: upgrade-compare120.py STATE before.json after.json
 import json, sys
 st, a, b = sys.argv[1:4]
 A, B = json.load(open(a)), json.load(open(b))

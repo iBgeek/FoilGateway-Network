@@ -1,9 +1,4 @@
 #!/usr/bin/env python3
-# 1.2.0 Users, permissions, keys, notifications and alert clearing against
-# the running gateway, run from the laptop namespace (fgw-lap).
-# Usage: api120.py URL STATE_DIR OUT.json
-# Secrets (keys, signing secrets) go only to STATE_DIR/secrets/, never to
-# stdout or OUT.json.
 import hashlib, hmac, http.client, json, os, re, ssl, sys, time, urllib.parse
 URL, ST, OUT = sys.argv[1:4]
 HOST = urllib.parse.urlparse(URL).hostname
@@ -46,7 +41,6 @@ s, ADM = login("admin", PW)
 check("admin signs in (session)", s == 200 and ADM, s)
 def adm(method, path, body=None): return call(method, path, body, cookie=ADM)
 
-# ---------- reference ----------
 s, ref, _, _ = adm("GET", "/api/reference")
 PERMS = [p["id"] for p in ref["perms"]]
 WANT = ["status", "devices", "alerts", "log", "firewall_view", "speed_view", "updates_view", "device_actions", "block_list", "allow_list", "handle_alerts", "speed_run", "updates_check"]
@@ -54,7 +48,6 @@ check("13 permission ids, in order", PERMS == WANT, PERMS)
 ROUTES = [(r["method"], r["path"], r["needs"]) for r in ref["routes"]]
 check("/api/reference lists routes", s == 200 and len(ROUTES) >= 20, len(ROUTES))
 
-# ---------- users ----------
 def save_user(name, role, perms, web, api, password="", old=""):
     return adm("POST", "/api/users", {"action": "save", "old_name": old, "name": name, "role": role, "perms": perms, "web": web, "api": api, "password": password})
 def new_key(name):
@@ -69,7 +62,6 @@ for p in PERMS:
     KEYS[n] = k; save_secret("key-" + n, k or "")
     if not (s == 200 and s2 == 200 and k and re.fullmatch(r"fgk_[0-9a-f]{64}", k)):
         check("make user and key " + n, False, (s, s2))
-# Each action brings the view it is used from (1.2.0 round 3).
 IMPLIED = [("speed_run", "speed_view"), ("updates_check", "updates_view"), ("handle_alerts", "status"), ("device_actions", "devices"),
            ("block_list", "firewall_view"), ("allow_list", "firewall_view"), ("alerts", "devices"), ("alerts", "firewall_view")]
 HAS = {p: {p} | {v for a, v in IMPLIED if a == p} for p in PERMS}
@@ -86,7 +78,6 @@ check("users.json is mode 600", (os.stat(ST + "/users.json").st_mode & 0o777) ==
 s, uv, _, raw = adm("GET", "/api/users")
 check("GET /api/users never shows hash or key", s == 200 and b"argon2" not in raw and b"key_hash" not in raw and not any(k.encode() in raw for k in KEYS.values()))
 
-# ---------- permission matrix ----------
 CMAC = open(ST + "/device.txt").read().split()[-1] if os.path.exists(ST + "/device.txt") else ""
 s, dv, _, _ = adm("GET", "/api/devices")
 MAC = (dv.get("devices") or [{}])[0].get("mac", "aa:bb:cc:dd:ee:ff")
@@ -102,7 +93,6 @@ def body_for(m, p):
         ("POST", "/api/speed-test"): {"action": "cancel"},
         ("POST", "/api/updates/check"): {},
     }.get((m, p), None if m == "GET" else {})
-# Admin-only probes: none of these may open to a Custom user.
 ADMIN_ONLY = [("GET", "/api/settings", None), ("GET", "/api/users", None), ("GET", "/api/notify", None), ("GET", "/api/certs", None), ("GET", "/api/coach", None),
               ("GET", "/api/made-up", None), ("POST", "/api/settings", {"action": "nothing"}), ("POST", "/api/users", {"action": "nothing"}),
               ("POST", "/api/notify", {"action": "nothing"}), ("POST", "/api/firewall", {}), ("POST", "/api/list", {"list": "other"}),
@@ -124,7 +114,6 @@ for p in PERMS:
             ok = (st not in (401, 403)) if allowed else st == 403
             matrix.setdefault(n, {})[f"{via} {m} {path} needs={needs}"] = st
             if not ok: bad_cells.append(f"{n} {via} {m} {path} -> {st} (allowed={allowed})")
-    # The list's other side: block_list can't add to the allow list, and the reverse.
     if p in ("block_list", "allow_list"):
         other = "white" if p == "block_list" else "black"
         st = call("POST", "/api/list", {"list": other, "add": "203.0.113.10"}, key=KEYS[n])[0]
@@ -137,16 +126,13 @@ for p in PERMS:
 cells = sum(len(v) for v in matrix.values())
 check(f"permission matrix: {len(PERMS)} users x (key + web session) x {len(ROUTES)} listed + {len(ADMIN_ONLY)} admin-only calls", not bad_cells, f"{cells} calls; bad: {bad_cells[:10]}")
 json.dump(matrix, open(os.path.dirname(OUT) + "/perm-matrix.json", "w"), indent=1)
-# A change made with a key waits for a confirm; the key can send it (fixed in this run: was 404).
 s1 = call("POST", "/api/list", {"list": "black", "add": "198.51.100.250"}, key=KEYS["p_block_list"])[0]
 s2, cj, _, _ = call("POST", "/api/confirm", {}, key=KEYS["p_block_list"])
 s3, lg, _, _ = adm("GET", "/api/log?q=" + urllib.parse.quote("Kept: added 198.51.100.250") + "&limit=5")
 check("key change + POST /api/confirm with the key: kept", s1 == 200 and s2 == 200 and (cj or {}).get("kept") is True and lg["total"] >= 1, (s1, s2, cj))
 adm("POST", "/api/list", {"list": "black", "remove": "198.51.100.250"}); adm("POST", "/api/confirm", {})
-# Clean up what the block_list user added.
 adm("POST", "/api/list", {"list": "black", "remove": "203.0.113.9"})
 
-# ---------- one user, both ways ----------
 s, j, _, _ = save_user("both", "custom", ["status", "log"], True, True, UPW); _, kb = new_key("both"); save_secret("key-both", kb)
 s, ckb = login("both", UPW)
 check("user with web + API: session and key both work", call("GET", "/api/dashboard", cookie=ckb)[0] == 200 and call("GET", "/api/dashboard", key=kb)[0] == 200 and call("GET", "/api/devices", key=kb)[0] == 403 and call("GET", "/api/devices", cookie=ckb)[0] == 403)
@@ -158,7 +144,6 @@ check("valid admin cookie + wrong key: the key decides (401)", st == 401, st)
 s, me, _, _ = call("GET", "/api/me", key=kb)
 check("/api/me via key", s == 200 and me.get("name") == "both" and me.get("admin") is False and me.get("perms") == ["status", "log"], me)
 
-# ---------- keys: replace, revoke, api off, web off ----------
 _, kb2 = new_key("both"); save_secret("key-both", kb2)
 check("New Key: the old key stops (401), the new one works", call("GET", "/api/me", key=kb, src="10.10.10.62")[0] == 401 and call("GET", "/api/me", key=kb2)[0] == 200)
 s, uv, _, _ = adm("GET", "/api/users")
@@ -179,7 +164,6 @@ check("Web off, API on: key still works", call("GET", "/api/dashboard", key=kb3)
 save_user("both", "custom", ["log"], False, True, "", old="both")
 check("Permission taken away works on the next call (403)", call("GET", "/api/dashboard", key=kb3)[0] == 403)
 
-# ---------- wrong keys and lockout (own address .61) ----------
 codes = [call("GET", "/api/me", key="fgk_" + "1" * 64, src="10.10.10.61")[0] for _ in range(6)]
 check("wrong key -> 401 five times, then 429 (sign-in lockout)", codes == [401] * 5 + [429], codes)
 s, _ = login("admin", PW, src="10.10.10.61")
@@ -188,7 +172,6 @@ check("other addresses are not locked out", call("GET", "/api/me", key=KEYS["p_s
 st = call("GET", "/api/me", raw_auth="Basic YWRtaW46eA==", src="10.10.10.63")[0]
 check("non-Bearer Authorization is treated as a wrong key", st == 401, st)
 
-# ---------- last admin, self removal, sessions, password ----------
 s, j, _, _ = save_user("admin", "custom", [], True, False, "", old="admin")
 check("last admin can't be made Custom", s == 400, (j or {}).get("error"))
 s, j, _, _ = save_user("admin", "admin", [], False, True, "", old="admin")
@@ -200,7 +183,6 @@ s, j, _, _ = save_user("admin", "custom", [], True, False, "", old="admin")
 check("an API-only admin doesn't count as the last admin", s == 400, (j or {}).get("error"))
 s, _, _, _ = adm("POST", "/api/users", {"action": "remove", "name": "admin2"})
 check("Remove another user", s == 200 and not any(u["name"] == "admin2" for u in adm("GET", "/api/users")[1]["users"]))
-# Monitoring-only and Jarvis-like users for the page tests.
 MON = ["status", "devices", "alerts", "log", "firewall_view", "speed_view", "updates_view"]
 save_user("watcher", "custom", MON, True, False, UPW)
 save_user("jarvis", "custom", MON + ["device_actions", "block_list"], True, True, UPW)
@@ -220,11 +202,9 @@ check("Short password refused", adm("POST", "/api/users", {"action": "password",
 s, j, _, _ = save_user("p_status", "custom", ["status", "bogus"], True, True, "", old="p_status")
 check("unknown permission id refused", s == 400, (j or {}).get("error"))
 check("/settings/account and /settings/users both open the page", all(call("GET", p, cookie=ADM)[0] == 200 for p in ("/settings/users", "/settings/account", "/settings/notify", "/settings/api")))
-# Refusals in the Capture Log.
 s, lg, _, _ = adm("GET", "/api/log?kind=alert&q=was+refused&limit=5")
 check("refusals are written to the Capture Log", s == 200 and lg["total"] > 0, lg["total"] if lg else None)
 
-# ---------- alerts: clear via handle_alerts key ----------
 s, d, _, _ = adm("GET", "/api/dashboard")
 al = d.get("alerts", [])
 if al:

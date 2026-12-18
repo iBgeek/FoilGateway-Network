@@ -1,19 +1,5 @@
-//! Check GitHub Releases for a newer FoilGateway Network build, download
-//! on demand, check the publisher's Ed25519 signature on SHA256SUMS
-//! (SHA256SUMS.sig), verify the files against it, install via
-//! `release::update`, and arm a rollback timer so a failed restart puts the
-//! previous slot back. An update without a valid signature is refused.
-//!
-//! The timer is a systemd transient timer armed by the old (running)
-//! binary before it installs, and it runs a copy of that old binary, so it
-//! fires even when the new build can't start at all. A sign-in on the new
-//! build (or its Updates page) keeps the update and stops the timer. The
-//! in-process watchdog is only the fallback where no timer could be armed.
-//!
-//! Never installs by itself — Check Now and Install Update are user clicks.
-//! Follows HTTPS redirects so a future transfer of the repo still works.
-
 use crate::lists;
+use crate::locks::mutex;
 use crate::release;
 use ring::digest::SHA256;
 use serde::{Deserialize, Serialize};
@@ -25,21 +11,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// Automatic check interval after a successful check.
 const CHECK_SECS: u64 = 60 * 60;
-const DOWNLOAD_CAP: u64 = 200 * 1024 * 1024; // 200 MiB per asset
-/// How long after an update someone has to sign in before it is undone.
-/// Everyone is signed out by the restart, so this is a sign-in window, not
-/// the rule-change undo timer (which can be as short as 60 s).
+const DOWNLOAD_CAP: u64 = 200 * 1024 * 1024;
 pub const UPDATE_KEEP_SECS: u64 = 600;
 const UPDATE_UNIT: &str = "foilgw-update-rollback";
 
-/// Repo URL from Cargo.toml `repository`. Empty when unset.
 pub fn repo_url() -> &'static str {
     option_env!("CARGO_PKG_REPOSITORY").unwrap_or("")
 }
 
-/// `owner/name` for the GitHub API, or empty.
 pub fn repo_slug() -> Option<&'static str> {
     let u = repo_url();
     let rest = u.strip_prefix("https://github.com/").or_else(|| u.strip_prefix("http://github.com/"))?;
@@ -56,7 +36,6 @@ pub fn latest_api_url() -> Result<String, String> {
     Ok(format!("https://api.github.com/repos/{slug}/releases/latest"))
 }
 
-/// Binary asset name for this build's CPU.
 pub fn arch_asset() -> Result<&'static str, String> {
     match std::env::consts::ARCH {
         "x86_64" => Ok("foilgw-x86_64"),
@@ -65,7 +44,6 @@ pub fn arch_asset() -> Result<&'static str, String> {
     }
 }
 
-/// Compare dotted versions. Leading `v` ignored. Returns -1 / 0 / 1.
 pub fn compare_versions(a: &str, b: &str) -> i32 {
     let parse = |s: &str| -> Vec<u64> {
         s.trim().trim_start_matches('v').split(|c| c == '.' || c == '-' || c == '+').filter_map(|p| {
@@ -85,7 +63,6 @@ pub fn compare_versions(a: &str, b: &str) -> i32 {
     0
 }
 
-/// Parse a SHA256SUMS file: `hash  name` or `hash *name` lines.
 pub fn parse_sha256sums(text: &str) -> Result<std::collections::BTreeMap<String, String>, String> {
     let mut out = std::collections::BTreeMap::new();
     for line in text.lines() {
@@ -135,15 +112,10 @@ pub fn verify_file(path: &Path, expected_hex: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The release signing public key built into this binary (PEM, from
-/// keys/release-signing.pub at build time; empty when the build had none).
 const RELEASE_PUB_PEM: &str = include_str!(concat!(env!("OUT_DIR"), "/release-signing.pub"));
 
-/// DER prefix of an Ed25519 SubjectPublicKeyInfo; the raw key follows.
 const ED25519_SPKI_PREFIX: [u8; 12] = [0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00];
 
-/// The raw 32-byte Ed25519 key from a PEM public key (as written by
-/// `openssl pkey -pubout`).
 pub fn parse_public_key_pem(pem: &str) -> Result<[u8; 32], String> {
     let item = rustls_pemfile::read_one_from_slice(pem.as_bytes())
         .map_err(|_| "The release signing key is not valid PEM.".to_string())?;
@@ -159,7 +131,6 @@ pub fn parse_public_key_pem(pem: &str) -> Result<[u8; 32], String> {
     Ok(k)
 }
 
-/// The built-in release key, or why there is none.
 pub fn release_key() -> Result<[u8; 32], String> {
     if RELEASE_PUB_PEM.trim().is_empty() {
         return Err("This copy of FoilGateway was built without the publisher's signing key, so it cannot prove an update is genuine. Nothing was installed. Install the update with the install command instead (Help → Settings → Updates).".into());
@@ -167,8 +138,6 @@ pub fn release_key() -> Result<[u8; 32], String> {
     parse_public_key_pem(RELEASE_PUB_PEM)
 }
 
-/// Check the raw 64-byte Ed25519 signature `sig` over `sums` (the exact
-/// SHA256SUMS bytes) with `key`.
 pub fn verify_sums_signature(sums: &[u8], sig: &[u8], key: &[u8; 32]) -> Result<(), String> {
     if sig.len() != 64 {
         return Err("SHA256SUMS.sig is not a valid signature. The update was not installed.".into());
@@ -178,9 +147,6 @@ pub fn verify_sums_signature(sums: &[u8], sig: &[u8], key: &[u8; 32]) -> Result<
         .map_err(|_| "The update's signature does not match the publisher's key, so it may have been tampered with. It was not installed.".to_string())
 }
 
-/// `foilgw verify-release SHA256SUMS SHA256SUMS.sig`: check a signed
-/// checksum list with the key built into this binary (install.sh uses this
-/// from an already-installed copy when openssl can't check Ed25519).
 pub fn verify_release_files(sums: &Path, sig: &Path) -> Result<(), String> {
     let key = release_key()?;
     let s = fs::read(sums).map_err(|e| format!("Couldn't read {}: {e}", sums.display()))?;
@@ -188,7 +154,6 @@ pub fn verify_release_files(sums: &Path, sig: &Path) -> Result<(), String> {
     verify_sums_signature(&s, &g, &key)
 }
 
-/// Pick the download URL for `name` from a GitHub release `assets` array.
 pub fn asset_url(assets: &[Value], name: &str) -> Result<String, String> {
     for a in assets {
         if a["name"].as_str() == Some(name) {
@@ -212,18 +177,16 @@ pub struct CheckState {
     pub bin_url: String,
     pub web_url: String,
     pub sums_url: String,
-    /// SHA256SUMS.sig; empty when the release has no signature (install refuses).
     #[serde(default)]
     pub sig_url: String,
     pub error: String,
-    /// When the last failed check happened (0 = last check succeeded).
     #[serde(default)]
     pub error_at: i64,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Progress {
-    pub phase: String, // Idle | Checking | Downloading | Verifying | Installing | Restarting | Done | Failed
+    pub phase: String,
     pub detail: String,
     pub error: String,
     pub busy: bool,
@@ -231,7 +194,6 @@ pub struct Progress {
 
 static STATE: OnceLock<Mutex<CheckState>> = OnceLock::new();
 static PROGRESS: OnceLock<Mutex<Progress>> = OnceLock::new();
-/// One updater operation (check or install) at a time.
 static BUSY: AtomicBool = AtomicBool::new(false);
 
 fn state() -> &'static Mutex<CheckState> {
@@ -241,8 +203,6 @@ fn progress() -> &'static Mutex<Progress> {
     PROGRESS.get_or_init(|| Mutex::new(Progress { phase: "Idle".into(), ..Default::default() }))
 }
 
-/// Held for the length of a check or install. Dropping it frees the slot and,
-/// unless `keep` was called, makes sure progress no longer says busy.
 struct Op {
     keep: bool,
 }
@@ -252,7 +212,6 @@ impl Op {
             .map(|_| Op { keep: false })
             .map_err(|_| "An update check or install is already running. Try again in a moment.".to_string())
     }
-    /// Install succeeded and the process is about to restart: stay busy.
     fn keep(mut self) {
         self.keep = true;
     }
@@ -263,7 +222,7 @@ impl Drop for Op {
             return;
         }
         {
-            let mut p = progress().lock().unwrap();
+            let mut p = mutex(&progress());
             if p.busy {
                 p.busy = false;
                 if p.phase != "Failed" {
@@ -275,8 +234,6 @@ impl Drop for Op {
     }
 }
 
-/// Holds the update slot for a manual Roll Back. Keep it until the process
-/// restarts; dropping it (rollback failed) frees the slot.
 pub struct RollbackSlot(#[allow(dead_code)] Op);
 pub fn begin_rollback() -> Result<RollbackSlot, String> {
     Op::begin().map(RollbackSlot)
@@ -295,17 +252,17 @@ pub fn load_state(dir: &str) {
         if let Ok(mut s) = serde_json::from_str::<CheckState>(&text) {
             s.current = release::VERSION.into();
             s.newer = compare_versions(release::VERSION, &s.latest) < 0;
-            *state().lock().unwrap() = s;
+            *mutex(&state()) = s;
         }
     }
 }
 
 fn save_state(dir: &str, s: &CheckState) {
-    let _ = fs::write(state_path(dir), serde_json::to_string_pretty(s).unwrap_or_default());
+    let _ = crate::safefile::write(&state_path(dir).to_string_lossy(), serde_json::to_string_pretty(s).unwrap_or_default().as_bytes(), false, false);
 }
 
 fn set_progress(phase: impl Into<String>, detail: impl Into<String>, error: impl Into<String>, busy: bool) {
-    let mut p = progress().lock().unwrap();
+    let mut p = mutex(&progress());
     p.phase = phase.into();
     p.detail = detail.into();
     p.error = error.into();
@@ -313,19 +270,17 @@ fn set_progress(phase: impl Into<String>, detail: impl Into<String>, error: impl
 }
 
 pub fn progress_json() -> Value {
-    let p = progress().lock().unwrap().clone();
+    let p = mutex(&progress()).clone();
     serde_json::to_value(p).unwrap_or(Value::Null)
 }
 
-/// The newer version this gateway knows about, if any. Reads memory only:
-/// no GitHub call and no change to the post-install confirm.
 pub fn available() -> Option<String> {
-    let s = state().lock().unwrap();
+    let s = mutex(&state());
     s.newer.then(|| s.latest.clone())
 }
 
 pub fn status_json(dir: &str) -> Value {
-    let s = state().lock().unwrap().clone();
+    let s = mutex(&state()).clone();
     let prev = release::previous();
     let pending = read_pending(dir);
     serde_json::json!({
@@ -350,8 +305,6 @@ pub struct PendingUpdate {
     pub from: String,
     pub to: String,
     pub deadline: i64,
-    /// True when the outside timer is armed; then it, not the in-process
-    /// watchdog, does the rollback (so the two can't both swap versions).
     #[serde(default)]
     pub timer: bool,
 }
@@ -361,8 +314,6 @@ pub fn read_pending(dir: &str) -> Option<PendingUpdate> {
     serde_json::from_str(&text).ok()
 }
 
-/// Take the pending update: only the caller whose remove succeeds gets it,
-/// so an ack, the timer and the in-process watchdog never act twice.
 pub fn take_pending(dir: &str) -> Option<PendingUpdate> {
     let p = read_pending(dir);
     if fs::remove_file(pending_path(dir)).is_ok() { p } else { None }
@@ -376,15 +327,12 @@ fn systemctl(args: &[&str]) {
     let _ = std::process::Command::new("systemctl").args(args).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
 }
 
-/// Stop the outside timer (not its service, which may be mid-rollback).
 fn stop_timer() {
     let timer = format!("{UPDATE_UNIT}.timer");
     systemctl(&["stop", &timer]);
     systemctl(&["reset-failed", &timer, &format!("{UPDATE_UNIT}.service")]);
 }
 
-/// Arm the outside rollback timer with a copy of the running (old) binary.
-/// Returns false when systemd-run isn't there or refused.
 fn arm_timer(dir: &str) -> Result<bool, String> {
     stop_timer();
     let me = std::env::current_exe().map_err(|e| format!("Could not find the running program: {e}"))?;
@@ -397,7 +345,6 @@ fn arm_timer(dir: &str) -> Result<bool, String> {
     }
     let mut cmd = std::process::Command::new("systemd-run");
     cmd.args(["--unit", UPDATE_UNIT, &format!("--on-active={UPDATE_KEEP_SECS}"), &format!("--setenv=FOILGW_STATE={dir}")]);
-    // The same install paths the service uses, when they were moved.
     for var in ["FOILGW_LIB", "FOILGW_BIN", "FOILGW_WEB", "FOILGW_CONF"] {
         if let Ok(v) = std::env::var(var) {
             cmd.arg(format!("--setenv={var}={v}"));
@@ -407,14 +354,11 @@ fn arm_timer(dir: &str) -> Result<bool, String> {
     Ok(cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().map(|s| s.success()).unwrap_or(false))
 }
 
-/// `foilgw update-watchdog`, run by the outside timer: if the update is
-/// still waiting to be kept, put the previous version back and restart.
 pub fn watchdog_fire(dir: &str) -> Result<String, String> {
     let Some(p) = take_pending(dir) else {
         return Ok("The update was kept; nothing to undo.".into());
     };
     let m = release::rollback()?;
-    // A build that kept crashing may have hit systemd's start limit.
     systemctl(&["reset-failed", "foilgw"]);
     systemctl(&["restart", "foilgw"]);
     Ok(format!("Nobody signed in within {} minutes of the update to {}, so {} was put back. {m}", UPDATE_KEEP_SECS / 60, p.to, p.from))
@@ -423,14 +367,14 @@ pub fn watchdog_fire(dir: &str) -> Result<String, String> {
 pub fn write_pending(dir: &str, from: &str, to: &str, keep_secs: u64, timer: bool) -> Result<(), String> {
     let now = unix_now();
     let p = PendingUpdate { from: from.into(), to: to.into(), deadline: now + keep_secs as i64, timer };
-    fs::write(pending_path(dir), serde_json::to_string_pretty(&p).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+    let text = serde_json::to_string_pretty(&p).map_err(|e| e.to_string())?;
+    crate::safefile::write(&pending_path(dir).to_string_lossy(), text.as_bytes(), false, false).map_err(|e| e.to_string())
 }
 
 fn unix_now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64
 }
 
-/// A failed check: what to show, and how long GitHub asked us to wait (seconds).
 #[derive(Debug)]
 pub struct CheckError {
     pub message: String,
@@ -442,19 +386,17 @@ impl From<String> for CheckError {
     }
 }
 
-/// Release-metadata request limits, separate from list/asset downloads, so a
-/// hung server cannot hold the update slot for long.
 const CHECK_CONNECT: Duration = Duration::from_secs(5);
 const CHECK_TOTAL: Duration = Duration::from_secs(20);
 #[cfg(test)]
 static TEST_TIMEOUT: Mutex<Option<Duration>> = Mutex::new(None);
 #[cfg(test)]
 pub(crate) fn set_test_timeout(d: Duration) {
-    *TEST_TIMEOUT.lock().unwrap() = Some(d);
+    *mutex(&TEST_TIMEOUT) = Some(d);
 }
 fn check_total() -> Duration {
     #[cfg(test)]
-    if let Some(d) = *TEST_TIMEOUT.lock().unwrap() {
+    if let Some(d) = *mutex(&TEST_TIMEOUT) {
         return d;
     }
     CHECK_TOTAL
@@ -467,21 +409,16 @@ fn check_agent() -> ureq::AgentBuilder {
 }
 #[cfg(test)]
 static TEST_API: Mutex<Option<(String, Vec<u8>)>> = Mutex::new(None);
-/// Test builds only: point checks at a local TLS fixture trusted through a test CA (DER).
 #[cfg(test)]
 pub(crate) fn set_test_api(url: String, ca_der: Vec<u8>) {
-    *TEST_API.lock().unwrap() = Some((url, ca_der));
+    *mutex(&TEST_API) = Some((url, ca_der));
 }
 
-/// FOILGW_UPDATE_FEED points update checks at a local test feed. Only a
-/// plain http://127.0.0.1 address is honoured, so it can't send a real
-/// gateway anywhere else.
 fn local_feed() -> Option<String> {
     let f = std::env::var("FOILGW_UPDATE_FEED").ok()?;
     loopback_http(&f).then_some(f)
 }
 
-/// http://127.0.0.1[:port]/path and nothing else (no user part, no other host).
 fn loopback_http(u: &str) -> bool {
     let Some(rest) = u.strip_prefix("http://127.0.0.1") else { return false };
     let (port, path) = match rest.find('/') {
@@ -497,7 +434,7 @@ fn api_client() -> Result<(String, ureq::Agent), String> {
         return Ok((feed, check_agent().build()));
     }
     #[cfg(test)]
-    if let Some((url, ca)) = TEST_API.lock().unwrap().clone() {
+    if let Some((url, ca)) = mutex(&TEST_API).clone() {
         let mut roots = rustls::RootCertStore::empty();
         roots.add(rustls::pki_types::CertificateDer::from(ca)).map_err(|e| e.to_string())?;
         let cfg = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::ring::default_provider()))
@@ -511,7 +448,6 @@ fn api_client() -> Result<(String, ureq::Agent), String> {
     Ok((latest_api_url()?, check_agent().build()))
 }
 
-/// Seconds GitHub asked us to wait, from Retry-After or an exhausted rate limit.
 fn wait_hint(resp: &ureq::Response) -> Option<u64> {
     if let Some(s) = resp.header("retry-after").and_then(|v| retry_after_secs(v, unix_now())) {
         return Some(s);
@@ -523,9 +459,6 @@ fn wait_hint(resp: &ureq::Response) -> Option<u64> {
     None
 }
 
-/// Retry-After as seconds: delay-seconds or an IMF-fixdate HTTP-date
-/// ("Sun, 06 Nov 1994 08:49:37 GMT"). The obsolete RFC 850 and asctime
-/// date forms are not recognised (then our own backoff applies).
 pub(crate) fn retry_after_secs(v: &str, now: i64) -> Option<u64> {
     let v = v.trim();
     if let Ok(s) = v.parse::<u64>() {
@@ -545,7 +478,6 @@ pub(crate) fn retry_after_secs(v: &str, now: i64) -> Option<u64> {
     let at = days_from_civil(y, m, d) * 86400 + t[0] * 3600 + t[1] * 60 + t[2];
     Some(at.saturating_sub(now).max(0) as u64)
 }
-/// Days since 1970-01-01 for a proleptic Gregorian date (H. Hinnant's algorithm).
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
@@ -566,7 +498,6 @@ fn civil(z: i64) -> (i64, i64, i64) {
     (yoe + era * 400 + i64::from(m <= 2), m, d)
 }
 
-/// Ask GitHub for the latest release. No state change.
 fn fetch_latest() -> Result<CheckState, CheckError> {
     let (url, agent) = api_client()?;
     let resp = match agent
@@ -605,7 +536,6 @@ fn fetch_latest() -> Result<CheckState, CheckError> {
     let bin_url = asset_url(&assets, bin_name)?;
     let web_url = asset_url(&assets, "foilgw-web.tar.gz")?;
     let sums_url = asset_url(&assets, "SHA256SUMS")?;
-    // Optional here so an unsigned release still shows as available; Install refuses it.
     let sig_url = asset_url(&assets, "SHA256SUMS.sig").unwrap_or_default();
     if local_feed().is_some() && ![&bin_url, &web_url, &sums_url].iter().all(|u| loopback_http(u)) || local_feed().is_some() && !sig_url.is_empty() && !loopback_http(&sig_url) {
         return Err(String::from("A local test feed may only point at http://127.0.0.1.").into());
@@ -627,9 +557,6 @@ fn fetch_latest() -> Result<CheckState, CheckError> {
     })
 }
 
-/// Fetch latest release metadata and store it. Does not download installers.
-/// On failure the last known release stays (so a known update stays visible)
-/// and the error is recorded.
 pub fn check_now(dir: &str) -> Result<CheckState, String> {
     check_once(dir).map_err(|e| e.message)
 }
@@ -640,7 +567,7 @@ fn check_once(dir: &str) -> Result<CheckState, CheckError> {
     match fetch_latest() {
         Ok(s) => {
             save_state(dir, &s);
-            *state().lock().unwrap() = s.clone();
+            *mutex(&state()) = s.clone();
             if s.newer {
                 crate::notify::update_available(&s.latest);
             }
@@ -648,7 +575,7 @@ fn check_once(dir: &str) -> Result<CheckState, CheckError> {
             Ok(s)
         }
         Err(e) => {
-            let mut s = state().lock().unwrap();
+            let mut s = mutex(&state());
             s.error = e.message.clone();
             s.error_at = unix_now();
             save_state(dir, &s);
@@ -659,18 +586,15 @@ fn check_once(dir: &str) -> Result<CheckState, CheckError> {
     }
 }
 
-/// Download, verify, install into slots, arm rollback pending, return Ok to restart.
 pub fn install(dir: &str) -> Result<String, String> {
     let op = Op::begin()?;
-    let s = state().lock().unwrap().clone();
+    let s = mutex(&state()).clone();
     if s.latest.is_empty() || s.bin_url.is_empty() {
         return Err("Check for updates first.".into());
     }
     if !s.newer && compare_versions(release::VERSION, &s.latest) >= 0 {
         return Err(format!("Already on {} (latest is {}).", release::VERSION, s.latest));
     }
-    // Downloads go in the gateway's own state folder, not a /tmp path
-    // another local user could make first (A-24). Only root can open it.
     let tmp = PathBuf::from(dir).join("update-tmp");
     let _ = fs::remove_dir_all(&tmp);
     {
@@ -690,7 +614,6 @@ pub fn install(dir: &str) -> Result<String, String> {
         set_progress("Failed", "", m.clone(), false);
         m
     };
-    // Refuse before downloading anything big: an unsigned release, or no key.
     if s.sig_url.is_empty() {
         return Err(fail(format!("Version {} has no signature file (SHA256SUMS.sig), so it can't be proven to come from the publisher. It was not installed.", s.latest)));
     }
@@ -733,7 +656,6 @@ pub fn install(dir: &str) -> Result<String, String> {
     })?;
 
     set_progress("Verifying", "Checking SHA256SUMS…", "", true);
-    // Parse the bytes whose signature was checked, not a second read.
     let sums_text = String::from_utf8(sums_bytes).map_err(|_| fail("SHA256SUMS is not text.".into()))?;
     let sums = parse_sha256sums(&sums_text).map_err(|e| {
         cleanup(&tmp);
@@ -754,8 +676,6 @@ pub fn install(dir: &str) -> Result<String, String> {
         })?;
     }
 
-    // A download is saved without the execute bit; the new binary has to
-    // run to be checked and installed.
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&bin_path, fs::Permissions::from_mode(0o755)).map_err(|e| {
@@ -773,9 +693,6 @@ pub fn install(dir: &str) -> Result<String, String> {
         set_progress("Failed", "", m.clone(), false);
         m
     };
-    // Armed before anything is installed, with a copy of this (old) binary,
-    // so the previous version comes back even if the new one can't start.
-    // Where no timer can be armed, the in-process watchdog is the fallback.
     let timer = arm_timer(dir).map_err(fail)?;
     if !timer {
         eprintln!("foilgw: couldn't arm the outside update rollback timer; the new build's own check is the only rollback");
@@ -787,7 +704,6 @@ pub fn install(dir: &str) -> Result<String, String> {
         fail(format!("Install failed: {e}"))
     })?;
     if let Err(e) = write_pending(dir, &from, &s.latest, UPDATE_KEEP_SECS, timer) {
-        // Without the pending file nothing would undo it, so undo it now.
         if timer {
             stop_timer();
         }
@@ -800,29 +716,22 @@ pub fn install(dir: &str) -> Result<String, String> {
     Ok(msg)
 }
 
-/// When the automatic checker runs.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Timing {
-    /// First check after start: every start (restart, rollback, new version) checks fresh.
     pub first: Duration,
-    /// After a successful check.
     pub every: Duration,
-    /// First retry after a failure; doubles each failure up to `every`.
     pub retry: Duration,
 }
 pub(crate) const TIMING: Timing = Timing { first: Duration::from_secs(5), every: Duration::from_secs(CHECK_SECS), retry: Duration::from_secs(60) };
 
-/// How long to wait before the next automatic check.
 pub(crate) fn next_delay(t: Timing, failures: u32, retry_after: Option<u64>) -> Duration {
     if failures == 0 {
         return t.every;
     }
-    // Our own backoff is capped; a wait GitHub asked for is never shortened.
     let backoff = t.retry.saturating_mul(1u32 << (failures - 1).min(16)).min(t.every);
     backoff.max(Duration::from_secs(retry_after.unwrap_or(0)))
 }
 
-/// The automatic checker. `sleep` returns false to stop (tests); the real one never stops.
 pub(crate) fn run_checks(dir: &str, t: Timing, mut sleep: impl FnMut(Duration) -> bool) {
     let mut failures = 0u32;
     let mut wait = t.first;
@@ -840,25 +749,45 @@ pub(crate) fn run_checks(dir: &str, t: Timing, mut sleep: impl FnMut(Duration) -
     }
 }
 
-/// On serve start: load state, check soon, then keep checking; watch update-pending for rollback.
 pub fn start_background(dir: String, rollback_secs: u64) {
     load_state(&dir);
-    // Watchdog for a pending update confirm.
     let d = dir.clone();
     std::thread::Builder::new().name("fg-update-watch".into()).spawn(move || {
+        let started = unix_now();
+        let mut offline = 0u32;
+        let mut last_check = 0i64;
         loop {
             std::thread::sleep(Duration::from_secs(2));
-            let Some(p) = read_pending(&d) else { continue };
-            // The outside timer does it, with the old binary.
-            if p.timer { continue; }
+            let Some(p) = read_pending(&d) else { offline = 0; continue };
             let now = unix_now();
+            if now - started >= NET_GRACE_SECS && now - last_check >= NET_EVERY_SECS {
+                last_check = now;
+                if internet_ok() {
+                    offline = 0;
+                    if SIGNED_IN.load(Ordering::SeqCst) && ack_pending(&d) {
+                        eprintln!("foilgw: update to {} kept (signed in, internet works)", p.to);
+                    }
+                } else {
+                    offline += 1;
+                    eprintln!("foilgw: no internet after the update to {} ({offline} of {NET_FAILS})", p.to);
+                    if offline >= NET_FAILS && take_pending(&d).is_some() {
+                        if p.timer { stop_timer(); }
+                        eprintln!("foilgw: update to {} lost the internet; rolling back to {}", p.to, p.from);
+                        match release::rollback() {
+                            Ok(m) => { eprintln!("foilgw: {m}"); std::process::exit(0); }
+                            Err(e) => eprintln!("foilgw: rollback after losing the internet: {e}"),
+                        }
+                    }
+                    continue;
+                }
+            }
+            if p.timer { continue; }
             if now < p.deadline { continue; }
             if take_pending(&d).is_none() { continue; }
             eprintln!("foilgw: update to {} was not confirmed in time; rolling back to {}", p.to, p.from);
             match release::rollback() {
                 Ok(m) => {
                     eprintln!("foilgw: {m}");
-                    // Exit so systemd restarts on the rolled-back binary.
                     std::process::exit(0);
                 }
                 Err(e) => eprintln!("foilgw: rollback after failed update confirm: {e}"),
@@ -878,9 +807,25 @@ pub(crate) fn start_checker(dir: String, t: Timing) {
     }).ok();
 }
 
-/// Ack that the UI reached the new build — clears the post-update rollback
-/// timer. Also used before a manual roll back, so the timer can't then
-/// swap the versions again.
+const NET_GRACE_SECS: i64 = 45;
+const NET_EVERY_SECS: i64 = 10;
+const NET_FAILS: u32 = 3;
+static SIGNED_IN: AtomicBool = AtomicBool::new(false);
+
+pub fn internet_ok() -> bool {
+    reaches_any(&std::env::var("FOILGW_NET_PROBE").unwrap_or_else(|_| "1.1.1.1:443,8.8.8.8:443,9.9.9.9:443,208.67.222.222:443".into()))
+}
+
+fn reaches_any(list: &str) -> bool {
+    list.split(',').filter_map(|a| a.trim().parse::<std::net::SocketAddr>().ok()).any(|a| std::net::TcpStream::connect_timeout(&a, Duration::from_secs(3)).is_ok())
+}
+
+pub fn signed_in_after_update(dir: &str) -> Option<bool> {
+    read_pending(dir)?;
+    SIGNED_IN.store(true, Ordering::SeqCst);
+    Some(internet_ok() && ack_pending(dir))
+}
+
 pub fn ack_pending(dir: &str) -> bool {
     match take_pending(dir) {
         Some(p) => {
@@ -893,8 +838,6 @@ pub fn ack_pending(dir: &str) -> bool {
     }
 }
 
-/// For the sign-in page, before anyone is signed in: only whether an update
-/// is waiting and how many seconds are left. No versions.
 pub fn pending_public(dir: &str) -> Value {
     match read_pending(dir) {
         Some(p) => serde_json::json!({ "pending": true, "left": (p.deadline - unix_now()).max(0) }),
@@ -905,6 +848,16 @@ pub fn pending_public(dir: &str) -> Value {
 #[cfg(test)]
 mod signing_tests {
     use super::*;
+
+    #[test]
+    fn internet_check_needs_one_answer() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let open = l.local_addr().unwrap().to_string();
+        let shut = { let x = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); x.local_addr().unwrap().to_string() };
+        assert!(reaches_any(&format!("{shut},{open}")), "one service answering is enough");
+        assert!(!reaches_any(&shut), "nothing answering is no internet");
+        assert!(!reaches_any("not-an-address"), "a bad list never counts as online");
+    }
     use ring::signature::{Ed25519KeyPair, KeyPair};
 
     fn keypair() -> Ed25519KeyPair {
@@ -951,7 +904,6 @@ mod signing_tests {
         assert_eq!(parse_public_key_pem(&pem(&raw(&k))).unwrap(), raw(&k));
         assert!(parse_public_key_pem("").is_err());
         assert!(parse_public_key_pem("-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----\n").is_err());
-        // An RSA-style or wrong-length SPKI is not an Ed25519 key.
         let mut bad = vec![0x30, 0x2b];
         bad.extend_from_slice(&[0u8; 43]);
         assert!(parse_public_key_pem(&format!("-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n", b64(&bad))).is_err());
@@ -964,7 +916,6 @@ mod signing_tests {
         fs::write(d.join("SHA256SUMS"), "x").unwrap();
         fs::write(d.join("SHA256SUMS.sig"), [0u8; 64]).unwrap();
         let r = verify_release_files(&d.join("SHA256SUMS"), &d.join("SHA256SUMS.sig"));
-        // Built without a key: refused with a plain reason. With a key: a zero signature never verifies.
         assert!(r.is_err());
         if RELEASE_PUB_PEM.trim().is_empty() {
             assert!(r.unwrap_err().contains("without the publisher's signing key"));
@@ -993,7 +944,6 @@ mod tests {
         let d = std::env::temp_dir().join(format!("fg-upd-{}", crate::auth::token()));
         fs::create_dir_all(&d).unwrap();
         let dir = d.to_str().unwrap();
-        // A pending file written by an older build has no "timer" field.
         fs::write(pending_path(dir), r#"{"from":"1","to":"2","deadline":5}"#).unwrap();
         assert!(!read_pending(dir).unwrap().timer);
         assert!(take_pending(dir).is_some());
@@ -1055,7 +1005,6 @@ mod tests {
 
     #[test]
     fn repo_slug_from_cargo() {
-        // Built with repository set in Cargo.toml for 1.0.0.
         let slug = repo_slug();
         assert!(slug.is_some(), "CARGO_PKG_REPOSITORY should be set");
         assert_eq!(slug.unwrap(), "iBgeek/FoilGateway-Network");
@@ -1067,7 +1016,6 @@ mod tests {
 
 #[cfg(test)]
 mod check_schedule {
-    //! Real HTTPS release API fixture (local TLS, test CA) plus a controlled clock for the scheduler.
     use super::*;
     use std::io::Write;
     use std::sync::Arc;
@@ -1114,7 +1062,7 @@ mod check_schedule {
                         head.push(b[0]);
                     }
                     h.fetch_add(1, Ordering::SeqCst);
-                    let (code, headers, body) = r.lock().unwrap().clone();
+                    let (code, headers, body) = mutex(&r).clone();
                     if code == 0 {
                         std::thread::sleep(Duration::from_secs(4));
                         return;
@@ -1134,19 +1082,19 @@ mod check_schedule {
         let dir = std::env::temp_dir().join(format!("fg-upd-sched-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        *state().lock().unwrap() = CheckState { current: release::VERSION.into(), ..Default::default() };
+        *mutex(&state()) = CheckState { current: release::VERSION.into(), ..Default::default() };
         set_progress("Idle", "", "", false);
         Fixture { reply, hits, dir: dir.to_string_lossy().into() }
     }
     fn not_busy() -> bool {
-        !progress().lock().unwrap().busy && !BUSY.load(Ordering::Acquire)
+        !mutex(&progress()).busy && !BUSY.load(Ordering::Acquire)
     }
 
     #[test]
     fn success_finds_newer_release_over_tls() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let f = fixture("ok");
-        *f.reply.lock().unwrap() = (200, vec![], release("v99.0.0"));
+        *mutex(&f.reply) = (200, vec![], release("v99.0.0"));
         let s = check_now(&f.dir).unwrap();
         assert!(s.newer && s.latest == "99.0.0" && s.error.is_empty());
         assert_eq!(available().as_deref(), Some("99.0.0"));
@@ -1159,7 +1107,7 @@ mod check_schedule {
     fn every_failure_clears_busy_keeps_known_update_and_records_error() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let f = fixture("fail");
-        *f.reply.lock().unwrap() = (200, vec![], release("v99.0.0"));
+        *mutex(&f.reply) = (200, vec![], release("v99.0.0"));
         check_now(&f.dir).unwrap();
         let bad_tag = release("vNEXT");
         let no_tag = serde_json::json!({"assets": []}).to_string();
@@ -1174,23 +1122,21 @@ mod check_schedule {
             (200, vec![], no_assets, "no asset"),
         ];
         for (code, headers, body, want) in cases {
-            *f.reply.lock().unwrap() = (code, headers, body);
+            *mutex(&f.reply) = (code, headers, body);
             let e = check_now(&f.dir).unwrap_err();
             assert!(e.contains(want), "{e}");
             assert!(not_busy(), "busy left set after: {e}");
-            let s = state().lock().unwrap().clone();
+            let s = mutex(&state()).clone();
             assert!(s.newer && s.latest == "99.0.0", "known update lost after: {e}");
             assert_eq!(s.error, e);
             assert!(s.error_at > 0);
-            assert_eq!(progress().lock().unwrap().phase, "Failed");
+            assert_eq!(mutex(&progress()).phase, "Failed");
         }
-        // Unreachable server.
         set_test_api("https://localhost:9/x".into(), vec![1, 2, 3]);
         assert!(check_now(&f.dir).is_err());
         assert!(not_busy());
-        // Recovery clears the error.
         let f = fixture("recover");
-        *f.reply.lock().unwrap() = (200, vec![], release("v99.0.0"));
+        *mutex(&f.reply) = (200, vec![], release("v99.0.0"));
         let s = check_now(&f.dir).unwrap();
         assert!(s.error.is_empty() && s.error_at == 0);
     }
@@ -1199,17 +1145,16 @@ mod check_schedule {
     fn retry_after_and_rate_limit_reset_are_honoured() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let f = fixture("retry");
-        *f.reply.lock().unwrap() = (429, vec![("retry-after".into(), "120".into())], "{}".into());
+        *mutex(&f.reply) = (429, vec![("retry-after".into(), "120".into())], "{}".into());
         assert_eq!(check_once(&f.dir).unwrap_err().retry_after, Some(120));
         let reset = unix_now() + 900;
-        *f.reply.lock().unwrap() = (403, vec![("x-ratelimit-remaining".into(), "0".into()), ("x-ratelimit-reset".into(), reset.to_string())], "{\"message\":\"API rate limit exceeded\"}".into());
+        *mutex(&f.reply) = (403, vec![("x-ratelimit-remaining".into(), "0".into()), ("x-ratelimit-reset".into(), reset.to_string())], "{\"message\":\"API rate limit exceeded\"}".into());
         let w = check_once(&f.dir).unwrap_err().retry_after.unwrap();
         assert!((895..=900).contains(&w), "{w}");
         let t = TIMING;
         assert_eq!(next_delay(t, 1, Some(900)), Duration::from_secs(900));
         assert_eq!(next_delay(t, 1, Some(99_999)), Duration::from_secs(99_999), "never earlier than GitHub asked");
         assert_eq!(next_delay(t, 9, None), t.every, "our own backoff is capped");
-        // HTTP-date Retry-After (IMF-fixdate).
         assert_eq!(retry_after_secs("Sun, 06 Nov 1994 08:49:37 GMT", 784111717), Some(60));
         assert_eq!(retry_after_secs("Sun, 06 Nov 1994 08:49:37 GMT", 784111800), Some(0), "past date means now");
         assert_eq!(retry_after_secs(" 45 ", 0), Some(45));
@@ -1221,7 +1166,7 @@ mod check_schedule {
             let mon = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][m as usize - 1];
             format!("{wd}, {d:02} {mon} {y} {:02}:{:02}:{:02} GMT", secs / 3600, secs / 60 % 60, secs % 60)
         };
-        *f.reply.lock().unwrap() = (503, vec![("retry-after".into(), date(unix_now() + 300))], "{}".into());
+        *mutex(&f.reply) = (503, vec![("retry-after".into(), date(unix_now() + 300))], "{}".into());
         let w = check_once(&f.dir).unwrap_err().retry_after.unwrap();
         assert!((295..=300).contains(&w), "{w}");
     }
@@ -1232,14 +1177,14 @@ mod check_schedule {
         let f = fixture("stall");
         assert_eq!((CHECK_CONNECT, CHECK_TOTAL), (Duration::from_secs(5), Duration::from_secs(20)));
         set_test_timeout(Duration::from_millis(800));
-        *f.reply.lock().unwrap() = (0, vec![], String::new()); // 0 = accept, handshake, never answer
+        *mutex(&f.reply) = (0, vec![], String::new());
         let t0 = std::time::Instant::now();
         let e = check_now(&f.dir).unwrap_err();
         let took = t0.elapsed();
         set_test_timeout(CHECK_TOTAL);
         assert!(took < Duration::from_secs(3), "{took:?} {e}");
         assert!(not_busy());
-        *f.reply.lock().unwrap() = (200, vec![], release("v1.1.1"));
+        *mutex(&f.reply) = (200, vec![], release("v1.1.1"));
         assert!(check_now(&f.dir).is_ok(), "slot free after the timeout");
     }
 
@@ -1255,7 +1200,7 @@ mod check_schedule {
         assert!(check_now(&f.dir).unwrap_err().contains("already running"));
         assert!(install(&f.dir).unwrap_err().contains("already running"));
         assert_eq!(f.hits.load(Ordering::SeqCst), hits);
-        drop(rb); // a failed rollback releases it
+        drop(rb);
         assert!(not_busy());
         assert!(check_now(&f.dir).is_ok());
     }
@@ -1264,7 +1209,7 @@ mod check_schedule {
     fn unsigned_update_is_refused_before_any_download() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let f = fixture("unsigned");
-        *f.reply.lock().unwrap() = (200, vec![], release("v99.0.0"));
+        *mutex(&f.reply) = (200, vec![], release("v99.0.0"));
         let s = check_now(&f.dir).unwrap();
         assert!(s.newer, "an unsigned release still shows as available");
         assert!(s.sig_url.is_empty());
@@ -1274,8 +1219,7 @@ mod check_schedule {
         assert!(progress_json()["error"].as_str().unwrap().contains("no signature file"));
         assert_eq!(f.hits.load(Ordering::SeqCst), hits);
         assert!(not_busy());
-        // Signed release, but this test build has no key: also refused up front.
-        *f.reply.lock().unwrap() = (200, vec![], release_with("v99.0.0", &["foilgw-x86_64", "foilgw-riscv64", "foilgw-web.tar.gz", "SHA256SUMS", "SHA256SUMS.sig"]));
+        *mutex(&f.reply) = (200, vec![], release_with("v99.0.0", &["foilgw-x86_64", "foilgw-riscv64", "foilgw-web.tar.gz", "SHA256SUMS", "SHA256SUMS.sig"]));
         let s = check_now(&f.dir).unwrap();
         assert!(s.sig_url.ends_with("/SHA256SUMS.sig"));
         if RELEASE_PUB_PEM.trim().is_empty() {
@@ -1295,7 +1239,6 @@ mod check_schedule {
         assert_eq!(f.hits.load(Ordering::SeqCst), hits, "no request while another operation runs");
         drop(held);
         assert!(check_now(&f.dir).is_ok());
-        // Install refusing early (no newer release) frees the slot again.
         assert!(install(&f.dir).is_err());
         assert!(not_busy());
     }
@@ -1304,8 +1247,7 @@ mod check_schedule {
     fn scheduler_checks_at_start_hourly_and_backs_off_on_failure() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let f = fixture("sched");
-        // Stale-looking cache from yesterday's build: still checked right after start.
-        *state().lock().unwrap() = CheckState { last_checked: unix_now() - 60, latest: "1.0.1".into(), ..Default::default() };
+        *mutex(&state()) = CheckState { last_checked: unix_now() - 60, latest: "1.0.1".into(), ..Default::default() };
         let plan: Vec<(u16, &str)> = vec![(200, "v1.0.1"), (500, ""), (500, ""), (500, ""), (200, "v99.0.0"), (200, "v99.0.0")];
         let mut waits = Vec::new();
         let mut step = 0usize;
@@ -1314,7 +1256,7 @@ mod check_schedule {
             waits.push(d);
             if step == plan.len() { return false; }
             let (code, tag) = plan[step];
-            *reply.lock().unwrap() = (code, vec![], if code == 200 { release(tag) } else { "x".into() });
+            *mutex(&reply) = (code, vec![], if code == 200 { release(tag) } else { "x".into() });
             step += 1;
             true
         });
@@ -1325,9 +1267,6 @@ mod check_schedule {
         assert!(not_busy());
     }
 
-    /// The Install Update path end to end against a local feed: check, then
-    /// install. Run by hand with FOILGW_UPDATE_FEED, FOILGW_BIN, FOILGW_LIB,
-    /// FOILGW_WEB, FOILGW_STATE and FOILGW_E2E_DIR set to a scratch root.
     #[test]
     #[ignore]
     fn e2e_install_from_local_feed() {

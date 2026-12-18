@@ -1,16 +1,4 @@
 #!/usr/bin/env bash
-# Build everything a GitHub release needs, from a clean clone, then sign it.
-#
-#   scripts/build-release.sh
-#
-# 1. scripts/regen-help.py writes the help bundle and assets/manual.html.
-# 2. Static musl binaries for x86_64 and riscv64 (cargo zigbuild; needs zig,
-#    cargo-zigbuild and `rustup target add x86_64-unknown-linux-musl
-#    riscv64gc-unknown-linux-musl`), copied to versions/<ver>/.
-# 3. foilgw-web.tar.gz from assets/.
-# 4. scripts/make-github-release.sh writes versions/<ver>/release/ and signs
-#    SHA256SUMS (see that script for the signing key).
-# TARGETS overrides the target list (space separated) for a local test.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$(pwd -P)

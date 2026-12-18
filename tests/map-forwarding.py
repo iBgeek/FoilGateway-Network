@@ -90,7 +90,6 @@ for line in sys.stdin:
        el=e.get('elem',{});pair=el.get('val',{}).get('concat',[])
        if len(pair)==2 and pair[1] in ['8.8.8.8','2606:4700::1']:total+=el.get('counter',{}).get('bytes',0)
     return total
- # A probe failure is expected in blocked cases, so avoid check=True there.
  def probe(addr):
     p=subprocess.run(['nsenter','-t',str(client),'-n',sys.executable,'-c',"import socket,sys; s=socket.create_connection((sys.argv[1],8082),timeout=.5);s.sendall(b'TEST');assert s.recv(4)==b'TEST'",addr],capture_output=True,text=True)
     return p.returncode==0
@@ -141,8 +140,6 @@ for line in sys.stdin:
      print('actual unresolved post-filter SYN records',name,count,flush=True)
     print(name,got,'observer bytes',observed(),flush=True)
  if os.environ.get('FOILGW_TEST_DETECTION'):
-  # Real RST refusals, successful handshakes then resets, and a silent target.
-  # Every endpoint is an isolated veth peer; there is no outside route.
   attempts="""import socket,sys,struct
 mode=sys.argv[1]
 for address in ['8.8.8.8','2606:4700::1']:
@@ -189,7 +186,6 @@ for v6,src,dst in [(False,'8.8.8.9','8.8.8.8'),(True,'2606:4700::2','2606:4700::
 """
   for mode in ['retransmit','distinct-isn']:
    load('allowed');in_ns(client,sys.executable,'-c',raw_syn,mode);time.sleep(.1);read_production(mode)
-  # Real late SYN-ACKs settle only matching failed attempts, not the service.
   load('allowed')
   run('nsenter','-t',str(router),'-n','nft','-f','-',input='table inet late_target {\n chain input {\n type filter hook input priority 0; policy accept; tcp dport 12101 drop;\n }\n}\n')
   initial=raw_syn.replace('40000,12099,seq,0,80,2','40000+n,12101,seq,0,80,2')
@@ -207,11 +203,9 @@ for v6,src,dst in [(False,'8.8.8.9','8.8.8.8'),(True,'2606:4700::2','2606:4700::
   in_ns(router,sys.executable,'-c',reply.replace('range(8)','range(3,8)'),'distinct-isn');time.sleep(.1);proc.stdin.write('sample\n');proc.stdin.flush();log.extend(proc.stdout.readlines());assert proc.wait(timeout=5)==0,''.join(log);(OUT/'late-success-production-reader.log').write_text(''.join(log));print('production reader/engine late-success exact flow partial/full resolution PASS',flush=True)
   in_ns(router,'nft','delete','table','inet','late_target')
   load('allowed');read_production('permission');read_production('generation')
-  # Exceed actual dynamic-set capacity; forwarding must still succeed.
   in_ns(client,sys.executable,'-c',attempts.replace("range(12 if mode=='sweep'else 8)","range(530)").replace('12000+n','20000+n'),'sweep')
   assert probe('8.8.8.8')and probe('2606:4700::1'),'full metadata cannot change verdicts'
   read_production('overflow');load('allowed');assert probe('8.8.8.8');read_production('recovered')
- # These LAN-observed link-local/multicast packets must not cross with Block IPv6 On.
  in_ns(client,'ip','-6','addr','add','fe80::2/64','dev','cpeer','nodad')
  for mode,expected in [('allowed','SEEN'),('ipv6-blocked','NONE')]:
   for dest,port in [('ff02::fb',5353),('ff02::1:3',5355),('ff02::fb',67)]:
@@ -230,14 +224,12 @@ print('SEEN'if seen else 'NONE',flush=True)
     result=capture.stdout.readline().strip();assert result==expected,(mode,dest,result)
     if mode=='ipv6-blocked':assert counters('drop_mode')>0
     print(mode,'fe80::2 ->',dest,result,flush=True)
- # DHCP infrastructure is another existing country-check exception, not a Safety free pass.
  for destination,receiver_pid,sender_pid,source,sport,dport in [('8.8.8.8',router,client,'8.8.8.9',68,67),('8.8.8.9',client,router,'8.8.8.8',67,68)]:
     load('country-blocked')
     receiver=spawn_ns(receiver_pid,"import socket,sys;s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.bind((sys.argv[1],int(sys.argv[2])));s.settimeout(1);print('READY',flush=True);print(s.recv(64).decode(),flush=True)",destination,str(dport));assert receiver.stdout.readline().strip()=='READY'
     in_ns(sender_pid,sys.executable,'-c',"import socket,sys;s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.bind((sys.argv[1],int(sys.argv[2])));s.sendto(b'DHCP-PORT-EXCEPTION',(sys.argv[3],int(sys.argv[4])))",source,str(sport),destination,str(dport))
     assert receiver.stdout.readline().strip()=='DHCP-PORT-EXCEPTION';assert observed()>0
     print('EXISTING EXCEPTION: IPv4 UDP',sport,'->',dport,'infrastructure ports bypass country list',flush=True)
- # Record the existing explicit-open-port exception; do not change its precedence.
  for addr,local in [('8.8.8.9','8.8.8.8'),('2606:4700::2','2606:4700::1')]:
     load('country-open-port')
     receiver=spawn_ns(client,"import socket,sys;s=socket.socket(socket.AF_INET6 if ':'in sys.argv[1]else socket.AF_INET,socket.SOCK_DGRAM);s.bind((sys.argv[1],8084));s.settimeout(1);print('READY',flush=True);print(s.recv(32).decode(),flush=True)",addr)
@@ -245,7 +237,6 @@ print('SEEN'if seen else 'NONE',flush=True)
     in_ns(router,sys.executable,'-c',"import socket,sys;s=socket.socket(socket.AF_INET6 if ':'in sys.argv[1]else socket.AF_INET,socket.SOCK_DGRAM);s.bind((sys.argv[2],0));s.sendto(b'OPEN-PORT',(sys.argv[1],8084))",addr,local)
     assert receiver.stdout.readline().strip()=='OPEN-PORT';assert observed()>0
     print('EXISTING EXCEPTION:',addr,'explicit router-side open UDP port accepts NEW traffic before country list',flush=True)
- # Existing sessions must re-check after a country policy generation changes.
  peer_code="""import socket,sys
 s=socket.create_connection((sys.argv[1],8082),timeout=.6);s.settimeout(.6);print('READY',flush=True)
 for line in sys.stdin:

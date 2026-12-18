@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
-# Stand-in home router for the bridge tests: DHCP (one address per MAC,
-# DNS option pointing at itself) and a DNS server that answers A queries
-# from a small table. Usage: router.py IFACE ROUTER_IP
 import socket, struct, sys, threading
 iface, router = sys.argv[1:3]
 base = router.rsplit(".", 1)[0]
 names = {"one.test": "1.1.1.1", "nine.test": "9.9.9.9", "eight.test": "8.8.8.8", "router.test": router}
 pool = {}
+resv = dict([sys.argv[3].split("=")]) if len(sys.argv) > 3 else {}
 
 def dhcp():
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -18,7 +16,7 @@ def dhcp():
         p, _ = s.recvfrom(1500)
         if len(p) < 240 or p[0] != 1:
             continue
-        opts, i, kind, cid = p[240:], 0, 0, None
+        opts, i, kind, cid, want = p[240:], 0, 0, None, None
         while i < len(opts) and opts[i] != 255:
             if opts[i] == 0:
                 i += 1; continue
@@ -26,22 +24,33 @@ def dhcp():
                 kind = opts[i + 2]
             if opts[i] == 61:
                 cid = opts[i + 2:i + 2 + opts[i + 1]].hex()
+            if opts[i] == 50 and opts[i + 1] == 4:
+                want = socket.inet_ntoa(opts[i + 2:i + 6])
             i += 2 + opts[i + 1]
         reply = {1: 2, 3: 5}.get(kind)
         if not reply:
             continue
         mac = p[28:34].hex(":")
-        addr = pool.setdefault(cid or mac, f"{base}.{100 + len(pool)}")
+        if mac in resv and cid in (None, "01" + mac.replace(":", "")):
+            addr = resv[mac]
+        else:
+            addr = pool.setdefault(cid or mac, f"{base}.{100 + len(pool)}")
+        if kind == 3:
+            want = want or (socket.inet_ntoa(p[12:16]) if p[12:16] != bytes(4) else None)
+            if want and want != addr:
+                reply = 6
         out = bytearray(p[:236])
         out[0] = 2
-        out[16:20] = socket.inet_aton(addr)
+        out[16:20] = socket.inet_aton(addr if reply != 6 else "0.0.0.0")
         out[20:24] = socket.inet_aton(router)
         out += bytes([99, 130, 83, 99, 53, 1, reply, 54, 4]) + socket.inet_aton(router)
-        out += bytes([1, 4, 255, 255, 255, 0, 3, 4]) + socket.inet_aton(router)
-        out += bytes([6, 4]) + socket.inet_aton(router)
-        out += bytes([51, 4]) + struct.pack("!I", 3600) + bytes([255])
+        if reply != 6:
+            out += bytes([1, 4, 255, 255, 255, 0, 3, 4]) + socket.inet_aton(router)
+            out += bytes([6, 4]) + socket.inet_aton(router)
+            out += bytes([51, 4]) + struct.pack("!I", 3600)
+        out += bytes([255])
         s.sendto(bytes(out), ("255.255.255.255", 68))
-        print("dhcp", {2: "offer", 5: "ack"}[reply], mac, cid, addr, flush=True)
+        print("dhcp", {2: "offer", 5: "ack", 6: "nak"}[reply], mac, cid, addr, "asked", want, flush=True)
 
 def dns():
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -54,7 +63,6 @@ def dns():
         qend = i + 5
         qname = ".".join(labels).lower()
         qtype = struct.unpack("!H", q[qend - 4:qend - 2])[0] if qend <= len(q) else 1
-        # Reverse names for leases on 10.10.10.0/24, like dnsmasq: lanpcN.lan.
         if qtype == 12 and qname.endswith(".10.10.10.in-addr.arpa") and qname.split(".")[0] != "1":
             host = b"".join(bytes([len(x)]) + x.encode() for x in ("lanpc" + qname.split(".")[0], "lan")) + b"\0"
             out = q[:2] + struct.pack("!HHHHH", 0x8580, 1, 1, 0, 0) + q[12:qend] + b"\xc0\x0c" + struct.pack("!HHIH", 12, 1, 0, len(host)) + host

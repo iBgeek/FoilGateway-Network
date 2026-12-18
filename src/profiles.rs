@@ -1,22 +1,10 @@
-//! Known kinds of device and what they need from the router side, taken
-//! only from what the maker publishes. A profile opens the device's own
-//! ports to connections from the router side (phones and computers on the
-//! router's Wi-Fi), and lets the matching discovery messages (mDNS, SSDP)
-//! through for every device. Only messages sent to a group (multicast) get
-//! through that way, never ones sent to one device.
-
 pub struct Profile {
     pub id: &'static str,
     pub name: &'static str,
-    /// What it's for, in a sentence.
     pub what: &'static str,
-    /// The maker's page the ports come from.
     pub source: &'static str,
-    /// Ports on the device itself, opened from the router side.
     pub ports: &'static [(&'static str, u16)],
-    /// Discovery ports opened for every device.
     pub discovery: &'static [(&'static str, u16)],
-    /// What it doesn't cover, when there's something.
     pub note: &'static str,
     detect: fn(&str, &str) -> bool,
 }
@@ -97,8 +85,6 @@ pub const ALL: &[Profile] = &[
     },
 ];
 
-/// HP printers name themselves "HP" and the last six hex digits of their
-/// MAC (HP3C2AF4); HP laptops and desktops don't (HP-Laptop-7).
 fn hp_printer_name(host: &str) -> bool {
     let rest = host.strip_prefix("hp").unwrap_or("");
     let rest = rest.strip_prefix('-').unwrap_or(rest);
@@ -109,8 +95,6 @@ pub fn get(id: &str) -> Option<&'static Profile> {
     ALL.iter().find(|p| p.id == id)
 }
 
-/// Profiles that fit a device, from its maker (MAC vendor) and the name it
-/// gave (DHCP, DNS or mDNS).
 pub fn for_device(vendor: &str, hostname: &str) -> Vec<&'static Profile> {
     let (v, h) = (vendor.to_lowercase(), hostname.to_lowercase());
     ALL.iter().filter(|p| (p.detect)(&v, &h)).collect()

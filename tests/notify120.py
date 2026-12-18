@@ -1,9 +1,4 @@
 #!/usr/bin/env python3
-# Notifications against the running gateway, from fgw-lap. The receiver
-# (hookrx.py) runs on the router at 10.10.10.1:8797 and writes every POST
-# to STATE/hooks.jsonl; signatures are checked here with the secrets the
-# gateway handed out (kept in STATE/secrets, never printed).
-# Usage: notify120.py URL STATE OUT.json [phase]   phase: setup (default) | check
 import hashlib, hmac, http.client, json, os, ssl, sys, time, urllib.parse, subprocess
 URL, ST, OUT = sys.argv[1:4]
 PHASE = sys.argv[4] if len(sys.argv) > 4 else "setup"
@@ -64,7 +59,6 @@ if PHASE == "setup":
     for bad in ({"name": "x", "url": "ftp://a/"}, {"name": "", "url": "http://a/"}, {"name": "jarvis", "url": "http://a/"}):
         s2, v2, _ = adm("POST", "/api/notify", dict({"action": "save", "events": []}, **bad))
         check("refused: " + json.dumps(bad), s2 == 400, (v2 or {}).get("error"))
-    # Send Test
     jid = dest("Jarvis")["id"]
     t1 = time.time()
     s, _, _ = adm("POST", "/api/notify", {"action": "test", "id": jid})
@@ -72,28 +66,23 @@ if PHASE == "setup":
     check("Send Test arrives, signature verifies", s == 200 and h and verify(h, secret("Jarvis")) == 0, h and {k: h["headers"].get(k) for k in ("x-foilgateway-event", "x-foilgateway-timestamp")})
     if h:
         b = json.loads(h["body"]); check("test body fields", set(b) >= {"gateway", "version", "event", "title", "text", "device", "at"} and b["version"] == "1.2.0", b)
-    # A settings change -> settings event (to Jarvis and Temp; Dead End retries)
     t2 = time.time()
     adm("POST", "/api/list", {"list": "black", "add": "203.0.113.50"})
     h = wait_hook(lambda h: h["headers"].get("x-foilgateway-event") == "settings" and "203.0.113.50" in h["body"] and h["path"] == "/foilgateway", 20, t2)
     check("settings event arrives at Jarvis, signature verifies", h and verify(h, secret("Jarvis")) == 0, h and json.loads(h["body"]).get("text"))
     ht = wait_hook(lambda h: h["path"] == "/temp" and "203.0.113.50" in h["body"], 20, t2)
     check("same event to a second destination signed with its own secret", ht and verify(ht, secret("Temp")) == 0 and verify(ht, secret("Jarvis")) is None)
-    # Edit: change events, secret stays the same
     s, v, _ = adm("POST", "/api/notify", {"action": "save", "id": jid, "name": "Jarvis", "url": "http://10.10.10.1:8797/foilgateway", "events": ["new_device", "look", "settings", "started"]})
     check("Edit saves without a new secret", s == 200 and "secret" not in v and dest("Jarvis")["events"] == ["new_device", "look", "settings", "started"])
-    # New Secret: old one stops verifying
     s, v, _ = adm("POST", "/api/notify", {"action": "new_secret", "id": jid})
     secret("Jarvis", v.get("secret", ""))
     t3 = time.time()
     adm("POST", "/api/notify", {"action": "test", "id": jid})
     h = wait_hook(lambda h: h["headers"].get("x-foilgateway-event") == "test" and h["path"] == "/foilgateway", 20, t3)
     check("after New Secret, messages verify with the new secret only", h and verify(h, secret("Jarvis")) == 1)
-    # Remove
     tid = dest("Temp")["id"]
     s, _, _ = adm("POST", "/api/notify", {"action": "remove", "id": tid})
     check("Remove", s == 200 and dest("Temp") is None)
-    # new_device: give the LAN client a new MAC and ask for an address again.
     t4 = time.time()
     subprocess.run(["ip", "netns", "exec", "fgw-cli", "ip", "link", "set", "c-lan", "down"])
     subprocess.run(["ip", "netns", "exec", "fgw-cli", "ip", "link", "set", "c-lan", "address", "02:12:34:56:78:9a"])
@@ -105,7 +94,6 @@ if PHASE == "setup":
     open(ST + "/device.txt", "w").write(ip + "\n")
     h = wait_hook(lambda h: h["headers"].get("x-foilgateway-event") == "new_device" and h["path"] == "/foilgateway", 60, t4)
     check("new_device event arrives, signature verifies", h and verify(h, secret("Jarvis")) == 1, h and json.loads(h["body"]).get("text"))
-    # Unreachable: Dead End shows Retrying in Recent Sends.
     time.sleep(8)
     r = [x for x in recent() if x["to"] == "Dead End"]
     check("unreachable destination: Recent Sends says retrying", r and any(x["result"] == "retrying" and x["tries"] >= 1 for x in r), r[:1] and {k: r[0][k] for k in ("result", "tries", "error")})
@@ -114,7 +102,6 @@ if PHASE == "setup":
     check("every message to Jarvis verified with one of its secrets", sigs and all(x is not None for x in sigs), f"{len(sigs)} messages")
     json.dump({"phase": PHASE, "t0": t0, "results": results, "fails": fails}, open(OUT, "w"), indent=1)
 else:
-    # After the soak: retries stop after 10 minutes.
     r = [x for x in recent() if x["to"] == "Dead End"]
     gave = [x for x in r if x["result"] == "failed"]
     check("unreachable destination: given up after 10 minutes (failed)", gave, gave[:1] and {k: gave[0][k] for k in ("tries", "at", "done_at", "error")} and {"tries": gave[0]["tries"], "secs": gave[0]["done_at"] - gave[0]["at"], "error": gave[0]["error"]})

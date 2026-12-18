@@ -1,19 +1,10 @@
-//! Named protection bundles. Owner can fine-tune any toggle after Apply.
-//! UI labels are Title Case exactly as shown in the UI.
-//!
-//! 0.7.2: named levels are Normal · FortNox only. Custom is the chip when
-//! settings drift. Legacy "home_user" / Office / Lab in saved policy map to
-//! Normal (same former Home User bundle).
-
 use crate::policy::Policy;
 use crate::rules::Mode;
 use serde::{Deserialize, Serialize};
 
-/// Named levels shown in Protection Levels. Serde ids stay snake_case.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Preset {
-    /// Everyday protection (former Home User).
     #[serde(alias = "home_user")]
     Normal,
     FortNox,
@@ -22,7 +13,6 @@ pub enum Preset {
 impl Preset {
     pub const ALL: [Preset; 2] = [Preset::Normal, Preset::FortNox];
 
-    /// Exact UI label (Title Case as shown in the UI).
     pub fn label(self) -> &'static str {
         match self {
             Preset::Normal => "Normal",
@@ -39,17 +29,13 @@ impl Preset {
 
     pub fn parse(s: &str) -> Option<Preset> {
         match s {
-            // Current ids + legacy Home User names.
             "normal" | "Normal" | "home_user" | "Home User" | "HomeUser" => Some(Preset::Normal),
-            // Retired Office / Lab used the same bundle as Home User; treat as Normal.
             "office" | "Office" | "lab" | "Lab" => Some(Preset::Normal),
             "fortnox" | "FortNox" | "fort_nox" => Some(Preset::FortNox),
             _ => None,
         }
     }
 
-    /// Bundle values this preset wants. Does not change Audit/Normal mode
-    /// except Leave-Audit → Normal forces Normal mode.
     pub fn bundle(self) -> Bundle {
         match self {
             Preset::Normal => Bundle {
@@ -62,7 +48,7 @@ impl Preset {
                 block_ipv6: false,
                 prefer_admin_lan: true,
                 white_expiry: true,
-                rdp_block_lan: false, // External blocked; LAN Remote Desktop still works
+                rdp_block_lan: false,
             },
             Preset::FortNox => Bundle {
                 mode: Mode::Normal,
@@ -70,17 +56,15 @@ impl Preset {
                 telemetry_all: true,
                 block_dot: true,
                 strict_outbound: true,
-                block_vpn: false, // VPN block OFF inside FortNox
+                block_vpn: false,
                 block_ipv6: false,
                 prefer_admin_lan: true,
                 white_expiry: true,
-                rdp_block_lan: true, // FortNox: block 3389 on the home network too
+                rdp_block_lan: true,
             },
         }
     }
 
-    /// Apply this preset onto a policy. RDP stays off (new default). Mode
-    /// becomes Normal when leaving Audit via Normal.
     pub fn apply(self, pol: &mut Policy) {
         let b = self.bundle();
         pol.mode = b.mode;
@@ -93,17 +77,13 @@ impl Preset {
         pol.block_ipv6 = b.block_ipv6;
         pol.white_expiry = b.white_expiry;
         pol.preset = Some(self);
-        // RDP 3389: external (router side) always Off in presets.
-        // Normal keeps LAN Remote Desktop allowed.
-        // FortNox also blocks 3389 on the home network.
         if let Some(p) = pol.inbound.iter_mut().find(|i| i.mac.is_empty() && i.proto == "tcp" && i.port == 3389) {
             p.on = false;
             p.lan_off = b.rdp_block_lan;
         }
-        let _ = b.prefer_admin_lan; // applied via config/coach, not policy
+        let _ = b.prefer_admin_lan;
     }
 
-    /// Human-readable lines of what would change vs current policy, with why-text.
     pub fn diff(self, pol: &Policy) -> Vec<DiffLine> {
         let b = self.bundle();
         let mut out = Vec::new();
@@ -165,7 +145,6 @@ impl Preset {
         out
     }
 
-    /// True when every bundled toggle still matches this preset.
     pub fn matches(self, pol: &Policy) -> bool {
         self.diff(pol).is_empty()
     }
@@ -180,8 +159,6 @@ fn mode_label(m: Mode) -> &'static str {
     }
 }
 
-/// Diff for a mode-only change. Mode Normal is the Normal protection-level lever,
-/// so callers should use Preset::Normal.diff instead when activating Normal.
 pub fn mode_diff(pol: &Policy, to: Mode) -> Vec<DiffLine> {
     if to == Mode::Normal {
         return Preset::Normal.diff(pol);
@@ -208,7 +185,6 @@ pub struct Bundle {
     pub block_ipv6: bool,
     pub prefer_admin_lan: bool,
     pub white_expiry: bool,
-    /// When true (FortNox), also block TCP 3389 from the LAN side.
     pub rdp_block_lan: bool,
 }
 
@@ -217,21 +193,17 @@ pub struct DiffLine {
     pub label: String,
     pub from: String,
     pub to: String,
-    /// Plain why-text shown in Review And Apply.
     pub why: String,
 }
 
-/// Leave-Audit lands on Normal.
 pub fn leave_audit(pol: &mut Policy) {
     Preset::Normal.apply(pol);
 }
 
-/// Active chip: named preset if it still matches, else Custom.
 pub fn chip(pol: &Policy) -> &'static str {
     match pol.preset {
         Some(p) if p.matches(pol) => p.label(),
         Some(_) | None => {
-            // Infer if an unnamed policy happens to match a bundle.
             for p in Preset::ALL {
                 if p.matches(pol) {
                     return p.label();
@@ -242,13 +214,10 @@ pub fn chip(pol: &Policy) -> &'static str {
     }
 }
 
-/// Placement of the bridge in the cable path (not Router mode).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Placement {
-    /// Modem / ONT → FoilGateway → switch.
     InternetSwitch,
-    /// Modem → router → FoilGateway → switch. Default for existing homes.
     #[default]
     RouterSwitch,
 }
@@ -305,22 +274,17 @@ impl Placement {
     }
 }
 
-/// Best Practices coach suggestion (Accept / Dismiss).
 #[derive(Clone, Debug, Serialize)]
 pub struct Suggestion {
     pub id: String,
     pub title: String,
     pub why: String,
-    /// Key/value patch for /api/firewall when Apply is pressed.
     pub patch: serde_json::Value,
     pub risky: bool,
-    /// When set, Apply is disabled — feature needs a different placement / mode.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub placement_block: Option<String>,
 }
 
-/// One wizard question with novice explanation. Skipped when already answered
-/// by current settings (skip=true).
 #[derive(Clone, Debug, Serialize)]
 pub struct CoachQuestion {
     pub id: String,
@@ -329,13 +293,11 @@ pub struct CoachQuestion {
     pub yesno: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_yes: Option<bool>,
-    /// When true, UI should skip (settings already settle this).
     pub skip: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skip_reason: Option<String>,
 }
 
-/// Build wizard questions. Skip ones already settled by mode / settings.
 pub fn coach_questions(pol: &Policy, admin_from_wan: bool) -> Vec<CoachQuestion> {
     let chip = chip(pol);
     vec![
@@ -398,8 +360,6 @@ pub fn coach_questions(pol: &Policy, admin_from_wan: bool) -> Vec<CoachQuestion>
     ]
 }
 
-/// Build suggestions from current policy + answers. Respects Normal / FortNox /
-/// Custom and skips tips already covered by what is On.
 pub fn coach_suggestions(pol: &Policy, admin_from_wan: bool, answers: &serde_json::Value) -> Vec<Suggestion> {
     let mut out = Vec::new();
     let chip_now = chip(pol);
@@ -454,7 +414,6 @@ pub fn coach_suggestions(pol: &Policy, admin_from_wan: bool, answers: &serde_jso
             placement_block: None,
         });
     }
-    // Offer FortNox only when not already there and the owner said Yes to Allows.
     if chip_now != "FortNox" && !pol.strict_outbound && answers.get("ok_with_allows").and_then(|v| v.as_bool()) == Some(true) {
         out.push(Suggestion {
             id: "strict".into(),
@@ -475,7 +434,6 @@ pub fn coach_suggestions(pol: &Policy, admin_from_wan: bool, answers: &serde_jso
             placement_block: None,
         });
     }
-    // VPN block only when they said they do NOT use a VPN, and it is Off.
     if !pol.block_vpn && answers.get("uses_vpn").and_then(|v| v.as_bool()) == Some(false) {
         out.push(Suggestion {
             id: "block_vpn".into(),
@@ -500,8 +458,6 @@ pub fn coach_suggestions(pol: &Policy, admin_from_wan: bool, answers: &serde_jso
         out.push(Suggestion {
             id: "leave_audit".into(),
             title: "Leave Audit And Apply Normal".into(),
-            // B-28 / D-15: say what Normal really turns on (no telemetry
-            // block), and warn when it also makes these pages LAN-only.
             why: if admin_from_wan && Preset::Normal.bundle().prefer_admin_lan {
                 "Turns on threat lists and whitelist expiry (the Normal level), keeps Remote Desktop blocked from outside, and makes these pages answer only from your own devices.".into()
             } else {
@@ -513,7 +469,6 @@ pub fn coach_suggestions(pol: &Policy, admin_from_wan: bool, answers: &serde_jso
         });
     }
 
-    // Wave I — stronger identity (opt-in).
     if !pol.sticky_identity {
         out.push(Suggestion {
             id: "sticky_identity".into(),
@@ -524,7 +479,16 @@ pub fn coach_suggestions(pol: &Policy, admin_from_wan: bool, answers: &serde_jso
             placement_block: None,
         });
     }
-    if !pol.deep_detect {out.push(Suggestion{id:"deep_detect".into(),title:"Turn On Deeper Detection".into(),why:"Checks unhandled forwarded TCP traffic for port sweeps and repeated connection failures. Default Off.".into(),patch:serde_json::json!({"deep_detect":true}),risky:false,placement_block:None});}
+    if !pol.deep_detect {
+        out.push(Suggestion {
+            id: "deep_detect".into(),
+            title: "Turn On Deeper Detection".into(),
+            why: "Checks unhandled forwarded TCP traffic for port sweeps and repeated connection failures. Default Off.".into(),
+            patch: serde_json::json!({ "deep_detect": true }),
+            risky: false,
+            placement_block: None,
+        });
+    }
     out
 }
 
@@ -534,7 +498,9 @@ mod tests {
 
     #[test]
     fn coach_does_not_offer_a_retired_blocked_volume_detector() {
-        let mut pol=Policy::default();pol.deep_detect=true;assert!(!coach_suggestions(&pol,false,&serde_json::json!({})).iter().any(|s|s.id=="deep_detect"));
+        let mut pol = Policy::default();
+        pol.deep_detect = true;
+        assert!(!coach_suggestions(&pol, false, &serde_json::json!({})).iter().any(|s| s.id == "deep_detect"));
     }
     #[test]
     fn labels_match_ui() {
@@ -599,7 +565,6 @@ mod tests {
         Preset::FortNox.apply(&mut p);
         assert!(p.block_dot);
         assert_eq!(chip(&p), "FortNox");
-        // Turning block_dot off while on FortNox drifts to Custom.
         p.block_dot = false;
         assert_eq!(chip(&p), "Custom");
     }
@@ -671,4 +636,13 @@ mod tests {
     }
 }
 
-#[cfg(test)]mod detection_repair_tests {use super::*;#[test]fn detection_repair_coach_restores_existing_action(){let p=Policy::default();assert!(coach_suggestions(&p,false,&serde_json::json!({})).iter().any(|s|s.id=="deep_detect"));}}
+#[cfg(test)]
+mod detection_repair_tests {
+    use super::*;
+
+    #[test]
+    fn detection_repair_coach_restores_existing_action() {
+        let p = Policy::default();
+        assert!(coach_suggestions(&p, false, &serde_json::json!({})).iter().any(|s| s.id == "deep_detect"));
+    }
+}

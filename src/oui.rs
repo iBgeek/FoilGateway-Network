@@ -1,5 +1,3 @@
-//! Maker names from the IEEE MA-L list, bundled gzipped (about 370 KB).
-
 use std::collections::HashMap;
 use std::io::Read;
 use std::sync::OnceLock;
@@ -7,7 +5,6 @@ use std::sync::OnceLock;
 static LIST: &[u8] = include_bytes!("../assets/oui.txt.gz");
 static MAP: OnceLock<HashMap<String, String>> = OnceLock::new();
 
-/// Locally administered / privacy MAC (U/L bit set). Soft sticky-name hint uses this.
 pub fn is_private(mac: &str) -> bool {
     let hex: String = mac.chars().filter(|c| c.is_ascii_hexdigit()).take(2).collect::<String>();
     u8::from_str_radix(&hex, 16).map(|b| b & 2 != 0).unwrap_or(false)
@@ -18,10 +15,6 @@ pub fn vendor(mac: &str) -> String {
     if hex.len() < 6 {
         return String::new();
     }
-    // Locally assigned addresses: phones and laptops make up one per
-    // network for privacy, but containers, virtual machines and some
-    // bridges use fixed ones, so it doesn't say "random" (C-16). Labels
-    // keep the "Private" start other code checks for.
     if is_private(mac) {
         return match hex.as_str() {
             h if h.starts_with("0242") => "Private address (Docker container)".into(),
@@ -37,9 +30,6 @@ pub fn vendor(mac: &str) -> String {
     map.get(&hex).map(|v| tidy(v)).unwrap_or_default()
 }
 
-/// The maker's name without the list's stray punctuation:
-/// "Universal Global Scientific Industrial.," becomes
-/// "Universal Global Scientific Industrial"; "ASUSTek COMPUTER INC." keeps its dot.
 pub fn tidy(v: &str) -> String {
     let mut s = v.split_whitespace().collect::<Vec<_>>().join(" ");
     loop {

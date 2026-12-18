@@ -1,21 +1,11 @@
-//! What a port is usually for, in plain words. Every line comes from the
-//! IANA service name registry or from the maker's own port list; a port
-//! that isn't here is "Unknown use", never a guess.
-//!
-//! IANA: https://www.iana.org/assignments/service-names-port-numbers/
-//! The IANA name for each line is kept so a test can check it against a
-//! copy of the registry (tests/iana-ports.csv).
-
 pub const IANA: &str = "https://www.iana.org/assignments/service-names-port-numbers/";
 pub const APPLE: &str = "https://support.apple.com/en-us/103229";
 pub const PLEX: &str = "https://support.plex.tv/articles/201543147-what-network-ports-do-i-need-to-allow-through-my-firewall/";
 
 pub struct Use {
-    /// "tcp", "udp", or "" for both.
     pub proto: &'static str,
     pub port: u16,
     pub what: &'static str,
-    /// The IANA service name, or "" for a maker's port.
     pub iana: &'static str,
     pub source: &'static str,
 }
@@ -87,7 +77,6 @@ pub fn lookup(proto: &str, port: u16) -> Option<&'static Use> {
     TABLE.iter().find(|u| u.port == port && (u.proto.is_empty() || u.proto == p))
 }
 
-/// "secure web (HTTPS)", or "Unknown use".
 pub fn purpose(proto: &str, port: u16) -> &'static str {
     lookup(proto, port).map(|u| u.what).unwrap_or(UNKNOWN)
 }
@@ -96,8 +85,6 @@ pub fn purpose(proto: &str, port: u16) -> &'static str {
 mod tests {
     use super::*;
 
-    // Every IANA line names the service IANA lists for that port and
-    // protocol (tests/iana-ports.csv is cut from the registry's CSV).
     #[test]
     fn table_matches_the_registry() {
         let csv = include_str!("../tests/iana-ports.csv");
@@ -114,7 +101,6 @@ mod tests {
                 assert!(has(u.iana, u.port, p), "{} {} is not {} at IANA", p, u.port, u.iana);
             }
         }
-        // No port listed twice for the same protocol.
         for (i, a) in TABLE.iter().enumerate() {
             for b in &TABLE[i + 1..] {
                 assert!(!(a.port == b.port && (a.proto.is_empty() || b.proto.is_empty() || a.proto == b.proto)), "{} twice", a.port);

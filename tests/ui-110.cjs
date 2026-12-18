@@ -1,4 +1,3 @@
-// Actual packaged SPA assets; fake gateway data stays in this loopback-only fixture.
 const fs=require('fs'),path=require('path'),http=require('http'),{spawn}=require('child_process'),assert=require('assert'),puppeteer=require('puppeteer-core');
 const ROOT=path.resolve(__dirname,'..'),OUT=path.resolve(process.env.OUT||path.join(ROOT,'versions/1.1.0/verification/ui'));
 const ASSETS=path.resolve(process.env.ASSET_ROOT||path.join(ROOT,'assets')),marketing=process.env.MARKETING==='1';fs.mkdirSync(OUT,{recursive:true});let stressSpeedResults=false;
@@ -9,7 +8,8 @@ f.alerts.splice(0,f.alerts.length,...f.alerts.filter(a=>a.kind==='device'));
 require(${JSON.stringify(path.join(ROOT,'tests/fixtures/marketing/server.js'))})`],{env:{...process.env,PORT:'18771'},stdio:'ignore'});
 const proxy=http.createServer((req,res)=>{
  if(req.url==='/settings'){res.setHeader('content-type','text/html');return res.end(fs.readFileSync(path.join(ASSETS,'page.html'),'utf8').replace('{title}','Network & Access').replace('{name}','settings').replace('{extra}',''));}
- const staticFiles={'/s/app.js':['app.js','application/javascript'],'/s/style.css':['style.css','text/css'],'/s/land.js':['land.js','application/javascript']};
+ const staticFiles={'/s/style.css':['style.css','text/css'],'/s/land.js':['land.js','application/javascript']};
+ if(req.url==='/s/app.js'){res.setHeader('content-type','application/javascript');const dir=path.join(ASSETS,'app');return res.end(fs.readdirSync(dir).filter(f=>f.endsWith('.js')).sort().map(f=>fs.readFileSync(path.join(dir,f),'utf8')).join(''));}
  if(staticFiles[req.url]){const [file,type]=staticFiles[req.url];res.setHeader('content-type',type);return res.end(fs.readFileSync(path.join(ASSETS,file)));}
  if(req.url.startsWith('/api/speed-test')&&req.method==='POST'){res.writeHead(403,{'content-type':'application/json'});return res.end(JSON.stringify({error:'Only an admin can run or cancel a speed test.'}));}
  if(req.url.startsWith('/api/speed-test')){res.setHeader('content-type','application/json');return res.end(JSON.stringify({state:'idle',phase:'',progress:0,running:false,last:stressSpeedResults?{download_mbps:99999.9,upload_mbps:99999.9,latency_ms:9999,at:Math.floor(Date.now()/1000)}:null,error:''}));}

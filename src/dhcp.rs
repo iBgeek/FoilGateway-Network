@@ -1,8 +1,3 @@
-//! A small DHCP client for setup, used when nothing else on the system
-//! (systemd-networkd, NetworkManager, dhclient) looks after a port.
-//! It asks with the broadcast flag set, so it works before the port has
-//! an address, and puts the lease in with `ip`, which marks it dynamic.
-
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::os::fd::FromRawFd;
 use std::time::{Duration, Instant};
@@ -19,13 +14,9 @@ pub struct Lease {
 
 const COOKIE: [u8; 4] = [99, 130, 83, 99];
 
-/// Our own fallback server's address. The client never takes a lease from it.
 pub const FALLBACK: Ipv4Addr = Ipv4Addr::new(192, 168, 30, 1);
-/// Setup addresses tried in order when no router hands out addresses: the
-/// first one whose /24 nobody on the port is using (see anyport.rs).
 pub const FALLBACKS: [Ipv4Addr; 3] = [FALLBACK, Ipv4Addr::new(172, 31, 250, 1), Ipv4Addr::new(10, 250, 30, 1)];
 
-/// One of our own setup DHCP servers' addresses.
 pub fn is_fallback(ip: Ipv4Addr) -> bool {
     FALLBACKS.contains(&ip)
 }
@@ -34,9 +25,11 @@ fn socket_on(iface: &str) -> Result<UdpSocket, String> {
     socket_port(iface, 68)
 }
 
-fn socket_port(iface: &str, port: u16) -> Result<UdpSocket, String> {
-    // SAFETY: plain socket calls on a descriptor we own; it goes into a
-    // UdpSocket straight after, which closes it.
+pub fn server_socket(iface: &str) -> Result<UdpSocket, String> {
+    socket_port(iface, 67)
+}
+
+pub(crate) fn socket_port(iface: &str, port: u16) -> Result<UdpSocket, String> {
     unsafe {
         let fd = libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0);
         if fd < 0 {
@@ -61,11 +54,11 @@ fn socket_port(iface: &str, port: u16) -> Result<UdpSocket, String> {
 
 pub fn packet(kind: u8, xid: u32, mac: &[u8; 6], want: Option<(Ipv4Addr, Ipv4Addr)>) -> Vec<u8> {
     let mut p = vec![0u8; 236];
-    p[0] = 1; // request
-    p[1] = 1; // ethernet
+    p[0] = 1;
+    p[1] = 1;
     p[2] = 6;
     p[4..8].copy_from_slice(&xid.to_be_bytes());
-    p[10] = 0x80; // answer by broadcast, we have no address yet
+    p[10] = 0x80;
     p[28..34].copy_from_slice(mac);
     p.extend_from_slice(&COOKIE);
     p.extend_from_slice(&[53, 1, kind]);
@@ -83,7 +76,6 @@ pub fn packet(kind: u8, xid: u32, mac: &[u8; 6], want: Option<(Ipv4Addr, Ipv4Add
     p
 }
 
-/// (message type, offered address, lease) from a server's answer to `xid`.
 pub fn parse(buf: &[u8], xid: u32) -> Option<(u8, Lease)> {
     if buf.len() < 240 || buf[0] != 2 || buf[4..8] != xid.to_be_bytes() || buf[236..240] != COOKIE {
         return None;
@@ -130,7 +122,6 @@ fn wait(sock: &UdpSocket, xid: u32, want: &[u8], until: Instant) -> Option<(u8, 
     None
 }
 
-/// Discover, offer, request, ack. Gives up after `secs`.
 pub fn obtain(iface: &str, mac: &[u8; 6], secs: u64) -> Result<Lease, String> {
     let sock = socket_on(iface)?;
     let to = SocketAddrV4::new(Ipv4Addr::BROADCAST, 67);
@@ -150,14 +141,9 @@ pub fn obtain(iface: &str, mac: &[u8; 6], secs: u64) -> Result<Lease, String> {
     Err(format!("no DHCP answer on {iface}"))
 }
 
-/// A tiny DHCP server for setup on a network with no router handing out
-/// addresses: .100-.199 in `server`'s /24, no gateway, no DNS. It stops as soon as
-/// `stop` is set, or by itself when another server's answer shows up on
-/// the port (then it returns true).
 pub fn serve(iface: &str, own_mac: &[u8; 6], server: Ipv4Addr, stop: &std::sync::atomic::AtomicBool) -> Result<bool, String> {
     use std::sync::atomic::Ordering;
     let sock = socket_port(iface, 67)?;
-    // Answers from other servers go to port 68; watch for them there.
     let watch = socket_on(iface).ok();
     if let Some(w) = &watch {
         w.set_nonblocking(true).ok();
@@ -189,7 +175,6 @@ fn parse_any(buf: &[u8]) -> Option<(u8, Lease)> {
     parse(buf, u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]))
 }
 
-/// Our answer to one client packet, if it gets one.
 pub fn answer(req: &[u8], own_mac: &[u8; 6], us: Ipv4Addr, given: &mut Vec<[u8; 6]>) -> Option<Vec<u8>> {
     if req.len() < 240 || req[0] != 1 || req[236..240] != COOKIE || req[28..34] == own_mac[..] {
         return None;
@@ -224,7 +209,7 @@ pub fn answer(req: &[u8], own_mac: &[u8; 6], us: Ipv4Addr, given: &mut Vec<[u8; 
     let ip = Ipv4Addr::new(a, b, c, 100 + slot as u8);
     let reply = match kind {
         1 => 2,
-        3 if server.is_some_and(|s| s != us) => return None, // took another server's offer
+        3 if server.is_some_and(|s| s != us) => return None,
         3 => {
             let ci = Ipv4Addr::new(req[12], req[13], req[14], req[15]);
             if asked.unwrap_or(ci) == ip { 5 } else { 6 }
@@ -239,7 +224,6 @@ pub fn answer(req: &[u8], own_mac: &[u8; 6], us: Ipv4Addr, given: &mut Vec<[u8; 
     p.extend_from_slice(&us.octets());
     if reply != 6 {
         p.extend_from_slice(&[1, 4, 255, 255, 255, 0, 51, 4]);
-        // Short, so computers move to the real router soon after setup.
         p.extend_from_slice(&300u32.to_be_bytes());
     }
     p.push(255);
@@ -282,10 +266,8 @@ mod tests {
         assert_eq!(parse(&ack, 5).unwrap().0, 5);
         let nak = answer(&packet(3, 6, &them, Some((Ipv4Addr::new(192, 168, 30, 150), FALLBACK))), &us, FALLBACK, &mut given).unwrap();
         assert_eq!(parse(&nak, 6).unwrap().0, 6);
-        // Our own client and requests meant for another server get nothing.
         assert!(answer(&packet(1, 7, &us, None), &us, FALLBACK, &mut given).is_none());
         assert!(answer(&packet(3, 8, &them, Some((l.ip, Ipv4Addr::new(10, 0, 0, 1)))), &us, FALLBACK, &mut given).is_none());
-        // On another setup address the pool follows it.
         let mut given = Vec::new();
         let alt = FALLBACKS[1];
         let offer = answer(&packet(1, 9, &them, None), &us, alt, &mut given).unwrap();

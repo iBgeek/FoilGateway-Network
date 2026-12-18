@@ -1,8 +1,6 @@
 #!/bin/bash
-# The whole 1.2.0 bench run, in order. Needs root. Output: V/run120.log
 set -u
 cd "$(dirname "$0")"
-# V: where the log and screenshots go; OLD: a 1.1.2 foilgw-x86_64 to upgrade from.
 V=${V:?set V to an output folder}
 ST=/tmp/fg120-run; export ST
 OLD=${OLD:?set OLD to the foilgw-x86_64 of the version to upgrade from}

@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-# Tiny DHCP server for the tests: hands out one address on one interface.
-# Usage: dhcpd.py IFACE ADDR ROUTER
 import socket, struct, sys
 iface, addr, router = sys.argv[1:4]
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)

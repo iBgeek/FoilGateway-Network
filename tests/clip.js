@@ -1,6 +1,3 @@
-// Finds text the page cuts off: anything that overflows its box or the
-// window, ellipsis, inputs and selects too narrow for their text or
-// placeholder. Used by browser.js at several window widths.
 const WIDTHS = [1440, 1024, 768, 390];
 
 function findClipped() {
@@ -34,10 +31,8 @@ function findClipped() {
       if (o && textWidth(el, o.text) > room + 1) say(el, "selected option doesn't fit");
       continue;
     }
-    // Scroll boxes that scroll (auto/scroll) are fine; overflow:hidden sideways is cut-off text.
     if (el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0 && cs.overflowX === "hidden") say(el, `overflows sideways by ${el.scrollWidth - el.clientWidth}px`);
     if (el.scrollHeight > el.clientHeight + 1 && cs.overflowY === "hidden" && el.clientHeight > 0) say(el, "cut off at the bottom");
-    // Text sticking out of a box that doesn't clip it.
     const p = el.parentElement;
     if (p && el.children.length === 0 && el.innerText && el.innerText.trim()) {
       const r = el.getBoundingClientRect(), pr = p.getBoundingClientRect();

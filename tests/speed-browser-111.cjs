@@ -1,9 +1,6 @@
-// 1.1.1 speed-test measurement correction: real Rust API routes (test build, loopback-only
-// paced endpoint) and the final static binary's Settings page, inside the private sandbox.
 const fs=require('fs'),path=require('path'),http=require('http'),{spawn}=require('child_process'),assert=require('assert'),puppeteer=require('puppeteer-core');
 const ROOT=path.resolve(__dirname,'..'),OUT=process.env.FOILGW_TEST_EVIDENCE||path.join(ROOT,'versions/1.1.1/verification/api-ui');fs.mkdirSync(OUT,{recursive:true});
 assert.equal(process.env.FOILGW_ISOLATED_API,'1','run through tests/isolated-api-browser.py');
-// Paced endpoint: 150 ms before every response's first byte, then 20 KB/s in 512-byte chunks.
 let mode='success',downloadBytes=0,uploadBytes=0,serverLog='',api,browser;const report={};
 const TTFB=150,RATE=20000;
 const measurement=http.createServer((req,res)=>{
@@ -27,7 +24,6 @@ async function finalTransfer(p,read,pid){
  o('req','-newkey','rsa:2048','-nodes','-keyout','leaf.key','-out','leaf.csr','-subj','/CN=speed.cloudflare.com');
  fs.writeFileSync(path.join(dir,'ext'),'subjectAltName=DNS:speed.cloudflare.com\n');
  o('x509','-req','-in','leaf.csr','-CA','ca.pem','-CAkey','ca.key','-CAcreateserial','-out','leaf.pem','-days','2','-extfile','ext');
- // Name only resolves inside this private mount namespace; private net namespace has no route out.
  fs.writeFileSync(path.join(dir,'hosts'),'127.0.0.1 localhost speed.cloudflare.com\n');execFileSync('mount',['--bind',path.join(dir,'hosts'),'/etc/hosts']);
  const routes=execFileSync('ip',['route','show','table','all']).toString();
  const DOWN=2_000_000,UP=1_000_000,REPLY=40;let fmode='ok',down=0,up=0,maxReq=0;
@@ -65,31 +61,26 @@ async function finalTransfer(p,read,pid){
  const waitState=async(state,ms=12000)=>{const end=Date.now()+ms;while(Date.now()<end){const r=await read();if(r.state===state&&!r.running)return r;await new Promise(r=>setTimeout(r,50));}throw new Error('state '+state+': '+JSON.stringify(await read()));};
  const rustPid=Number(fs.readFileSync(`/proc/${api.pid}/task/${api.pid}/children`,'utf8').trim().split(/\s+/)[0]);
  const resources=()=>({threads:Number(fs.readFileSync(`/proc/${rustPid}/status`,'utf8').match(/^Threads:\s+(\d+)/m)[1]),fds:fs.readdirSync(`/proc/${rustPid}/fd`).length,children:fs.readdirSync(`/proc/${rustPid}/task`).map(t=>fs.readFileSync(`/proc/${rustPid}/task/${t}/children`,'utf8').trim()).join('')});const before=resources();
- // Run, duplicate start, progress during Download, Cancel.
  mode='slowdl';await p.click('#speed-test-action');assert.equal((await read()).running,true);
  assert.equal(await p.evaluate(()=>fetch('/api/speed-test',{method:'POST',headers:{'X-FG':'1','Content-Type':'application/json'},body:JSON.stringify({action:'run'})}).then(r=>r.status)),409);
  await p.waitForFunction(()=>document.querySelector('#speed-test-action').textContent==='Cancel'&&document.querySelector('#internet-speed-test').textContent.includes('Download ·')&&document.querySelector('#internet-speed-test progress').value>=10,{timeout:10000});
  report.running=await read();await p.screenshot({path:path.join(OUT,'speed-running-1440.png')});
  await p.click('#speed-test-action');const cancelled=await waitState('cancelled');assert.equal(cancelled.last,null);mode='success';
  await p.waitForFunction(()=>document.querySelector('#internet-speed-test').textContent.includes('Test cancelled'));await p.screenshot({path:path.join(OUT,'speed-cancelled-1440.png')});
- // Complete with a slow first byte: download must reflect the paced rate, not setup.
  downloadBytes=0;await p.click('#speed-test-action');const complete=await waitState('complete');report.complete=complete;report.completeDownloadBytes=downloadBytes;
  const ratio=complete.last.download_mbps/(RATE*8/1e6);report.ratio=ratio;assert(ratio>0.75&&ratio<1.25,'download ratio '+ratio);
  assert(complete.last.latency_ms>=TTFB-10&&complete.last.latency_ms<TTFB+250,'HTTP response latency '+complete.last.latency_ms);
  await p.waitForFunction(()=>document.querySelector('#internet-speed-test').textContent.includes('Last run:'));
  const panel=await p.$eval('#internet-speed-test',e=>e.textContent);report.panelText=panel;assert(panel.includes('HTTP response latency'));assert(!/HTTP latency/.test(panel));
  await p.screenshot({path:path.join(OUT,'speed-complete-1440.png')});
- // Failure keeps the last completed result.
  mode='fail';await p.click('#speed-test-action');const failed=await waitState('failed');assert.equal(failed.last.at,complete.last.at);await p.waitForFunction(()=>document.querySelector('#internet-speed-test').textContent.includes('Test failed'));
  mode='success';await p.screenshot({path:path.join(OUT,'speed-failed-1440.png')});
  await new Promise(r=>setTimeout(r,200));const after=resources();report.resources={before,after};
  assert.equal(after.children,'','curl must be reaped');assert(after.threads<=before.threads+1,'worker threads must finish');assert(after.fds<=before.fds+2,'pipes must close');
- // Minimum supported width.
  await p.setViewport({width:390,height:900,deviceScaleFactor:1});await p.reload({waitUntil:'networkidle0'});await p.waitForFunction(()=>document.querySelector('#internet-speed-test').textContent.includes('HTTP response latency'));
  const narrow=await p.evaluate(()=>{const r=document.querySelector('#internet-speed-test');const b=r.getBoundingClientRect();return{horizontal:document.documentElement.scrollWidth>innerWidth+1,panelRight:b.right,width:innerWidth,clipped:[...r.querySelectorAll('div,span,button')].filter(e=>e.scrollWidth>e.clientWidth+1&&getComputedStyle(e).overflow!=='visible').length}});report.narrow=narrow;assert(!narrow.horizontal&&narrow.panelRight<=narrow.width+1);
  await p.$eval('#internet-speed-test',e=>e.scrollIntoView());await p.screenshot({path:path.join(OUT,'speed-complete-390.png')});
  const fixtureState=serverLog.match(/LOCAL_API_READY (\/tmp\/foilgw-api-test-[^\s]+)/)?.[1];assert(fixtureState);await stop();
- // Final static artifact: page renders the corrected labels. Run is NOT clicked (it would contact the public endpoint).
  if(process.env.FOILGW_FINAL_BINARY){
   const st='/tmp/fgw-final-111';fs.mkdirSync(st,{recursive:true});for(const n of ['gateway.conf','policy.json','users.json'])fs.copyFileSync(path.join(fixtureState,n),path.join(st,n));
   const off=serverLog.length;start(process.env.FOILGW_FINAL_BINARY,['serve'],{FOILGW_STATE:st,FOILGW_CONF:path.join(st,'gateway.conf'),FOILGW_PORT:'18843',CURL_CA_BUNDLE:'/tmp/fgw-cf-fixture/ca.pem'});await waitLog(off,'settings page on https:');
@@ -98,9 +89,7 @@ async function finalTransfer(p,read,pid){
    await p.goto('https://127.0.0.1:18843/settings',{waitUntil:'networkidle0'});await p.waitForFunction(()=>document.querySelector('#internet-speed-test')&&document.querySelector('#internet-speed-test').textContent.includes('HTTP response latency'));
    assert.equal(await p.$eval('#speed-test-action',e=>e.textContent),'Run speed test');const s=await read();assert.equal(s.state,'idle');
    const b=await p.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1);assert(!b);await p.$eval('#internet-speed-test',e=>e.scrollIntoView());await p.screenshot({path:path.join(OUT,`final-static-settings-${width}.png`)});}
-  // Packaged/embedded Help: the supported route is /s/manual.html (+ /s/help/bundle.json).
   for(const route of ['/s/manual.html','/s/help/bundle.json']){const r=await p.evaluate(u=>fetch(u).then(async r=>({status:r.status,text:await r.text()})),route);report['finalHelp '+route]={status:r.status,mentions:r.text.includes('HTTP response latency')};assert.equal(r.status,200);assert(r.text.includes('HTTP response latency'),route);}
-  // Final static transfer at production limits against a private HTTPS fixture named speed.cloudflare.com.
   const ft=await finalTransfer(p,read,rustPidOf(api.pid));report.finalTransfer=ft;
   await stop();
  }

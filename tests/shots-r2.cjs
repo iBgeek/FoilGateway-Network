@@ -1,4 +1,3 @@
-// Round 2 screenshots: Help (Settings: Users, Notifications; Daily use: Alerts), manual, dashboard alerts. 1920 and 390.
 const puppeteer = require("puppeteer-core");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 (async () => {

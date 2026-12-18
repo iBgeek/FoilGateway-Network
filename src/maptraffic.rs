@@ -1,5 +1,3 @@
-//! Fresh inet postrouting observations of bridged packets, independent of conntrack lifetime totals.
-use serde_json::Value;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
@@ -20,7 +18,6 @@ pub struct Tracker {
     last: HashMap<Key, u64>,
     current: Vec<Traffic>,
     at: Option<Instant>,
-    /// Seconds between the last two samples: `bytes` covers this long (C-13).
     secs: f64,
 }
 
@@ -69,7 +66,6 @@ impl Tracker {
         self.secs = self.at.map_or(0.0, |t| at.saturating_duration_since(t).as_secs_f64());
         self.at = Some(at);
     }
-    /// How many seconds the current byte counts cover (0 when unknown).
     pub fn secs(&self) -> f64 {
         self.secs
     }
@@ -90,51 +86,22 @@ impl Tracker {
         }
     }
 }
-pub fn parse_counters(text: &str) -> HashMap<Key, u64> {
-    let mut out = HashMap::new();
-    let v: Value = serde_json::from_str(text).unwrap_or(Value::Null);
-    for item in v["nftables"].as_array().into_iter().flatten() {
-        let name = item["set"]["name"].as_str().unwrap_or("");
-        if !["map_out4", "map_in4", "map_out6", "map_in6"].contains(&name) {
-            continue;
-        }
-        for el in item["set"]["elem"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .take(4096)
-        {
-            let e = &el["elem"];
-            let pair = &e["val"]["concat"];
-            if let (Some(mac), Some(remote), Some(bytes)) = (
-                pair[0].as_str(),
-                pair[1].as_str(),
-                e["counter"]["bytes"].as_u64(),
-            ) {
-                out.insert(
-                    Key {
-                        mac: mac.to_lowercase(),
-                        remote: remote.into(),
-                        inbound: name.starts_with("map_in"),
-                    },
-                    bytes,
-                );
-            }
-        }
-    }
-    out
+pub fn from_elems(name: &str, set: &[crate::nftnl::Elem]) -> HashMap<Key, u64> {
+    let len = if name.ends_with('6') { 16 } else { 4 };
+    set.iter()
+        .take(4096)
+        .filter_map(|e| {
+            let f = crate::nftnl::fields(&e.key, &[6, len])?;
+            Some((Key { mac: crate::nftnl::mac(&f[0]), remote: crate::nftnl::addr(&f[1])?, inbound: name.starts_with("map_in") }, e.bytes?))
+        })
+        .collect()
 }
+
 pub fn counters() -> Option<HashMap<Key, u64>> {
-    // Individual list-set reads avoid nft batch-cache bugs and large policy dumps.
     let mut all = HashMap::new();
     for name in ["map_out4", "map_in4", "map_out6", "map_in6"] {
-        let text = crate::nft(
-            &["-j", "list", "set", "inet", crate::rules::TABLE, name],
-            None,
-        )
-        .ok()?;
-        let _: Value = serde_json::from_str(&text).ok()?;
-        all.extend(parse_counters(&text));
+        let (_, set) = crate::nftnl::set("inet", crate::rules::TABLE, name).ok()?;
+        all.extend(from_elems(name, &set));
     }
     Some(all)
 }
@@ -204,11 +171,14 @@ mod tests {
     }
     #[test]
     fn parses_only_bounded_observer_sets() {
-        let j = r#"{"nftables":[{"set":{"name":"map_out6","elem":[{"elem":{"val":{"concat":["AA:BB:CC:DD:EE:FF","2606:4700::1111"]},"counter":{"bytes":123}}}]}}]}"#;
-        let m = parse_counters(j);
+        let mut key = vec![0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0, 0];
+        key.extend_from_slice(&"2606:4700::1111".parse::<std::net::Ipv6Addr>().unwrap().octets());
+        let e = crate::nftnl::Elem { key, packets: Some(1), bytes: Some(123), expires_ms: None };
+        let m = from_elems("map_out6", &vec![e.clone(); 5000]);
         assert_eq!(m.values().next(), Some(&123));
-        assert!(!m.keys().next().unwrap().inbound);
-        assert!(parse_counters("bad").is_empty());
+        let k = m.keys().next().unwrap();
+        assert!(!k.inbound && k.mac == "aa:bb:cc:dd:ee:ff" && k.remote == "2606:4700::1111");
+        assert!(from_elems("map_in4", &[e]).is_empty(), "a key of the wrong size is left out");
     }
     #[test]
     fn excludes_non_global_ips() {

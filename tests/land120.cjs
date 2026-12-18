@@ -1,20 +1,14 @@
-// 1.2.0 round 3: one Custom user per permission (web on). Sign in as each
-// in Chrome, record where they land, check that permission's own controls
-// are there, count every 4xx and JS error, and screenshot the landing at 1920.
-// Usage (in fgw-lap): node land120.cjs URL OUTDIR
 const puppeteer = require("puppeteer-core");
 const fs = require("fs"), path = require("path");
-const [base, out, only] = process.argv.slice(2); // only: re-check one permission (user l2_<perm>, own json)
+const [base, out, only] = process.argv.slice(2);
 const shots = path.join(out, "landing"); fs.mkdirSync(shots, { recursive: true });
 const PW = "correct horse battery", UPW = "custom-password-123";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-// Where each lands, and how to see its own controls there (or one menu click on).
 const WANT = {
   status: "/", devices: "/devices", alerts: "/devices", log: "/log", firewall_view: "/firewall",
   speed_view: "/settings", updates_view: "/settings/updates", device_actions: "/devices", block_list: "/firewall",
   allow_list: "/firewall", handle_alerts: "/", speed_run: "/settings", updates_check: "/settings/updates",
 };
-// Runs in the page; returns { ok, detail }.
 const CONTROLS = {
   status: () => ({ ok: !!document.querySelector("main .cards.stats") && document.querySelectorAll("main .alert-row").length > 0, detail: "stat cards + alert rows" }),
   devices: () => ({ ok: document.querySelectorAll("main table tbody tr").length > 0 && !!document.querySelector("#dev-q"), detail: "device table + search" }),
@@ -30,7 +24,6 @@ const CONTROLS = {
   block_list: () => ({ ok: vis(document.querySelector('.subnav a[href="/firewall/black"]')), detail: "Blacklist menu" }),
   allow_list: () => ({ ok: vis(document.querySelector('.subnav a[href="/firewall/white"]')), detail: "Whitelist menu" }),
 };
-// The list users' controls are one click on, under Firewall.
 const NEXT = { block_list: "/firewall/black", allow_list: "/firewall/white", alerts: "/devices/troubleshoot" };
 const NEXT_OK = {
   block_list: () => ({ ok: vis(document.querySelector("main textarea")) && vis(btn("Add")), detail: "Blacklist add box + Add" }),
@@ -88,7 +81,6 @@ const rows = [];
     await ctx.close();
   }
   if (only) { fs.writeFileSync(path.join(out, "land120-" + only + ".json"), JSON.stringify(rows, null, 1)); await b.close(); return; }
-  // A direct link to a page the user can't open still says Not Available.
   const errs = [], bad = [];
   const ctx = await b.createBrowserContext();
   const p = await login(ctx, "l_speed_view", UPW, errs, bad);
@@ -98,7 +90,6 @@ const rows = [];
   console.log(`${na === "Not Available" ? "PASS" : "FAIL"} direct /firewall as speed_view -> ${na}`);
   await p.screenshot({ path: path.join(shots, "direct-link-not-available.png") });
   await ctx.close();
-  // An alerts-only user opens the Firewall Audit page (alerts brings Firewall view).
   { const errs = [], bad = [];
     const ctx = await b.createBrowserContext();
     const p = await login(ctx, "l_alerts", UPW, errs, bad);

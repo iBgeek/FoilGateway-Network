@@ -128,7 +128,11 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
     return res.end(shell(name, title));
   }
-  if (p === "/s/app.js") return file(res, "app.js", "application/javascript");
+  if (p === "/s/app.js") {
+    const dir = path.join(ROOT, "app");
+    res.writeHead(200, { "Content-Type": "application/javascript", "Cache-Control": "no-store" });
+    return res.end(fs.readdirSync(dir).filter((f) => f.endsWith(".js")).sort().map((f) => fs.readFileSync(path.join(dir, f), "utf8")).join(""));
+  }
   if (p === "/s/style.css") return file(res, "style.css", "text/css");
   if (p === "/s/land.js") return file(res, "land.js", "application/javascript");
   if (p === "/s/icon.svg") return file(res, "icon.svg", "image/svg+xml");

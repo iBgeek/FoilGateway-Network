@@ -4,44 +4,34 @@ use std::net::{IpAddr, Ipv4Addr};
 
 pub const PATH: &str = "/etc/foilgateway/gateway.conf";
 
-/// How the gateway sits in the network. Only bridge mode exists so far:
-/// the gateway is a filtering switch between the router and the LAN.
-/// Router mode (own subnet, DHCP, NAT) is planned and gets its own arm
-/// wherever this is matched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NetMode {
     #[default]
     Bridge,
+    Router,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     pub mode: NetMode,
-    /// Where the bridge sits in the cable path (not Router mode).
     pub placement: crate::presets::Placement,
-    /// One or more LAN ports: bridge members toward the switch or wifi.
     pub lan: Vec<String>,
     pub wan: String,
+    pub wan2: String,
     pub safety: bool,
     pub safety_hosts: Vec<IpAddr>,
     pub safety_ports: Vec<u16>,
     pub rollback_secs: u64,
     pub admin_port: u16,
-    /// The settings page answers from the router side too, unless this is off.
-    /// SSH and the safety computers aren't affected.
     pub admin_from_wan: bool,
-    /// The gateway's own address on the bridge. None: DHCP from the router.
+    pub ssh_from_wan: Option<bool>,
     pub fixed: Option<Fixed>,
-    /// Lines this version doesn't use (a newer setting, a hand-written
-    /// comment), kept as written so saving from the page doesn't lose them.
     pub kept: Vec<String>,
 }
 
-/// The settings this version reads. Any other `name = value` line is kept.
-const KNOWN: &[&str] = &["mode", "placement", "lan", "wan", "safety", "safety_hosts", "safety_ports", "rollback_secs", "admin_port", "admin_from", "address", "gateway", "dns"];
+const KNOWN: &[&str] = &["mode", "placement", "lan", "wan", "wan2", "safety", "safety_hosts", "safety_ports", "rollback_secs", "admin_port", "admin_from", "ssh_from", "address", "gateway", "dns"];
 const KEPT_HEAD: &str = "# Kept as written: this version doesn't use these lines.";
 
-/// A fixed address for the gateway instead of DHCP.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fixed {
     pub ip: Ipv4Addr,
@@ -56,13 +46,22 @@ impl Fixed {
     }
 }
 
-/// The undo time for a change: from 10 seconds to an hour. 0 would undo
-/// every change at once; a huge number would overflow the timer. Values
-/// outside are pulled to the nearest end.
 pub const ROLLBACK_MIN: u64 = 10;
 pub const ROLLBACK_MAX: u64 = 3600;
 
 impl Config {
+    pub fn internet_facing(&self) -> bool {
+        self.mode == NetMode::Router || self.placement == crate::presets::Placement::InternetSwitch
+    }
+
+    pub fn ssh_wan(&self) -> bool {
+        self.ssh_wan_on(self.internet_facing())
+    }
+
+    pub fn ssh_wan_on(&self, internet: bool) -> bool {
+        self.ssh_from_wan.unwrap_or(!internet && self.admin_from_wan)
+    }
+
     pub fn load(path: &str) -> Result<Config, String> {
         let text = fs::read_to_string(path).map_err(|e| format!("can't read {path}: {e}"))?;
         Config::parse(&text)
@@ -70,7 +69,6 @@ impl Config {
 
     pub fn parse(text: &str) -> Result<Config, String> {
         let mut kv = HashMap::new();
-        // Comment lines waiting to see whether the setting below them is kept.
         let mut notes: Vec<String> = Vec::new();
         let mut kept: Vec<String> = Vec::new();
         for (n, raw) in text.lines().enumerate() {
@@ -125,27 +123,31 @@ impl Config {
         }
         let rollback_secs = match get("rollback_secs").as_str() {
             "" => 180,
-            // Out of range is pulled into range rather than refused, so a
-            // gateway with an odd value still starts after an upgrade.
             v => v.parse::<u64>().map_err(|_| format!("rollback_secs: {v} is not a number"))?.clamp(ROLLBACK_MIN, ROLLBACK_MAX),
         };
         let admin_port = match get("admin_port").as_str() {
             "" => 8443,
             v => v.parse().ok().filter(|p| *p > 0).ok_or(format!("admin_port: {v} is not a port"))?,
         };
-        // The settings page has to stay reachable for the safety hosts too.
         if !safety_ports.contains(&admin_port) {
             safety_ports.push(admin_port);
         }
         let admin_from_wan = match get("admin_from").as_str() {
-            "" | "both" => true,
-            "lan" => false,
+            "" => None,
+            "both" => Some(true),
+            "lan" => Some(false),
             v => return Err(format!("admin_from: expected both or lan, got {v}")),
+        };
+        let ssh_from_wan = match get("ssh_from").as_str() {
+            "" | "auto" => None,
+            "lan" => Some(false),
+            "both" => Some(true),
+            v => return Err(format!("ssh_from: expected both, lan or auto, got {v}")),
         };
         let mode = match get("mode").as_str() {
             "" | "bridge" => NetMode::Bridge,
-            "router" => return Err("mode: router mode isn't available yet, use mode = bridge".into()),
-            v => return Err(format!("mode: expected bridge, got {v}")),
+            "router" => NetMode::Router,
+            v => return Err(format!("mode: expected bridge or router, got {v}")),
         };
         let placement = match get("placement").as_str() {
             "" => crate::presets::Placement::RouterSwitch,
@@ -153,6 +155,7 @@ impl Config {
                 format!("placement: expected internet_switch or router_switch, got {v}")
             })?,
         };
+        let admin_from_wan = admin_from_wan.unwrap_or(mode != NetMode::Router && placement != crate::presets::Placement::InternetSwitch);
         let wan = iface("wan", get("wan"))?;
         let mut lan = Vec::new();
         for l in list("lan") {
@@ -167,6 +170,16 @@ impl Config {
         if lan.is_empty() {
             return Err("lan: not a valid interface name".into());
         }
+        let wan2 = match get("wan2").as_str() {
+            "" => String::new(),
+            v => {
+                let v = iface("wan2", v.to_string())?;
+                if v == wan || lan.contains(&v) {
+                    return Err(format!("{v} can't be WAN 2 and also WAN or LAN"));
+                }
+                v
+            }
+        };
         let fixed = match get("address").as_str() {
             "" | "dhcp" => None,
             v => {
@@ -184,9 +197,7 @@ impl Config {
                 Some(Fixed { ip, prefix, gateway, dns })
             }
         };
-        let mut c = Config { mode, placement, lan, wan, safety, safety_hosts, safety_ports, rollback_secs, admin_port, admin_from_wan, fixed, kept: Vec::new() };
-        // Comments the gateway writes itself, or that come from the example
-        // file, aren't kept twice; the owner's own comments are.
+        let mut c = Config { mode, placement, lan, wan, wan2, safety, safety_hosts, safety_ports, rollback_secs, admin_port, admin_from_wan, ssh_from_wan, fixed, kept: Vec::new() };
         let ours: std::collections::HashSet<String> = c.to_text().lines().chain(include_str!("../gateway.conf.example").lines()).chain([KEPT_HEAD]).map(|l| l.trim().to_string()).collect();
         kept.retain(|l| !(l.trim_start().starts_with('#') && ours.contains(l.trim())));
         while kept.first().is_some_and(|l| l.trim().is_empty()) {
@@ -196,19 +207,20 @@ impl Config {
         Ok(c)
     }
 
-    /// The file as written by setup and the settings page.
     pub fn to_text(&self) -> String {
         let join = |v: Vec<String>| v.join(", ");
         format!(
-            "# FoilGateway network edition settings. Written by the settings page;\n# hand edits are fine, then run `foilgw apply`.\n\n# bridge: the gateway sits between two network sides.\nmode = bridge\n# Where the box sits: internet_switch or router_switch (not Router mode).\nplacement = {}\n# wan goes toward the internet/router side, lan toward the switch or wifi.\nlan = {}\nwan = {}\n\n# While on, these computers can always reach the gateway (settings page and SSH),\n# never a free pass to the internet.\nsafety = {}\nsafety_hosts = {}\nsafety_ports = {}\n\nadmin_port = {}\n# both: the settings page answers from the router side too. lan: only from\n# your devices (SSH and the safety computers still work from both).\nadmin_from = {}\nrollback_secs = {}\n\n# The gateway's own address: dhcp, or fixed with gateway and dns.\naddress = {}\n{}",
+            "# FoilGateway network edition settings. Written by the settings page;\n# hand edits are fine, then run `foilgw apply`.\n\n# bridge: the gateway sits between two network sides.\nmode = {}\n# Where the box sits: internet_switch or router_switch (not Router mode).\nplacement = {}\n# wan goes toward the internet/router side, lan toward the switch or wifi.\nlan = {}\nwan = {}\n\n# While on, these computers can always reach the gateway (settings page and SSH),\n# never a free pass to the internet.\nsafety = {}\nsafety_hosts = {}\nsafety_ports = {}\n\nadmin_port = {}\n# both: the settings page answers from the router side too. lan: only from\n# your devices (SSH and the safety computers still work from both).\nadmin_from = {}\n# both: SSH answers from the WAN side too. lan: only from your devices (and\n# the safety computers). auto: off when the gateway is on the internet (Router\n# mode, Between Internet And Switch), else the same as admin_from.\nssh_from = {}\nrollback_secs = {}\n\n# The gateway's own address: dhcp, or fixed with gateway and dns.\naddress = {}\n{}",
+            if self.mode == NetMode::Router { "router" } else { "bridge" },
             self.placement.conf_value(),
             self.lan.join(", "),
-            self.wan,
+            if self.wan2.is_empty() { self.wan.clone() } else { format!("{}\nwan2 = {}", self.wan, self.wan2) },
             if self.safety { "on" } else { "off" },
             join(self.safety_hosts.iter().map(|h| h.to_string()).collect()),
             join(self.safety_ports.iter().map(|p| p.to_string()).collect()),
             self.admin_port,
             if self.admin_from_wan { "both" } else { "lan" },
+            match self.ssh_from_wan { Some(true) => "both", Some(false) => "lan", None => "auto" },
             self.rollback_secs,
             self.fixed.as_ref().map(|f| f.cidr()).unwrap_or("dhcp".into()),
             self.fixed.as_ref().map(|f| format!("gateway = {}\ndns = {}\n", f.gateway.map(|g| g.to_string()).unwrap_or_default(), join(f.dns.iter().map(|d| d.to_string()).collect()))).unwrap_or_default()
@@ -221,13 +233,11 @@ impl Config {
 
     pub fn save(&self, path: &str) -> Result<(), String> {
         let text = self.to_text();
-        // Never write something we can't read back.
         Config::parse(&text)?;
         if let Some(dir) = std::path::Path::new(path).parent() {
             fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
-        let tmp = format!("{path}.new");
-        fs::write(&tmp, text).and_then(|_| fs::rename(&tmp, path)).map_err(|e| format!("can't write {path}: {e}"))
+        crate::safefile::write(path, text.as_bytes(), false, false).map_err(|e| format!("can't write {path}: {e}"))
     }
 }
 
@@ -243,11 +253,9 @@ mod tests {
         assert!(out.contains("future_key = 1"), "{out}");
         assert!(out.contains("# for the next version"));
         assert!(out.contains("# my note about the gateway"));
-        // Saving again doesn't pile up lines.
         let again = Config::parse(&out).unwrap();
         assert_eq!(again, c);
         assert_eq!(again.to_text(), out);
-        // The gateway's own comments and the example's aren't copied into the kept part.
         let ex = Config::parse(include_str!("../gateway.conf.example")).unwrap();
         assert!(ex.kept.is_empty(), "{:?}", ex.kept);
     }
@@ -327,8 +335,21 @@ mod tests {
     }
 
     #[test]
-    fn router_mode_not_yet() {
-        assert!(Config::parse("mode=router\nlan=eth3\nwan=eth2\nsafety=off").is_err());
+    fn admin_from_not_set_answers_only_your_devices_when_facing_the_internet() {
+        assert!(Config::parse("lan=eth3\nwan=eth2\nsafety=off").unwrap().admin_from_wan);
+        assert!(!Config::parse("lan=eth3\nwan=eth2\nsafety=off\nplacement=internet_switch").unwrap().admin_from_wan);
+        assert!(!Config::parse("lan=eth3\nwan=eth2\nsafety=off\nmode=router").unwrap().admin_from_wan);
+        assert!(Config::parse("lan=eth3\nwan=eth2\nsafety=off\nmode=router\nadmin_from=both").unwrap().admin_from_wan, "an owner's choice is kept");
+    }
+
+    #[test]
+    fn router_mode_round_trips() {
+        let c = Config::parse("mode=router\nlan=eth3\nwan=eth2\nwan2=eth0\nsafety=off").unwrap();
+        assert_eq!((c.mode, c.wan2.as_str()), (NetMode::Router, "eth0"));
+        assert_eq!(Config::parse(&c.to_text()).unwrap(), c);
+        assert!(Config::parse("mode=router\nlan=eth3\nwan=eth2\nwan2=eth3\nsafety=off").is_err());
+        assert!(Config::parse("mode=router\nlan=eth3\nwan=eth2\nwan2=eth2\nsafety=off").is_err());
+        assert!(Config::parse("mode=routr\nlan=eth3\nwan=eth2\nsafety=off").is_err());
         assert_eq!(Config::parse("mode=bridge\nlan=eth3\nwan=eth2\nsafety=off").unwrap().mode, NetMode::Bridge);
     }
 
@@ -351,4 +372,22 @@ mod fixed_tests {
         assert!(Config::parse("lan=eth2\nwan=eth3\nsafety=off\naddress=10.10.10.5").is_err());
         assert_eq!(Config::parse("lan=eth2\nwan=eth3\nsafety=off").unwrap().fixed, None);
     }
+
+    #[test]
+    fn a_config_save_replaces_the_file_whole_and_leaves_no_temporary_copy() {
+        let d = std::env::temp_dir().join(format!("fg-cfgsave-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let p = d.join("gateway.conf").display().to_string();
+        let a = Config::parse("mode=bridge\nlan=eth1\nwan=eth0\nsafety_hosts=10.10.10.42\nadmin_port=8443\n").unwrap();
+        a.save(&p).unwrap();
+        let first = Config::parse(&fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(first.to_text(), a.to_text());
+        let b = Config::parse("mode=bridge\nlan=eth1\nwan=eth0\nsafety_hosts=10.10.10.43\nadmin_port=8444\n").unwrap();
+        b.save(&p).unwrap();
+        assert_eq!(fs::read_to_string(&p).unwrap(), b.to_text());
+        assert!(!std::path::Path::new(&format!("{p}.new")).exists());
+        let _ = fs::remove_dir_all(&d);
+    }
 }
+

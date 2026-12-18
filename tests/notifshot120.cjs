@@ -1,4 +1,3 @@
-// Screenshot of Settings > Notifications (Recent Sends) at 1920 and 390.
 const puppeteer = require("puppeteer-core");
 (async () => {
   const U = process.argv[2], OUT = process.argv[3];

@@ -1,6 +1,3 @@
-// First setup through the real page (same steps as browser.js), then sign
-// in and put something on the Black and White lists so the upgrade test
-// has settings to compare. Usage: node setup120.cjs https://gw:8443 outdir
 const puppeteer = require("puppeteer-core");
 const fs = require("fs");
 const [base, out] = process.argv.slice(2);
@@ -52,7 +49,6 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await p.goto(base + "/", { waitUntil: "networkidle0" });
   await sleep(1500);
   await p.screenshot({ path: out + "/dashboard.png" });
-  // The same cut-off text check the 1.2.0 run uses, on this version's dashboard at 1920x1200.
   const { findClipped } = require("./clip.js");
   await p.setViewport({ width: 1920, height: 1200 }); await sleep(3500);
   console.log("dashboard 1920x1200 cut-off text:", JSON.stringify(await p.evaluate(findClipped)));

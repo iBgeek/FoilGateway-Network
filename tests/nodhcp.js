@@ -1,4 +1,3 @@
-// Setup through 192.168.30.1 on a network with no router. Called by nodhcp.sh.
 const puppeteer = require("puppeteer-core");
 const [base, out] = process.argv.slice(2);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

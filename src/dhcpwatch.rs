@@ -1,7 +1,3 @@
-//! Notes every DHCP exchange that crosses the bridge, so a LAN device
-//! changing address can be explained later. Listens on the WAN port with
-//! a packet socket; the router's DHCP server is on that side.
-
 use std::net::Ipv4Addr;
 
 #[derive(Debug, PartialEq)]
@@ -12,9 +8,6 @@ pub struct Dhcp {
     pub server: Option<Ipv4Addr>,
     pub lease: Option<u32>,
     pub host: String,
-    /// The client sent this itself (a request whose Ethernet source is the
-    /// client hardware address in it). Only then is its host name taken as
-    /// the device's name, so one device can't rename another (C-8).
     pub own: bool,
 }
 
@@ -32,7 +25,6 @@ fn kind(t: u8) -> &'static str {
     }
 }
 
-/// An ethernet frame, untagged or with one VLAN tag.
 pub fn parse(f: &[u8]) -> Option<Dhcp> {
     let mut o = 12;
     if f.get(o..o + 2)? == [0x81, 0x00] {
@@ -43,12 +35,10 @@ pub fn parse(f: &[u8]) -> Option<Dhcp> {
     }
     let ip = &f[o + 2..];
     let ihl = (*ip.first()? & 0x0f) as usize * 4;
-    // An IPv4 header is at least 20 bytes; anything shorter is broken.
     if ihl < 20 || *ip.get(9)? != 17 {
         return None;
     }
     let udp = ip.get(ihl..)?;
-    // Checked reads: a short or broken frame is skipped, never a crash.
     let ports = udp.get(0..4)?;
     let (sp, dp) = (u16::from_be_bytes([ports[0], ports[1]]), u16::from_be_bytes([ports[2], ports[3]]));
     if !matches!((sp, dp), (67, 68) | (68, 67)) {
@@ -111,9 +101,6 @@ fn lease_words(s: u32) -> String {
     }
 }
 
-/// The kernel filter (C-3): only IPv4 UDP between ports 67 and 68, with
-/// or without one 802.1Q tag, and never a later fragment, reaches this
-/// process. Every other packet on the WAN port stays in the kernel.
 fn filter() -> Vec<libc::sock_filter> {
     const LDH: u16 = 0x28;
     const LDB: u16 = 0x30;
@@ -122,11 +109,9 @@ fn filter() -> Vec<libc::sock_filter> {
     const LDXB_MSH: u16 = 0xb1;
     const LDH_X: u16 = 0x48;
     const RET: u16 = 0x06;
-    // Jump targets are absolute here and turned into offsets below.
     const OK: usize = 27;
     const NO: usize = 28;
     let ip = |at: usize, l2: u32| {
-        // One IPv4 header at l2: UDP, first fragment, ports 67 and 68.
         vec![
             (LDB, at + 1, at + 1, l2 + 9),
             (JEQ, at + 2, NO, 17),
@@ -142,11 +127,11 @@ fn filter() -> Vec<libc::sock_filter> {
         ]
     };
     let mut p = vec![
-        (LDH, 1, 1, 12),       // 0 ethertype
-        (JEQ, 2, 4, 0x8100),   // 1 tagged ? 2 : 4
-        (LDH, 3, 3, 16),       // 2 ethertype after the tag
-        (JEQ, 16, NO, 0x0800), // 3 v4 ? tagged : drop
-        (JEQ, 5, NO, 0x0800),  // 4 v4 ? untagged : drop
+        (LDH, 1, 1, 12),
+        (JEQ, 2, 4, 0x8100),
+        (LDH, 3, 3, 16),
+        (JEQ, 16, NO, 0x0800),
+        (JEQ, 5, NO, 0x0800),
     ];
     p.extend(ip(5, 14));
     p.extend(ip(16, 18));
@@ -163,8 +148,6 @@ fn filter() -> Vec<libc::sock_filter> {
         .collect()
 }
 
-/// A packet socket on one port, giving up every 2 s so the caller can
-/// notice the port changed.
 pub struct Watch {
     fd: i32,
 }
@@ -182,8 +165,6 @@ impl Watch {
             if fd < 0 {
                 return None;
             }
-            // If the kernel refuses the filter, watch unfiltered as before;
-            // parse() still skips everything that isn't DHCP.
             let mut prog = filter();
             let fp = libc::sock_fprog { len: prog.len() as u16, filter: prog.as_mut_ptr() };
             libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_ATTACH_FILTER, &fp as *const _ as *const libc::c_void, std::mem::size_of::<libc::sock_fprog>() as u32);
@@ -192,7 +173,10 @@ impl Watch {
             sa.sll_protocol = proto;
             sa.sll_ifindex = idx as i32;
             let tv = libc::timeval { tv_sec: 2, tv_usec: 0 };
-            libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_RCVTIMEO, &tv as *const _ as *const libc::c_void, std::mem::size_of::<libc::timeval>() as u32);
+            if libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_RCVTIMEO, &tv as *const _ as *const libc::c_void, std::mem::size_of::<libc::timeval>() as u32) != 0 {
+                libc::close(fd);
+                return None;
+            }
             if libc::bind(fd, &sa as *const _ as *const libc::sockaddr, std::mem::size_of::<libc::sockaddr_ll>() as u32) < 0 {
                 libc::close(fd);
                 return None;
@@ -259,7 +243,7 @@ mod tests {
         let f = frame(5, [10, 10, 10, 67], &[]);
         assert!(bpf(&prog, &f) > 0);
         let mut req = f.clone();
-        (req[35], req[37]) = (68, 67); // client to server
+        (req[35], req[37]) = (68, 67);
         assert!(bpf(&prog, &req) > 0);
         let mut tagged = f[..12].to_vec();
         tagged.extend([0x81, 0x00, 0, 5]);
@@ -281,7 +265,6 @@ mod tests {
         let mut v6 = f.clone();
         (v6[12], v6[13]) = (0x86, 0xdd);
         assert_eq!(bpf(&prog, &v6), 0);
-        // A longer IPv4 header moves the ports; the filter follows.
         let mut opt = f[..14].to_vec();
         opt.push(0x46);
         opt.extend(&f[15..34]);
@@ -291,7 +274,6 @@ mod tests {
         assert_eq!(bpf(&prog, &[0u8; 8]), 0);
     }
 
-    // Needs root: the kernel itself checks and accepts the filter.
     #[test]
     #[ignore]
     fn kernel_accepts_the_filter() {
@@ -317,23 +299,20 @@ mod tests {
     fn host_names_count_only_from_the_client_itself() {
         let mut f = frame(3, [0; 4], &[12, 4, b'E', b'v', b'i', b'l']);
         assert!(!parse(&f).unwrap().own, "a server reply never names a device");
-        f[42] = 1; // BOOTREQUEST from the client's own address
+        f[42] = 1;
         let d = parse(&f).unwrap();
         assert!(d.own && d.host == "Evil");
-        f[6] = 0x02; // the same request sent by another device
+        f[6] = 0x02;
         assert!(!parse(&f).unwrap().own);
     }
 
     #[test]
     fn broken_frames_never_crash() {
         let good = frame(5, [10, 10, 10, 67], &[]);
-        // Every cut-off length of a real frame is skipped or read, never a panic.
         for n in 0..good.len() {
             let _ = parse(&good[..n]);
         }
-        // IP header right up to the UDP ports, with nothing after.
         assert!(parse(&good[..14 + 20 + 1]).is_none());
-        // A header length under 20 bytes is refused.
         let mut f = good.clone();
         f[14] = 0x41;
         assert!(parse(&f).is_none());

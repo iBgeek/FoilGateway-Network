@@ -1,6 +1,3 @@
-//! What the owner chose: modes, lists, devices. Kept in
-//! /var/lib/foilgateway/policy.json. The rules are built from this.
-
 use crate::rules::Mode;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -34,22 +31,18 @@ pub struct Device {
     pub vendor: String,
     pub policy: DevicePolicy,
     pub telemetry: bool,
+    pub telemetry_off: bool,
     pub allow: Vec<String>,
     pub deny: Vec<String>,
-    /// When an allow entry expires (unix). Missing or 0 = permanent.
     #[serde(default)]
     pub allow_until: BTreeMap<String, i64>,
     pub first_seen: i64,
     pub last_seen: i64,
-    /// Still waiting for the owner to look at it.
     pub new: bool,
     pub hostname: String,
-    /// Audit for this device until this time (0 = off, i64::MAX = until
-    /// turned off): what would be blocked is logged and let through.
     pub audit_until: i64,
 }
 
-/// Default lifetime for auto-learned allows when whitelist expiry is on.
 pub const WHITE_AUTO_SECS: i64 = 30 * 86400;
 
 impl Device {
@@ -57,7 +50,6 @@ impl Device {
         self.audit_until > now
     }
 
-    /// True when this allow entry is still in force (permanent or not yet due).
     pub fn allow_live(&self, entry: &str, now: i64) -> bool {
         match self.allow_until.get(entry) {
             Some(&u) if u > 0 => u > now,
@@ -66,46 +58,27 @@ impl Device {
     }
 }
 
-/// A port that devices on the LAN side can be reached on from the router
-/// side. The list fills itself from what the gateway sees: blocked tries
-/// from the router side and connections that came in. `mac` empty means
-/// every LAN device. The entry for everybody beats a device's own entry,
-/// which only counts on ports that have none.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct InPort {
     pub proto: String,
     pub port: u16,
     pub mac: String,
-    /// New connections from the router side get through.
     pub on: bool,
-    /// New connections from the LAN side to this port are stopped.
     pub lan_off: bool,
-    /// A device's entry that just shows what it got from the entry for
-    /// everybody. Turning it on or off by hand makes it its own.
     pub follow: bool,
-    /// Seen but not looked at yet.
     pub new: bool,
-    /// Added by hand rather than seen.
     pub custom: bool,
     pub hits: u64,
     pub last_seen: i64,
-    /// Who tried last, for the list.
     pub from: String,
-    /// A device entry the owner set by hand.
     pub own: bool,
-    /// Opened by a device profile for discovery (mDNS, SSDP): only
-    /// multicast gets through, not packets sent to one device (B-13).
     pub group: bool,
 }
 
-/// The four ways a port can be set.
 pub const CHOICES: &[&str] = &["allow", "block_wan", "block_lan", "block_both"];
 
 impl InPort {
-    /// A device's own setting, as opposed to one that follows everybody's
-    /// or was only seen. Older files had no `own`, so an entry opened or
-    /// added by hand counts too.
     pub fn is_own(&self) -> bool {
         !self.mac.is_empty() && !self.follow && (self.own || self.custom || self.on || self.lan_off)
     }
@@ -127,7 +100,6 @@ impl InPort {
             "block_both" => (false, true),
             _ => return false,
         };
-        // A choice made by hand opens or shuts the port fully (B-13).
         if (on, lan_off) != (self.on, self.lan_off) {
             self.group = false;
         }
@@ -141,8 +113,6 @@ impl InPort {
     }
 }
 
-/// RDP is listed so Ports can warn. External (router side) stays Off; LAN stays
-/// allowed until FortNox (or the owner) turns LAN Off too.
 pub fn default_inbound() -> Vec<InPort> {
     vec![InPort { proto: "tcp".into(), port: 3389, on: false, lan_off: false, ..Default::default() }]
 }
@@ -159,90 +129,58 @@ pub struct Policy {
     pub new_devices: DevicePolicy,
     pub geo: bool,
     pub timezone: String,
-    /// MAC address, lower case with colons.
     pub devices: BTreeMap<String, Device>,
     pub inbound: Vec<InPort>,
-    /// "tcp 443" -> when a LAN device last started a connection to it.
     pub out_seen: BTreeMap<String, i64>,
-    /// Days of Capture Log kept.
     pub log_days: i64,
-    /// Dashboard top cards the owner turned on or off (Settings > View), by
-    /// card id. A card not listed shows (the page's card list has the
-    /// defaults); the server only uses this to skip work for cards set off.
     pub dash_cards: BTreeMap<String, bool>,
-    /// 12-hour clock on the pages when true; 24-hour when false.
     #[serde(default = "default_hour12")]
     pub hour12: bool,
-    /// Date layout: ymd | mdy | dmy.
     #[serde(default = "default_date_fmt")]
     pub date_fmt: String,
-    /// Unix time when this install first wrote a policy. Used to quiet
-    /// attack-style warnings while a baseline is learned (about a week).
-    /// 0 means unknown (upgrades): treat as past the quiet window.
     #[serde(default)]
     pub installed_at: i64,
-    /// Last named protection preset applied, if any. Drift shows as Custom.
     #[serde(default)]
     pub preset: Option<crate::presets::Preset>,
-    /// Fail-closed new outbound (Strict). Off by default; On in FortNox.
     #[serde(default)]
     pub strict_outbound: bool,
-    /// Ports ("tcp 443") LAN devices were already using when Strict
-    /// Outbound was turned on; they stay allowed (B-2). None while Strict
-    /// is off. Taken again each time it is turned on.
     #[serde(default)]
     pub strict_ports: Option<std::collections::BTreeSet<String>>,
-    /// When true, no IPv6 traffic passes through the gateway, neighbour /
-    /// router discovery and DHCPv6 included; the gateway's own management
-    /// over IPv6 still works. Default Off.
-    /// Legacy `ipv6_enabled` (through) migrates in Policy::load:
-    /// through=true → block_ipv6=false.
     #[serde(default)]
     pub block_ipv6: bool,
-    /// Block common VPN / WireGuard ports (e.g. 51820). Off by default.
     #[serde(default)]
     pub block_vpn: bool,
-    /// Block DoT on TCP/UDP 853 so host lists are harder to skip. On with lists in Normal+.
     #[serde(default)]
     pub block_dot: bool,
-    /// Time-box auto-learned whitelist entries. Permanent stays available.
     #[serde(default)]
     pub white_expiry: bool,
-    /// Expiry times for global white-list entries (unix). Missing or 0 = permanent.
     #[serde(default)]
     pub white_until: BTreeMap<String, i64>,
-    /// Owner chose Keep Both on the admin WAN nudge; stop showing the banner.
     #[serde(default)]
     pub admin_keep_both: bool,
-    /// Best Practices suggestion ids the owner dismissed.
     #[serde(default)]
     pub coach_dismissed: Vec<String>,
-    /// Wave D: hold ordinary DNS so name lists stick. Default Off.
     #[serde(default)]
     pub dns_proxy: bool,
-    /// Wave I: stronger identity beyond soft MAC sticky. Default Off.
     #[serde(default)]
     pub sticky_identity: bool,
-    /// Wave Det: deeper detection than volume heuristics. Default Off.
     #[serde(default)]
     pub deep_detect: bool,
-    /// Wave R: want device-to-device filter when topology allows. Default Off.
-    /// Bridge placements refuse to enable this even if the flag is set.
     #[serde(default)]
     pub peer_filter: bool,
-    /// Ethernet types that aren't IP, blocked on every port (l2.rs; 0 = 802.3 LLC). Default none.
     #[serde(default)]
     pub l2_block: Vec<u16>,
-    /// Downloaded lists (by id) the owner turned off on Hardening. An off
-    /// list isn't downloaded or used. Default none.
     #[serde(default)]
     pub feeds_off: std::collections::BTreeSet<String>,
+    #[serde(default)]
+    pub dns_on: bool,
+    #[serde(default)]
+    pub dns: crate::dnsmod::server::Settings,
 }
 
 fn default_hour12() -> bool { true }
 fn default_date_fmt() -> String { "ymd".into() }
 
-/// Days after install when Blocked Today stays calm while learning usual.
 pub const QUIET_DAYS: i64 = 6;
 
 impl Default for Policy {
@@ -281,17 +219,13 @@ impl Default for Policy {
             peer_filter: false,
             l2_block: vec![],
             feeds_off: Default::default(),
+            dns_on: false,
+            dns: Default::default(),
         }
     }
 }
 
 impl Policy {
-    /// A-12/B-24: carry over what the background jobs found while an
-    /// owner change was being made from `base`: new devices, their
-    /// address, host name and last seen, ports seen from the router side,
-    /// and outbound ports in use. `live` is the policy as it is now.
-    /// Nothing the owner set is touched, and nothing the owner removed
-    /// comes back.
     pub fn keep_found(&mut self, base: &Policy, live: &Policy) {
         for (mac, d) in &live.devices {
             let was = base.devices.get(mac);
@@ -321,7 +255,6 @@ impl Policy {
                         n.from = i.from.clone();
                     }
                 }
-                // Only entries the router side really hit, never a hand-made one.
                 None if was.is_none() && i.hits > 0 && !i.custom => self.inbound.push(i.clone()),
                 None => {}
             }
@@ -332,7 +265,6 @@ impl Policy {
         }
     }
 
-    /// Whether a dashboard card is shown. Unlisted cards show.
     pub fn card_on(&self, id: &str) -> bool {
         self.dash_cards.get(id).copied().unwrap_or(true)
     }
@@ -346,12 +278,6 @@ impl Policy {
         p
     }
 
-    /// Loads the settings and says what had to be done to get them. A
-    /// missing file is a fresh start. A damaged file is never silently
-    /// replaced: it is kept as `policy.json.bad-<time>`, and the last good
-    /// copy (`policy.json.prev`) is used. A file that reads but has one bad
-    /// setting keeps everything else; only that setting goes back to its
-    /// default.
     pub fn load_with_notes(path: &str) -> (Policy, Vec<String>) {
         let mut notes = Vec::new();
         let text = match std::fs::read_to_string(path) {
@@ -369,11 +295,11 @@ impl Policy {
             }
         };
         if let Some(mut p) = Policy::from_text(&text, path, &mut notes) {
+            crate::dnsmod::server::tidy_list_names(&mut p.dns.lists);
             notes.extend(p.validate());
             p.sync_strict();
             return (p, notes);
         }
-        // Unreadable: keep it for the owner and fall back to the last good copy.
         let bad = crate::safefile::bad_name(path);
         if std::fs::rename(path, &bad).is_ok() {
             notes.push(format!("policy.json was damaged and was kept as {}", file_name(&bad)));
@@ -382,6 +308,7 @@ impl Policy {
         if let Ok(t) = std::fs::read_to_string(&prev) {
             let mut scratch = Vec::new();
             if let Some(mut p) = Policy::from_text(&t, &prev, &mut scratch) {
+                crate::dnsmod::server::tidy_list_names(&mut p.dns.lists);
                 notes.push("the settings were restored from the last good copy (policy.json.prev); changes made since that copy was saved may be missing".into());
                 notes.extend(scratch);
                 notes.extend(p.validate());
@@ -393,41 +320,22 @@ impl Policy {
         (Policy::default(), notes)
     }
 
-    /// Settings read the same way whether from policy.json or a backup
-    /// (A-12): names used by older versions are carried over first.
     pub fn from_value_migrated(mut v: serde_json::Value) -> Option<Policy> {
         if let Some(obj) = v.as_object_mut() {
-            // 0.7.6: Block IPv6 replaces IPv6 Through Gateway (inverted).
-            if !obj.contains_key("block_ipv6") {
-                if let Some(through) = obj.remove("ipv6_enabled").and_then(|x| x.as_bool()) {
-                    obj.insert("block_ipv6".into(), serde_json::Value::Bool(!through));
-                }
-            } else {
-                obj.remove("ipv6_enabled");
-            }
+            migrate_block_ipv6(obj);
             migrate_discovery_ports(obj);
         }
         serde_json::from_value(v).ok()
     }
 
-    /// The settings in `text`, or None when it isn't a settings file at all.
     fn from_text(text: &str, path: &str, notes: &mut Vec<String>) -> Option<Policy> {
         let mut v = serde_json::from_str::<serde_json::Value>(text).ok()?;
         let obj = v.as_object_mut()?;
-        // 0.7.6: Block IPv6 replaces IPv6 Through Gateway (inverted).
-        if !obj.contains_key("block_ipv6") {
-            if let Some(through) = obj.remove("ipv6_enabled").and_then(|x| x.as_bool()) {
-                obj.insert("block_ipv6".into(), serde_json::Value::Bool(!through));
-            }
-        } else {
-            obj.remove("ipv6_enabled");
-        }
+        migrate_block_ipv6(obj);
         migrate_discovery_ports(obj);
         if let Ok(p) = serde_json::from_value::<Policy>(v.clone()) {
             return Some(p);
         }
-        // One bad setting must not wipe the rest: keep every setting that
-        // reads, and put only the bad ones back to their defaults.
         let mut good = serde_json::Map::new();
         let mut dropped = Vec::new();
         for (k, val) in v.as_object()? {
@@ -450,13 +358,6 @@ impl Policy {
         Some(p)
     }
 
-    /// Makes sure nothing in the settings can end up as raw text in the
-    /// firewall rules. Device addresses are written the standard way
-    /// (lower case with colons); ones that aren't device addresses at all,
-    /// and port entries that can't be right, are dropped. Returns a line
-    /// for each thing it changed. List entries (white, black, a device's
-    /// allow and deny) are left as typed: the rules only ever use the ones
-    /// that read as an address, site or port.
     pub fn validate(&mut self) -> Vec<String> {
         let mut notes = Vec::new();
         let mut devices = BTreeMap::new();
@@ -494,11 +395,6 @@ impl Policy {
         notes
     }
 
-    /// A brand new install starts in Audit, so nothing breaks while the
-    /// owner sees what would be blocked. Saved settings keep their mode:
-    /// files from before Audit existed load as whatever they say (Normal
-    /// when the field is missing). `installed` is true when there's any
-    /// sign of an earlier install, such as a gateway config.
     #[cfg(test)]
     pub fn open(path: &str, installed: bool) -> Policy {
         let (p, notes) = Policy::open_with_notes(path, installed);
@@ -508,11 +404,9 @@ impl Policy {
         p
     }
 
-    /// `open`, also saying what had to be repaired (see `load_with_notes`).
     pub fn open_with_notes(path: &str, installed: bool) -> (Policy, Vec<String>) {
         if installed || std::path::Path::new(path).exists() || std::path::Path::new(&format!("{path}.prev")).exists() {
             let (mut p, notes) = Policy::load_with_notes(path);
-            // Upgrades with no stamp: already past quiet (don't re-alarm-suppress).
             if p.installed_at == 0 {
                 p.installed_at = crate::caplog::now().saturating_sub((QUIET_DAYS + 1) * 86400);
             }
@@ -527,13 +421,10 @@ impl Policy {
         (p, Vec::new())
     }
 
-    /// True for the first QUIET_DAYS after a fresh install: still log blocks,
-    /// but don't paint Blocked Today red/yellow or fire surge attack alerts.
     pub fn alarm_quiet(&self, now: i64) -> bool {
         self.installed_at > 0 && now.saturating_sub(self.installed_at) < QUIET_DAYS * 86400
     }
 
-    /// True when a global white entry is still in force.
     pub fn white_live(&self, entry: &str, now: i64) -> bool {
         match self.white_until.get(entry) {
             Some(&u) if u > 0 => u > now,
@@ -541,7 +432,6 @@ impl Policy {
         }
     }
 
-    /// Drop expired white / device-allow entries. Returns labels of what was removed.
     pub fn expire_allows(&mut self, now: i64) -> Vec<String> {
         let mut gone = Vec::new();
         let dead_white: Vec<String> = self.white.iter().filter(|e| !self.white_live(e, now)).cloned().collect();
@@ -578,10 +468,6 @@ impl Policy {
         gone
     }
 
-    /// Strict Outbound On: keep the ports devices were already using, taken
-    /// the moment it turns on (or, for a file saved with Strict already on,
-    /// when it is first loaded). Off: forget them, so turning it on again
-    /// takes a fresh list. Call after anything that sets strict_outbound.
     pub fn sync_strict(&mut self) {
         if !self.strict_outbound {
             self.strict_ports = None;
@@ -590,8 +476,6 @@ impl Policy {
         }
     }
 
-    /// Ports that only ever show up once (games, calls) would make the
-    /// list grow for ever: keep 30 days and at most 2000, newest first.
     pub fn trim_out_seen(&mut self, now: i64) {
         self.out_seen.retain(|_, t| now - *t < 30 * 86400);
         if self.out_seen.len() > 2000 {
@@ -608,13 +492,16 @@ impl Policy {
     }
 }
 
-/// 0.7.x (B-17): discovery ports a device profile opened for every
-/// device were saved before `group` existed, so they still let packets
-/// sent to one device through. mDNS (udp 5353) and SSDP (udp 1900) are
-/// only used for discovery, so an every-device entry for them that is
-/// open and has no `group` yet goes to group messages only. Runs once:
-/// the next save writes `group`, and a later choice made by hand on
-/// Ports opens the port fully again.
+fn migrate_block_ipv6(obj: &mut serde_json::Map<String, serde_json::Value>) {
+    if !obj.contains_key("block_ipv6") {
+        if let Some(through) = obj.remove("ipv6_enabled").and_then(|x| x.as_bool()) {
+            obj.insert("block_ipv6".into(), serde_json::Value::Bool(!through));
+        }
+    } else {
+        obj.remove("ipv6_enabled");
+    }
+}
+
 fn migrate_discovery_ports(obj: &mut serde_json::Map<String, serde_json::Value>) {
     if let Some(list) = obj.get_mut("inbound").and_then(|x| x.as_array_mut()) {
         for e in list.iter_mut().filter_map(|x| x.as_object_mut()) {
@@ -631,7 +518,6 @@ fn migrate_discovery_ports(obj: &mut serde_json::Map<String, serde_json::Value>)
     }
 }
 
-/// One line of an allow/deny list, checked when it's typed in.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Entry {
     Net(String),
@@ -656,7 +542,6 @@ pub fn parse_entry(text: &str) -> Result<Entry, String> {
     Err(format!("{t}: not an address, network, website or port (try tcp/443)"))
 }
 
-/// "10.0.0.0/8", "1.2.3.4", "2001:db8::/32" in nft's form, or None.
 pub fn parse_net(text: &str) -> Option<String> {
     let (addr, prefix) = match text.split_once('/') {
         Some((a, p)) => (a, Some(p.parse::<u8>().ok()?)),
@@ -667,7 +552,6 @@ pub fn parse_net(text: &str) -> Option<String> {
     match prefix {
         Some(p) if p > max => None,
         Some(p) if p < max => {
-            // nft refuses host bits in a prefix, so clear them.
             Some(match ip {
                 std::net::IpAddr::V4(v) => {
                     let m = if p == 0 { 0 } else { u32::MAX << (32 - p) };
@@ -683,8 +567,6 @@ pub fn parse_net(text: &str) -> Option<String> {
     }
 }
 
-/// The site a list entry names. "https://www.example.com/page?x=1" gives
-/// "www.example.com". HTTPS hides the page, so a link only stands for its site.
 pub fn domain_of(text: &str) -> Option<String> {
     let mut rest = text.trim();
     if let Some((_, after)) = rest.split_once("://") {
@@ -707,7 +589,6 @@ fn file_name(path: &str) -> String {
     std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.into())
 }
 
-/// Untrusted text made safe to show in a log line: printable and short.
 fn shown(s: &str) -> String {
     let c: String = s.chars().filter(|c| !c.is_control()).take(40).collect();
     if s.chars().count() > 40 { format!("{c}...") } else { c }
@@ -721,7 +602,6 @@ pub fn normal_mac(text: &str) -> Option<String> {
     Some(hex.as_bytes().chunks(2).map(|c| std::str::from_utf8(c).unwrap()).collect::<Vec<_>>().join(":"))
 }
 
-/// "tcp 443" -> ("tcp", 443); None for anything else.
 pub fn port_key(k: &str) -> Option<(&str, u16)> {
     let (proto, port) = k.split_once(' ')?;
     let port: u16 = port.parse().ok()?;
@@ -734,18 +614,15 @@ mod tests {
 
     #[test]
     fn an_owner_change_keeps_what_was_found_while_it_applied() {
-        // A-12 / B-24
         let dev = |ip: &str| Device { ip: ip.into(), last_seen: 10, ..Default::default() };
         let mut base = Policy::default();
         base.devices.insert("02:00:00:00:00:01".into(), dev("192.168.1.10"));
         base.devices.insert("02:00:00:00:00:02".into(), dev("192.168.1.20"));
         base.inbound.push(InPort { proto: "tcp".into(), port: 80, hits: 1, last_seen: 10, ..Default::default() });
-        // The owner renames device 1, forgets device 2 and adds a port by hand.
         let mut new = base.clone();
         new.devices.get_mut("02:00:00:00:00:01").unwrap().name = "Laptop".into();
         new.devices.remove("02:00:00:00:00:02");
         new.inbound.push(InPort { proto: "tcp".into(), port: 22, custom: true, ..Default::default() });
-        // Meanwhile the background jobs see things.
         let mut live = base.clone();
         let d1 = live.devices.get_mut("02:00:00:00:00:01").unwrap();
         d1.ip = "192.168.1.11".into();
@@ -765,7 +642,6 @@ mod tests {
         assert!(new.inbound.iter().any(|i| i.port == 22 && i.custom), "the owner's port stays");
         assert!(new.inbound.iter().any(|i| i.port == 53 && i.new), "a port seen meanwhile is kept");
         assert_eq!(new.out_seen.get("tcp/443"), Some(&20));
-        // An undo going back to base keeps the finds but not the owner's hand-made port.
         let mut old = base.clone();
         let b = old.clone();
         old.keep_found(&b, &new);
@@ -801,7 +677,6 @@ mod tests {
 
     #[test]
     fn dashboard_cards_default_on_and_old_files_load() {
-        // A 0.5.7 policy file has no card choices: every card shows.
         let p: Policy = serde_json::from_str(r#"{"mode":"lan_only","log_days":30}"#).unwrap();
         assert_eq!(p.mode, Mode::LanOnly);
         assert!(p.card_on("cpu") && p.card_on("some_future_card"));
@@ -818,20 +693,17 @@ mod tests {
         let path = dir.join("policy.json");
         let path = path.to_str().unwrap();
         let _ = std::fs::remove_file(path);
-        // Nothing there at all: Audit, and it's saved so a restart keeps it.
         let fresh = Policy::open(path, false);
         assert_eq!(fresh.mode, Mode::Audit);
         assert!(fresh.installed_at > 0);
         assert!(fresh.alarm_quiet(crate::caplog::now()));
         assert_eq!(Policy::load(path).mode, Mode::Audit);
-        // An install from before Audit existed: no mode field means Normal.
         std::fs::write(path, r#"{"telemetry_all":true}"#).unwrap();
         let up = Policy::open(path, true);
         assert_eq!(up.mode, Mode::Normal);
         assert!(!up.alarm_quiet(crate::caplog::now()), "upgrades skip the quiet week");
         std::fs::write(path, r#"{"mode":"lan_only"}"#).unwrap();
         assert_eq!(Policy::open(path, false).mode, Mode::LanOnly);
-        // A gateway config but no policy file yet is an upgrade too.
         std::fs::remove_file(path).unwrap();
         assert_eq!(Policy::open(path, true).mode, Mode::Normal);
         let _ = std::fs::remove_dir_all(&dir);
@@ -861,7 +733,7 @@ mod tests {
         p.white_expiry = true;
         p.white.push("1.2.3.4".into());
         p.white_until.insert("1.2.3.4".into(), 100);
-        p.white.push("9.9.9.9".into()); // permanent
+        p.white.push("9.9.9.9".into());
         let mut d = Device::default();
         d.allow.push("8.8.8.8".into());
         d.allow_until.insert("8.8.8.8".into(), 50);
@@ -931,7 +803,6 @@ mod tests {
         let p = read(&v);
         let g: Vec<bool> = p.inbound.iter().map(|i| i.group).collect();
         assert_eq!(g, vec![true, true, false, false, false, false, false, false]);
-        // Saved and read again, the flag sticks and a hand choice still wins.
         let again = read(&serde_json::to_value(&p).unwrap());
         assert_eq!(again.inbound, p.inbound);
         let mut e = again.inbound[0].clone();
@@ -971,7 +842,6 @@ mod keep_found_tests {
 
     #[test]
     fn a_backup_is_read_like_the_settings_file() {
-        // A pre-0.7.6 backup with IPv6 kept off must restore with Block IPv6 On.
         let p = Policy::from_value_migrated(serde_json::json!({"ipv6_enabled": false})).unwrap();
         assert!(p.block_ipv6);
         let p = Policy::from_value_migrated(serde_json::json!({"ipv6_enabled": true})).unwrap();
@@ -986,11 +856,9 @@ mod keep_found_tests {
         let mut base = Policy::default();
         base.devices.insert("aa:aa:aa:aa:aa:01".into(), Device { ip: "10.0.0.1".into(), ..Default::default() });
         base.devices.insert("aa:aa:aa:aa:aa:02".into(), Device::default());
-        // The owner's edit: a name, and one device forgotten.
         let mut new = base.clone();
         new.devices.get_mut("aa:aa:aa:aa:aa:01").unwrap().name = "Printer".into();
         new.devices.remove("aa:aa:aa:aa:aa:02");
-        // Meanwhile the background jobs found a device and a new address.
         let mut live = base.clone();
         live.devices.get_mut("aa:aa:aa:aa:aa:01").unwrap().ip = "10.0.0.9".into();
         live.devices.insert("aa:aa:aa:aa:aa:03".into(), Device::default());
@@ -1035,7 +903,7 @@ mod damaged_file_tests {
         good.mode = Mode::LanOnly;
         good.save(&p).unwrap();
         good.black = vec!["8.8.4.4".into()];
-        good.save(&p).unwrap(); // first save is now policy.json.prev
+        good.save(&p).unwrap();
         std::fs::write(&p, "{ half a fi").unwrap();
         let (pol, notes) = Policy::load_with_notes(&p);
         assert_eq!(pol.mode, Mode::LanOnly);

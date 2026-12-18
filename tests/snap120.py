@@ -1,7 +1,4 @@
 #!/usr/bin/env python3
-# Signs in as admin and saves what the upgrade test compares: settings,
-# firewall lists, devices, and hashes of the state files.
-# Usage (in fgw-lap): snap120.py URL STATE OUT.json
 import json, ssl, sys, hashlib, urllib.request, http.cookiejar
 url, st, out = sys.argv[1:4]
 ctx = ssl._create_unverified_context()

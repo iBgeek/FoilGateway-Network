@@ -1,11 +1,4 @@
 #!/bin/bash
-# Setup in bridge mode on a gateway whose ports systemd-networkd looks
-# after, the way Armbian's netplan leaves it: one .network for every eth*
-# doing DHCP. Runs a real networkd (and a private D-Bus for networkctl)
-# in the gateway's namespace. Needs root.
-#
-#   pc  10.10.10.42 ┐                                  (lab PC, router side)
-#   rtr 10.10.10.1  ┴ rbr -- eth3 [gw: networkd + foilgw] eth2 -- lpc (DHCP, RDP)
 set -u
 HERE=$(realpath "$(dirname "$0")")
 BIN=$(realpath "${BIN:-$HERE/../target/x86_64-unknown-linux-musl/release/foilgw}")
@@ -35,9 +28,6 @@ sysctl -qw net.netfilter.nf_log_all_netns=1 2>/dev/null
 rtr python3 -u "$HERE/router.py" rbr 10.10.10.1 >$ST/router.log 2>&1 &
 lpc python3 -m http.server 3389 --bind 0.0.0.0 </dev/null >/dev/null 2>&1 &
 
-# The gateway's own mount namespace: its own /sys (read-only, which is
-# how networkd tells there's no udev to wait for), /run/systemd, D-Bus
-# and networkd config, so nothing here touches the host.
 mkdir -p $ST/mnt; mount --bind $ST/mnt $ST/mnt; mount --make-private $ST/mnt; touch $ST/mnt/ns
 mkdir -p $ST/etcnet
 nsenter --net=/run/netns/fgn-gw unshare --mount=$ST/mnt/ns --propagation private sh -c "
@@ -50,7 +40,7 @@ netd() {
   /lib/systemd/systemd-networkd >>$ST/networkd.log 2>&1 &"
 }
 netd
-up() { [ "$1" != 000 ] && echo yes || echo no; } # the page answered, page or redirect
+up() { [ "$1" != 000 ] && echo yes || echo no; }
 res() { if [ "$2" = "$3" ]; then PASS=$((PASS+1)); echo "  ok   $1"; else FAIL=$((FAIL+1)); echo "  FAIL $1 (expected $2, got $3)"; fi; }
 wan_ip() { gw ip -4 -o addr show dev "$1" 2>/dev/null | awk '$4 ~ /^10\.10\.10\./ {sub("/.*","",$4); print $4; exit}'; }
 for i in $(seq 30); do IP0=$(wan_ip eth3); [ -n "$IP0" ] && break; sleep 1; done
@@ -58,7 +48,7 @@ echo "networkd gave eth3 $IP0"
 res "networkd leased the WAN port" yes "$([ -n "$IP0" ] && echo yes || echo no)"
 
 serve() { gw $BIN serve </dev/null >> $ST/serve.log 2>&1 & }
-serve; sleep 2
+serve; for i in $(seq 150); do gw ss -ltnH 2>/dev/null | grep -q ":8443 " && break; sleep 0.1; done
 FLAPS0=$(lpc cat /sys/class/net/l-lan/carrier_changes)
 U=https://$IP0:8443
 c() { pc curl -sk -m 4 -H 'X-FG: 1' -H 'Content-Type: application/json' -c $ST/jar -b $ST/jar "$@"; }
@@ -82,17 +72,26 @@ c -o /dev/null -d '{"step":"Review"}' $U/api/setup/state
 echo "Apply from the router side"
 c -m 15 -o $ST/apply.json -d "{}" $U/api/setup; echo "  apply: $(cat $ST/apply.json)"
 grep -q pending $ST/apply.json 2>/dev/null || { FAIL=$((FAIL+1)); echo "  FAIL apply answered"; }
-# The browser keeps asking to confirm, on the address it already has.
-KEPT=no
-for i in $(seq 50); do
+[ -z "${CHROME:-}" ] && CHROME=$(ls /workspace/labtools/chrome-headless-shell/*/chrome-headless-shell-linux64/chrome-headless-shell 2>/dev/null | tail -1) && export CHROME
+DONE=$(pc env HOME=/tmp XDG_CONFIG_HOME=/tmp XDG_CACHE_HOME=/tmp NODE_PATH=${NODE_PATH:-/tmp/pt/node_modules} node "$HERE/done.js" $U $ST/jar /home/box/lab-shots/done-dhcp.png 2>&1); DRC=$?
+echo "$DONE" | sed 's/^/    /'
+res "Done screen in the browser points to the .local name, nothing cut off" 0 $DRC
+KEPT=no; i=0; r=$(echo "$DONE" | sed -n 's/^CONFIRM //p' | head -1)
+case $r in *'"kept":true'*) KEPT=yes;; esac
+[ $KEPT = yes ] || for i in $(seq 50); do
   r=$(c $U/api/setup/confirm -X POST 2>/dev/null)
   case $r in *'"kept":true'*) KEPT=yes; break;; esac
   sleep 1
 done
 echo "  confirm after ${i}s: $r"
 res "browser on the router side confirmed on the same address" yes $KEPT
+res "confirm answer says the address is from DHCP" yes "$(case $r in *'"ip_mode":"dhcp"'*) echo yes;; *) echo no;; esac)"
 res "bridge is up" yes "$(gw test -d /sys/class/net/br-fgw/bridge && echo yes || echo no)"
-res "bridge has the address eth3 had" "$IP0" "$(wan_ip br-fgw)"
+OLD=$IP0; for i in $(seq 30); do IP0=$(wan_ip br-fgw); [ -n "$IP0" ] && [ "$IP0" != "$OLD" ] && break; sleep 1; done
+echo "  bridge moved from $OLD to $IP0"; U=https://$IP0:8443
+res "after the confirm, bridge moves once to its MAC lease" yes "$([ -n "$IP0" ] && [ "$IP0" != "$OLD" ] && echo yes || echo no)"
+res "kept bridge asks with its MAC" yes "$(gw grep -q '^ClientIdentifier=mac' /etc/systemd/network/05-foilgw-bridge.network && echo yes || echo no)"
+res "page answers on the new address" yes "$(h=$(c -o /dev/null -w '%{http_code}' $U/); [ "$h" != 000 ] && echo yes || echo no)"
 res "eth3 has no address of its own" "" "$(wan_ip eth3)"
 res "networkd files moved to /etc" "0 3" "$(gw sh -c 'echo $(ls /run/systemd/network | grep -c foilgw) $(ls /etc/systemd/network | grep -c foilgw)')"
 res "eth3 and eth2 in the bridge" "eth2 eth3" "$(gw ls /sys/class/net/br-fgw/brif 2>/dev/null | sort | xargs)"
@@ -105,15 +104,14 @@ res "LAN PC's link never dropped through apply, undo and apply" "$FLAPS0" "$(lpc
 res "RDP from the router-side PC to the LAN PC" ok "$(pc curl -s -o /dev/null -m 3 http://$CIP:3389/ && echo ok || echo blocked)"
 res "portal from the LAN PC" yes "$(up "$(lpc curl -sk -o /dev/null -m 4 -w '%{http_code}' $U/)")"
 res "portal from the router side" yes "$(up "$(pc curl -sk -m 4 -o /dev/null -w '%{http_code}' $U/)")"
-dash() { "$@" env NODE_PATH=${NODE_PATH:-/tmp/pt/node_modules} node "$HERE/dash.js" $U admin "correct horse 42" 2>&1 | sed 's/^/    /'; return ${PIPESTATUS[0]}; }
+[ -z "${CHROME:-}" ] && CHROME=$(ls /workspace/labtools/chrome-headless-shell/*/chrome-headless-shell-linux64/chrome-headless-shell 2>/dev/null | tail -1) && export CHROME
+dash() { "$@" env HOME=/tmp XDG_CONFIG_HOME=/tmp XDG_CACHE_HOME=/tmp NODE_PATH=${NODE_PATH:-/tmp/pt/node_modules} node "$HERE/dash.js" $U admin "correct horse 42" 2>&1 | sed 's/^/    /'; return ${PIPESTATUS[0]}; }
 res "dashboard loads on the LAN PC" 0 "$(dash lpc >&2; echo $?)"
 res "dashboard loads on the router side" 0 "$(dash pc >&2; echo $?)"
-# Many dashboards at once while the gateway keeps updating its device list.
 lc() { lpc curl -sk -m 5 -H 'X-FG: 1' -H 'Content-Type: application/json' -c $ST/ljar -b $ST/ljar "$@"; }
 lc -o /dev/null -d '{"user":"admin","password":"correct horse 42"}' $U/api/login
 L=""; for j in $(seq 16); do lpc sh -c "end=\$((\$(date +%s)+25)); while [ \$(date +%s) -lt \$end ]; do curl -sk -m 5 -o /dev/null -b $ST/ljar $U/api/dashboard; done" & L="$L $!"; done; wait $L
 res "dashboard still answers after 25 s of load" 200 "$(lc -o /dev/null -w '%{http_code}' $U/api/dashboard)"
-# A browser that gives up mid-request must not leave sockets hanging.
 H=""; for i in 1 2 3 4 5; do lpc timeout 1 openssl s_client -quiet -connect $IP0:8443 </dev/null >/dev/null 2>&1 & H="$H $!"; done
 for i in 1 2 3; do lpc bash -c "exec 3<>/dev/tcp/$IP0/8443; sleep 0.5" & H="$H $!"; done; wait $H
 sleep 20
@@ -125,7 +123,7 @@ res "networkd left the bridge's address alone" "$IP0" "$(wan_ip br-fgw)"
 echo "Restart: everything on the gateway stops and comes back"
 gw pkill -x foilgw; gw pkill -x systemd-network; sleep 0.5
 gw ip link del br-fgw; gw ip addr flush dev eth3; gw ip addr flush dev eth2
-gw sh -c 'rm -rf /run/systemd/netif/*' # /run starts empty
+gw sh -c 'rm -rf /run/systemd/netif/*'
 netd; sleep 1; serve
 for i in $(seq 30); do B=$(wan_ip br-fgw); [ "$B" = "$IP0" ] && break; sleep 1; done
 res "bridge back after restart" "eth2 eth3" "$(gw ls /sys/class/net/br-fgw/brif 2>/dev/null | sort | xargs)"

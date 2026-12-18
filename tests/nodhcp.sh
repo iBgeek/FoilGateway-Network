@@ -1,9 +1,4 @@
 #!/bin/bash
-# Setup on a network where nothing hands out addresses: the gateway serves
-# 192.168.30.x itself, then stands down when a real router turns up.
-# Needs root, ip, nft, ss, python3, node with puppeteer-core, google-chrome.
-#
-#   pcl (a PC, no address)  --  pa  gw  pc  --  r0 (router, DHCP off at first)
 set -u
 cd "$(dirname "$0")"
 BIN=$(realpath "${BIN:-../target/x86_64-unknown-linux-musl/release/foilgw}")
