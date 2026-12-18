@@ -1,31 +1,58 @@
 # FoilGateway Network
 
-Firewall gateway for home and office networks.
+Modular firewall, router, DHCP server, and DNS server for home and office networks.
 
 ![Dashboard with live connection map](docs/images/00-dashboard-map.gif)
 
-FoilGateway connects between your router and your network. Your router, DHCP and DNS* keep working as they do now, with no changes to their settings. FoilGateway watches, logs and blocks the traffic that passes through it.
+Run FoilGateway as a transparent inline firewall bridge behind your existing router, or turn on the optional **Router** (with built-in **DHCP**) and **DNS** modules under **Settings → Modules** to run your entire network edge from one box.
 
-Everything downstream of the LAN port is protected. Anything upstream of the WAN port is not.
+Everything downstream of the LAN port(s) is protected. Anything upstream of the WAN port is not.
 
 [If FoilGateway is useful to you, consider starring the repository on GitHub.](https://github.com/iBgeek/FoilGateway-Network)
 
+## Deployment Modes
+
+Pick the combination that fits your network — you can turn modules on or off at any time without losing your firewall rules:
+
+1. **Gateway Only (Firewall Bridge)** — Sits transparently between your existing router and switch/Wi-Fi. Your existing router keeps handling routing, DHCP, and DNS with no settings changed.
+2. **Gateway + DNS Server** — Inline firewall bridge plus built-in DNS filtering. FoilGateway transparently intercepts port 53 lookups (**Caught** mode) with no changes needed on your existing router.
+3. **Gateway + Router + DHCP (ISP or Custom DNS)** — Replaces your router and runs DHCP (with static reservations, VLANs, Port Forwards, WireGuard VPN, and SQM/QoS) while handing out your ISP's DNS or a custom resolver (such as Pi-hole, AdGuard Home, Active Directory DNS, or Quad9) via DHCP Option 6.
+4. **All-in-One (Firewall + Router + DHCP + DNS)** — Full network edge with per-device and per-VLAN DNS blocklists, encrypted upstream resolvers, local DNS records, and conditional forwarding.
+
 ## Features
 
-- **Protection Mode** - Normal, Audit, Local Network Only, Block Everything
-- **Protection Level** - Normal, FortNox, Custom (Hardening settings under each)
-- **Hardening** - Threat Lists, Block All Telemetry, Block Encrypted DNS (port 853), Strict Outbound, Block VPN Ports, Block IPv6, Whitelist Expiry, Stronger Device Identity, Deeper Detection, Remote Desktop controls
-- **Geo-Blocking**, **Whitelist**, and **Blacklist**
-- **Devices** - per-device policy, Troubleshooter, Connections Now
-- **Capture Log** - searchable history of blocks, alerts, audit rows, and settings changes
-- **Safety** - always-allowed hosts for settings pages and SSH; both require sign-in
-- **Updates** - Settings → Updates checks GitHub Releases and installs only when you ask
+### Core Security & Firewall
+- **Protection Modes** — Normal, Audit (log what would be blocked before enforcing), Local Network Only, and Block Everything
+- **Protection Levels & Hardening** — Normal, FortNox, and Custom presets covering Threat Lists (Spamhaus DROP/DROPv6, abuse.ch Feodo C2), Block All Telemetry (WindowsSpyBlocker, Perflyst Smart TV, NVIDIA), Block Encrypted DNS (port 853)*, Strict Outbound, Block VPN Ports, Block IPv6, Whitelist Expiry, Stronger Device Identity, Deeper Detection, and Remote Desktop controls
+- **Geo-Blocking, Whitelist, and Blacklist** — Country-level blocking plus global and per-device allow/block lists
+- **Devices & Troubleshooter** — Per-device policy (Trusted, Normal, Local Network Only, Block All), per-device Audit window, live Connections Now, and built-in Troubleshooter
+- **Capture Log** — Searchable, filterable history of blocks, alerts, audit events, DHCP activity, and settings changes with plain-language explanations
+- **Management Safety** — Always-allowed admin IPv4/IPv6 hosts for the web UI and SSH (both still require sign-in), plus automatic rollback timers on risky network changes
+
+### Router & DHCP Module (Optional)
+- **WAN & Multi-WAN** — DHCP, Static IP, PPPoE, IPv6 (DHCPv6-PD or Static), MTU/MAC cloning, and WAN 2 Failover or Load Balance
+- **DHCP Server** — Configurable LAN subnet (`/22`–`/26`), lease pool, lease times, DHCP Option 6 DNS control, live lease table, and per-device DHCP reservations
+- **VLANs (802.1Q)** — Isolated subnets (such as Main LAN, IoT, Guest) with an Inter-VLAN Allow/Block matrix and per-VLAN DNS blocklists
+- **Port Forwards & UPnP** — TCP/UDP port forwards mapped to named devices, optional UPnP, and NAT Loopback
+- **WireGuard VPN** — Built-in WireGuard server with peer management, handshake status, and instant QR codes for mobile/desktop setup
+- **QoS / SQM** — Smart Queue Management to eliminate bufferbloat, nightly Auto-Tune speed measurement, and per-device priority tiers
+
+### DNS Server Module (Optional)
+- **Flexible DNS Modes** — **Handed Out** (via DHCP Option 6), **Caught** (transparent port 53 interception), or **Both**
+- **Blocklists & Per-Device Control** — Auto-updating hosts, domain, and Adblock-format lists with per-device and per-VLAN overrides plus quick pause timers
+- **Encrypted Upstreams & Security** — Plain, DNS over TLS (DoT), and DNS over HTTPS (DoH) upstreams, DNSSEC validation, Encrypted Only mode, rate limiting, and DNS Rebinding Protection
+- **Local Records & Conditional Forwarding** — Local `A`, `AAAA`, and `CNAME` records plus domain/subnet conditional forwarding for private or work networks
+- **Query Log & Stats** — Live searchable query log with one-click Allow/Block, cache hit stats, and 24-hour/7-day/30-day charts
+
+### Operations & Maintenance
+- **Storage & Backups** — Optional external USB or second internal drive for logs and backups, scheduled daily/weekly backups, and one-click restore
+- **Signed Updates** — **Settings → Updates** checks GitHub Releases, verifies Ed25519 signatures and `SHA256SUMS`, installs only when you ask, and automatically rolls back if nobody signs in within 10 minutes
 
 ## Requirements
 
-- A Linux box with two network ports (WAN and LAN)
-- Architecture: x86_64 or riscv64
-- systemd
+- A Linux machine with at least two network ports (WAN and LAN; extra ports supported for additional LANs or Multi-WAN)
+- Architecture: `x86_64` or `riscv64`
+- `systemd`
 
 ## Install
 
@@ -35,66 +62,104 @@ curl -fsSL https://github.com/iBgeek/FoilGateway-Network/releases/latest/downloa
 
 The installer:
 
-- Detects the architecture and downloads the matching binary, web package, checksums and their signature
-- Checks the publisher's signature on `SHA256SUMS` (Ed25519, `SHA256SUMS.sig`), then checks every file against it, and installs nothing if either check fails. Needs OpenSSL 3 (standard on current Debian, Ubuntu and Armbian) or an already-installed FoilGateway to check the signature.
-- Installs the service (or upgrades in place if FoilGateway is already there)
-- Leaves existing settings untouched on a re-run
+- Detects the architecture and downloads the matching binary, web package, checksums, and signature
+- Verifies the publisher's Ed25519 signature (`SHA256SUMS.sig`) on `SHA256SUMS` and checks every file against it — installing nothing if either check fails (requires OpenSSL 3, standard on current Debian, Ubuntu, and Armbian, or an existing FoilGateway install)
+- Installs the service (or upgrades in place if FoilGateway is already installed)
+- Preserves existing settings on a re-run
 
-Then open `https://<box>:8443` and finish setup in the browser.
+Then open `https://<box>:8443` and complete the First Setup wizard in your browser.
 
 Release assets (also attached to each [GitHub Release](https://github.com/iBgeek/FoilGateway-Network/releases)): `foilgw-riscv64`, `foilgw-x86_64`, `foilgw-web.tar.gz`, `install.sh`, `SHA256SUMS`, `SHA256SUMS.sig`, `FoilGateway-Manual.html`.
 
-To check a download by hand: `openssl pkeyutl -verify -pubin -inkey release-signing.pub -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig`, then `sha256sum -c SHA256SUMS --ignore-missing`. The public key is [`keys/release-signing.pub`](keys/release-signing.pub) in this repository.
+To verify a download manually: `openssl pkeyutl -verify -pubin -inkey release-signing.pub -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig`, then `sha256sum -c SHA256SUMS --ignore-missing`. The public key is [`keys/release-signing.pub`](keys/release-signing.pub) in this repository.
 
 ## Update
 
-**Settings → Updates**
+Open **Settings → Updates**:
 
-- **Check Now** - asks GitHub for the latest release. FoilGateway also checks by itself shortly after it starts and every hour after that.
-- **Install Update** - downloads the matching binary and web package, checks the publisher's signature and `SHA256SUMS`, installs, and restarts. A release without a valid signature is refused. Shown only when a newer release is available. Updates never install by themselves.
-- **Roll Back To Previous Version** - restores the version kept from the last update.
+- **Check Now** — Checks GitHub Releases immediately (FoilGateway also checks automatically after startup and once per hour).
+- **Install Update** — Downloads the matching binary and web package, verifies the Ed25519 signature and `SHA256SUMS`, installs, and restarts. Unsigned or invalid releases are refused. Updates never install automatically.
+- **Roll Back To Previous Version** — Restores the previous version saved before the last update.
 
-After Install Update, sign in again within 10 minutes. If nobody signs in by then (for example because the new version can't start), FoilGateway puts the previous version back by itself.
+After **Install Update**, sign in within 10 minutes. If nobody signs in by then (for example if the new build cannot start), FoilGateway automatically restores the previous version.
 
-**If the built in update does not complete, running the install command again also upgrades in place and keeps your settings.**
-
-
+**If the built-in updater cannot complete, re-running the install command above also upgrades in place while keeping your settings.**
 
 ## Manual
 
-[FoilGateway-Manual.html](https://github.com/iBgeek/FoilGateway-Network/releases/latest/download/FoilGateway-Manual.html) (also on each release)
+[FoilGateway-Manual.html](https://github.com/iBgeek/FoilGateway-Network/releases/latest/download/FoilGateway-Manual.html) (included on every release)
 
-Help inside the product matches the manual. Use Download Manual on Help or About for a local copy.
+The standalone manual includes step-by-step setup guides for every Firewall / Router / DNS / DHCP combination and matches the built-in **Settings → Help** pages. Use **Download Manual** on **Settings → About** for an offline copy.
 
 ## Build From Source
 
-Needs Rust (stable) and a C compiler. From a fresh clone:
+Requires Rust (stable) and a C compiler. From a fresh clone:
 
 ```sh
 cargo build --release
 ```
 
-The binary is `target/release/foilgw`. No other step is needed: the service file is taken from `scripts/install.sh` at build time, and the release signing public key from `keys/release-signing.pub` when it is present. `cargo test` runs the unit tests.
+The binary is `target/release/foilgw`. The service unit is embedded from `scripts/install.sh` at build time, and the release signing public key from `keys/release-signing.pub` when present. Run `cargo test` for unit tests.
 
 ## Screenshots
 
-Dummy data for illustration.
+Example data shown for illustration.
 
-| Page | |
-| --- | --- |
-| Firewall → Status | ![Firewall Status](docs/images/02-firewall-status.png) |
-| Protection Mode | ![Protection Mode](docs/images/03-protection-mode.png) |
-| Devices | ![Devices](docs/images/04-devices.png) |
-| Capture Log | ![Capture Log](docs/images/05-capture-log.png) |
-| Settings → Updates | ![Updates](docs/images/06-settings-updates.png) |
-| Settings → About | ![About](docs/images/07-settings-about.png) |
-| Protection change preview | ![Protection preview](docs/images/08-protection-preview.png) |
+### Core Security & Firewall
+
+<table>
+<tr><td align="center" width="100%"><b>Firewall → Status</b> — Active protection mode, hardening state, network health, and gateway-opened ports<br><img src="docs/images/01-firewall-status.png" alt="Firewall Status"></td></tr>
+<tr><td align="center" width="100%"><b>Firewall → Protection Mode</b> — Switch between Normal, Audit, Local Network Only, and Block Everything<br><img src="docs/images/02-protection-mode.png" alt="Protection Mode"></td></tr>
+<tr><td align="center" width="100%"><b>Firewall → Change Preview</b> — Side-by-side confirmation before applying protection changes<br><img src="docs/images/03-protection-preview.png" alt="Protection change preview"></td></tr>
+<tr><td align="center" width="100%"><b>Firewall → Hardening</b> — Recently blocked telemetry, allowed exceptions, and downloaded threat lists<br><img src="docs/images/08-firewall-hardening.png" alt="Firewall Hardening"></td></tr>
+</table>
+
+### Devices & Capture Log
+
+<table>
+<tr><td align="center" width="100%"><b>Devices → All Devices</b> — Known devices with policy badges, VLAN, QoS, telemetry, and per-device DNS blocklists<br><img src="docs/images/04-devices.png" alt="Devices"></td></tr>
+<tr><td align="center" width="100%"><b>Devices → Device Detail & DHCP Reservation</b> — Per-device fixed IP reservation, VLAN, QoS priority, and pause/audit controls<br><img src="docs/images/09-device-detail.png" alt="Device detail"></td></tr>
+<tr><td align="center" width="100%"><b>Capture Log</b> — Searchable event log of blocks, alerts, audit rows, DHCP, and settings changes<br><img src="docs/images/05-capture-log.png" alt="Capture Log"></td></tr>
+</table>
+
+### Router Module
+
+<table>
+<tr><td align="center" width="100%"><b>Router → Overview</b> — WAN status, DHCP lease count, tracked connections, live throughput with SQM limits, and port links<br><img src="docs/images/13-router-overview.png" alt="Router Overview"></td></tr>
+<tr><td align="center" width="100%"><b>Router → WAN</b> — DHCP, Static IP, PPPoE, IPv6 prefix delegation, and Multi-WAN Failover / Load Balance<br><img src="docs/images/14-router-wan.png" alt="Router WAN"></td></tr>
+<tr><td align="center" width="100%"><b>Router → DHCP</b> — LAN subnet, DHCP pool, lease time, dedicated DNS listener address, and active leases<br><img src="docs/images/15-router-dhcp.png" alt="Router DHCP"></td></tr>
+<tr><td align="center" width="100%"><b>Router → VLANs</b> — 802.1Q subnets, Inter-VLAN Allow/Block rules, and per-VLAN DNS blocklists<br><img src="docs/images/16-router-vlans.png" alt="Router VLANs"></td></tr>
+<tr><td align="center" width="100%"><b>Router → Port Forwards</b> — TCP/UDP port forwards to named devices, UPnP, and NAT Loopback<br><img src="docs/images/17-router-port-forwards.png" alt="Router Port Forwards"></td></tr>
+<tr><td align="center" width="100%"><b>Router → VPN</b> — Built-in WireGuard server, peer handshake status, and QR code setup<br><img src="docs/images/18-router-vpn.png" alt="Router VPN"></td></tr>
+<tr><td align="center" width="100%"><b>Router → QoS</b> — Smart Queue Management (SQM), nightly Auto-Tune, and traffic priority tiers<br><img src="docs/images/19-router-qos.png" alt="Router QoS"></td></tr>
+</table>
+
+### DNS Module
+
+<table>
+<tr><td align="center" width="100%"><b>DNS → Overview</b> — Query volume, block share, cache hit rate, queries-over-time chart, top blocked domains, and top clients<br><img src="docs/images/20-dns-overview.png" alt="DNS Overview"></td></tr>
+<tr><td align="center" width="100%"><b>DNS → Query Log</b> — Live searchable DNS query log with Cached / Allowed / Blocked status and one-click Allow/Block<br><img src="docs/images/21-dns-query-log.png" alt="DNS Query Log"></td></tr>
+<tr><td align="center" width="100%"><b>DNS → Blocklists</b> — Auto-updating hosts, domain, and Adblock lists plus custom blocklist URLs<br><img src="docs/images/22-dns-blocklists.png" alt="DNS Blocklists"></td></tr>
+<tr><td align="center" width="100%"><b>DNS → Upstreams</b> — Plain, DNS over TLS, and DNS over HTTPS resolvers with DNSSEC and Encrypted Only controls<br><img src="docs/images/23-dns-upstreams.png" alt="DNS Upstreams"></td></tr>
+<tr><td align="center" width="100%"><b>DNS → Local Records</b> — Local A, AAAA, and CNAME records plus Conditional Forwarding for private domains<br><img src="docs/images/24-dns-local-records.png" alt="DNS Local Records"></td></tr>
+<tr><td align="center" width="100%"><b>DNS → DNS Settings</b> — DNS mode, cache size and flush, rate limiting, log retention, port 853 blocking, and DNS Rebinding Protection<br><img src="docs/images/25-dns-settings.png" alt="DNS Settings"></td></tr>
+</table>
+
+### Settings & Modules
+
+<table>
+<tr><td align="center" width="100%"><b>Settings → Modules</b> — Enable or disable Router and DNS modules independently without changing firewall rules<br><img src="docs/images/11-settings-modules.png" alt="Settings Modules"></td></tr>
+<tr><td align="center" width="100%"><b>Settings → Network & Access</b> — WAN / WAN 2 / LAN port roles, gateway address, speed test, SSH/UI access, and Management Safety<br><img src="docs/images/10-settings-network.png" alt="Settings Network and Access"></td></tr>
+<tr><td align="center" width="100%"><b>Settings → Storage and Backups</b> — External drive storage, scheduled backups, and one-click restore<br><img src="docs/images/12-settings-storage.png" alt="Settings Storage and Backups"></td></tr>
+<tr><td align="center" width="100%"><b>Settings → Updates</b> — Signed GitHub Release checks, manual Install Update, and automatic rollback<br><img src="docs/images/06-settings-updates.png" alt="Settings Updates"></td></tr>
+<tr><td align="center" width="100%"><b>Settings → About</b> — Product version, architecture, Download Manual button, and license<br><img src="docs/images/07-settings-about.png" alt="Settings About"></td></tr>
+</table>
 
 ## Support
 
 [Contact Support](https://github.com/iBgeek/FoilGateway-Network/discussions/1)
 
-* Block Encrypted DNS stops DNS over TLS on port 853. It is Off by default and in the Normal protection level, and On in FortNox. While it is On, devices set to require DNS over TLS cannot look up names. Change it under Firewall → Hardening.
+\* Block Encrypted DNS stops DNS over TLS on port 853. It is Off by default and in the Normal protection level, and On in FortNox. While it is On, devices set to require DNS over TLS cannot look up names. Change it under **Firewall → Hardening** or **DNS → DNS Settings**.
 
 ## Software License
 

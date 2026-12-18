@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FoilGateway Network</title>
-<meta name="description" content="Firewall gateway for home and office networks.">
+<meta name="description" content="Modular firewall, router, DHCP server, and DNS server for home and office networks.">
 <style>
 :root {
   --bg: #050b14;
@@ -498,6 +498,16 @@ footer {
   .lb-next { right: 16px; }
   .lb-figure img { max-height: calc(100vh - 120px); }
 }
+
+.gallery-group {
+  margin: 28px 0 12px;
+  font-size: 13px;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  color: var(--blue);
+  font-weight: 600;
+}
+.gallery-group:first-of-type { margin-top: 8px; }
 </style>
 </head>
 <body>
@@ -508,6 +518,7 @@ footer {
       FoilGateway Network
     </a>
     <nav class="nav" aria-label="Page">
+      <a href="#modes">Modes</a>
       <a href="#install">Install</a>
       <a href="#features">Features</a>
       <a href="#screenshots">Screenshots</a>
@@ -521,8 +532,8 @@ footer {
   <div class="wrap hero">
     <div>
       <h1>FoilGateway Network</h1>
-      <p class="tag">Firewall gateway for home and office networks</p>
-      <p class="lede">FoilGateway connects between your router and your network. Your router, DHCP and DNS* keep working as they do now, with no changes to their settings. FoilGateway watches, logs and blocks the traffic that passes through it.</p>
+      <p class="tag">Modular firewall, router, DHCP server, and DNS server</p>
+      <p class="lede">Run FoilGateway as a transparent inline firewall bridge behind your existing router, or turn on the optional <b>Router</b> (with built-in <b>DHCP</b>) and <b>DNS</b> modules under Settings → Modules to run your entire network edge from one Linux box.</p>
       <div class="hero-acts">
         <a class="btn lg" href="#install">Install</a>
         <a class="btn lg quiet" href="https://github.com/iBgeek/FoilGateway-Network/releases/latest">Download 2.0.1</a>
@@ -530,11 +541,37 @@ footer {
       </div>
     </div>
     <figure class="hero-shot">
-      <button type="button" class="lb-open" data-lb-src="images/00-dashboard-map.gif" data-lb-alt="Dashboard with live connection map" data-lb-caption="Dashboard with live connection map" aria-label="Enlarge dashboard with live connection map">
+      <button type="button" class="lb-open" data-lb-src="images/00-dashboard-map.gif" data-lb-alt="Dashboard with live connection map" data-lb-caption="Dashboard — Live throughput, system health, alerts, active connections, and world connection map" aria-label="Enlarge dashboard with live connection map">
         <img src="images/00-dashboard-map.gif" width="960" height="540" alt="Dashboard with live connection map">
       </button>
     </figure>
   </div>
+
+  <section id="modes">
+    <div class="wrap">
+      <h2>Deployment Modes</h2>
+      <p class="sec-title">Run only the modules you want</p>
+      <p class="lead">Everything downstream of the LAN port(s) is protected. Turn Router or DNS on or off at any time without changing your firewall rules.</p>
+      <div class="features">
+        <article class="feat">
+          <h3>1. Gateway Only (Firewall Bridge)</h3>
+          <p>Sits transparently between your existing router and switch/Wi-Fi. Your router, DHCP, and DNS keep working with no settings changed.</p>
+        </article>
+        <article class="feat">
+          <h3>2. Gateway + DNS Server</h3>
+          <p>Inline firewall bridge plus built-in DNS filtering. Transparently intercepts port 53 lookups (Caught mode) with zero router changes.</p>
+        </article>
+        <article class="feat">
+          <h3>3. Gateway + Router + DHCP</h3>
+          <p>Replaces your router and runs DHCP (with VLANs, Port Forwards, WireGuard VPN, and SQM/QoS) while handing out ISP or custom external DNS via Option 6.</p>
+        </article>
+        <article class="feat">
+          <h3>4. All-in-One (Router + DNS + DHCP)</h3>
+          <p>Full network edge with per-device and per-VLAN DNS blocklists, encrypted DoT/DoH upstreams, local DNS records, and conditional forwarding.</p>
+        </article>
+      </div>
+    </div>
+  </section>
 
   <section id="install">
     <div class="wrap">
@@ -547,13 +584,13 @@ footer {
         </div>
         <ul class="install-notes">
           <li>Detects the architecture and downloads the matching binary, web package, checksums and their signature</li>
-          <li>Checks the publisher's signature on SHA256SUMS, then every file, and installs nothing if a check fails</li>
+          <li>Checks the publisher's Ed25519 signature on SHA256SUMS, then every file, and installs nothing if a check fails</li>
           <li>Installs the service, or upgrades in place if FoilGateway is already there</li>
           <li>Leaves existing settings untouched on a re-run</li>
         </ul>
       </div>
       <div class="reqs">
-        <div class="req"><b>Hardware</b><span>Linux box with two network ports (WAN and LAN)</span></div>
+        <div class="req"><b>Hardware</b><span>Linux box with at least two network ports (WAN and LAN; extra ports for Multi-WAN or extra LANs)</span></div>
         <div class="req"><b>Architecture</b><span>x86_64 or riscv64</span></div>
         <div class="req"><b>Init</b><span>systemd</span></div>
       </div>
@@ -564,39 +601,39 @@ footer {
   <section id="features">
     <div class="wrap">
       <h2>Features</h2>
-      <p class="sec-title">What ships in 2.0.0</p>
+      <p class="sec-title">What ships in 2.0</p>
       <div class="features">
         <article class="feat">
-          <h3>Protection Mode</h3>
-          <p>Normal, Audit, Local Network Only, Block Everything</p>
+          <h3>Protection Modes &amp; Levels</h3>
+          <p>Normal, Audit, Local Network Only, and Block Everything modes, plus Normal, FortNox, and Custom hardening presets.</p>
         </article>
         <article class="feat">
-          <h3>Protection Level</h3>
-          <p>Normal, FortNox, Custom (Hardening settings under each)</p>
+          <h3>Hardening &amp; Threat Lists</h3>
+          <p>Spamhaus DROP/DROPv6, abuse.ch Feodo C2, Block All Telemetry, Block Encrypted DNS (port 853)*, Strict Outbound, Geo-Blocking, Whitelist, and Blacklist.</p>
         </article>
         <article class="feat">
-          <h3>Hardening</h3>
-          <p>Threat Lists, Block All Telemetry, Block Encrypted DNS (port 853), Strict Outbound, Block VPN Ports, Block IPv6, Whitelist Expiry, Stronger Device Identity, Deeper Detection, Remote Desktop controls</p>
+          <h3>Devices &amp; Capture Log</h3>
+          <p>Per-device policy, DHCP reservations, per-device Audit window, Troubleshooter, live Connections Now, and searchable Capture Log.</p>
         </article>
         <article class="feat">
-          <h3>Geo-Blocking, Whitelist, and Blacklist</h3>
-          <p>Country blocks, allow list, and deny list.</p>
+          <h3>Router, WAN &amp; DHCP</h3>
+          <p>Optional Router module with DHCP, Static IP, PPPoE, IPv6 prefix delegation, Multi-WAN failover/load balance, LAN subnets (/22–/26), and Option 6 DNS.</p>
         </article>
         <article class="feat">
-          <h3>Devices</h3>
-          <p>Per-device policy, Troubleshooter, Connections Now</p>
+          <h3>VLANs, Port Forwards, VPN &amp; QoS</h3>
+          <p>802.1Q VLANs with Inter-VLAN rules and per-VLAN DNS lists, Port Forwards with UPnP and NAT Loopback, built-in WireGuard VPN with QR codes, and SQM with Auto-Tune.</p>
         </article>
         <article class="feat">
-          <h3>Capture Log</h3>
-          <p>Searchable history of blocks, alerts, audit rows, and settings changes</p>
+          <h3>DNS Server &amp; Blocklists</h3>
+          <p>Optional DNS module with Handed Out, Caught, or Both modes, auto-updating hosts/Adblock lists, per-device overrides, and live Query Log.</p>
         </article>
         <article class="feat">
-          <h3>Safety</h3>
-          <p>Always-allowed hosts for settings pages and SSH; both require sign-in</p>
+          <h3>Encrypted Upstreams &amp; Local DNS</h3>
+          <p>Plain, DNS over TLS (DoT), and DNS over HTTPS (DoH) upstreams, DNSSEC, Encrypted Only, local A/AAAA/CNAME records, Conditional Forwarding, and DNS Rebinding Protection.</p>
         </article>
         <article class="feat">
-          <h3>Updates</h3>
-          <p>Settings → Updates checks GitHub Releases and installs only when you ask</p>
+          <h3>Safety, Backups &amp; Signed Updates</h3>
+          <p>Management Safety admin allowlist, external USB/drive storage with scheduled backups, and Ed25519-signed GitHub updates with 10-minute automatic rollback.</p>
         </article>
       </div>
     </div>
@@ -605,50 +642,171 @@ footer {
   <section id="screenshots">
     <div class="wrap">
       <h2>Screenshots</h2>
-      <p class="sec-title">The settings pages</p>
-      <p class="lead">Dummy data for illustration.</p>
+      <p class="sec-title">Every screen in 2.0</p>
+      <p class="lead">Example data shown for illustration. Click any screenshot to enlarge.</p>
+      <h3 class="gallery-group">Core Security &amp; Firewall</h3>
       <div class="gallery">
         <figure class="shot">
-          <button type="button" class="lb-open" data-lb-src="images/02-firewall-status.png" data-lb-alt="Firewall Status" data-lb-caption="Firewall → Status" aria-label="Enlarge Firewall → Status">
-            <img src="images/02-firewall-status.png" alt="Firewall Status">
+          <button type="button" class="lb-open" data-lb-src="images/01-firewall-status.png" data-lb-alt="Firewall → Status" data-lb-caption="Firewall → Status — Active protection mode, hardening state, network health, and gateway-opened ports" aria-label="Enlarge Firewall → Status">
+            <img src="images/01-firewall-status.png" alt="Firewall → Status" loading="lazy">
           </button>
-          <figcaption>Firewall → Status</figcaption>
+          <figcaption><b>Firewall → Status</b><br><span>Active protection mode, hardening state, network health, and gateway-opened ports</span></figcaption>
         </figure>
         <figure class="shot">
-          <button type="button" class="lb-open" data-lb-src="images/03-protection-mode.png" data-lb-alt="Protection Mode" data-lb-caption="Protection Mode" aria-label="Enlarge Protection Mode">
-            <img src="images/03-protection-mode.png" alt="Protection Mode">
+          <button type="button" class="lb-open" data-lb-src="images/02-protection-mode.png" data-lb-alt="Firewall → Protection Mode" data-lb-caption="Firewall → Protection Mode — Switch between Normal, Audit, Local Network Only, and Block Everything" aria-label="Enlarge Firewall → Protection Mode">
+            <img src="images/02-protection-mode.png" alt="Firewall → Protection Mode" loading="lazy">
           </button>
-          <figcaption>Protection Mode</figcaption>
+          <figcaption><b>Firewall → Protection Mode</b><br><span>Switch between Normal, Audit, Local Network Only, and Block Everything</span></figcaption>
         </figure>
         <figure class="shot">
-          <button type="button" class="lb-open" data-lb-src="images/04-devices.png" data-lb-alt="Devices" data-lb-caption="Devices" aria-label="Enlarge Devices">
-            <img src="images/04-devices.png" alt="Devices">
+          <button type="button" class="lb-open" data-lb-src="images/03-protection-preview.png" data-lb-alt="Firewall → Change Preview" data-lb-caption="Firewall → Change Preview — Side-by-side confirmation before applying protection changes" aria-label="Enlarge Firewall → Change Preview">
+            <img src="images/03-protection-preview.png" alt="Firewall → Change Preview" loading="lazy">
           </button>
-          <figcaption>Devices</figcaption>
+          <figcaption><b>Firewall → Change Preview</b><br><span>Side-by-side confirmation before applying protection changes</span></figcaption>
         </figure>
         <figure class="shot">
-          <button type="button" class="lb-open" data-lb-src="images/05-capture-log.png" data-lb-alt="Capture Log" data-lb-caption="Capture Log" aria-label="Enlarge Capture Log">
-            <img src="images/05-capture-log.png" alt="Capture Log">
+          <button type="button" class="lb-open" data-lb-src="images/08-firewall-hardening.png" data-lb-alt="Firewall → Hardening" data-lb-caption="Firewall → Hardening — Recently blocked telemetry, allowed exceptions, and downloaded threat lists" aria-label="Enlarge Firewall → Hardening">
+            <img src="images/08-firewall-hardening.png" alt="Firewall → Hardening" loading="lazy">
           </button>
-          <figcaption>Capture Log</figcaption>
+          <figcaption><b>Firewall → Hardening</b><br><span>Recently blocked telemetry, allowed exceptions, and downloaded threat lists</span></figcaption>
+        </figure>
+      </div>
+      <h3 class="gallery-group">Devices &amp; Capture Log</h3>
+      <div class="gallery">
+        <figure class="shot">
+          <button type="button" class="lb-open" data-lb-src="images/04-devices.png" data-lb-alt="Devices → All Devices" data-lb-caption="Devices → All Devices — Known devices with policy badges, VLAN, QoS, telemetry, and per-device DNS blocklists" aria-label="Enlarge Devices → All Devices">
+            <img src="images/04-devices.png" alt="Devices → All Devices" loading="lazy">
+          </button>
+          <figcaption><b>Devices → All Devices</b><br><span>Known devices with policy badges, VLAN, QoS, telemetry, and per-device DNS blocklists</span></figcaption>
         </figure>
         <figure class="shot">
-          <button type="button" class="lb-open" data-lb-src="images/06-settings-updates.png" data-lb-alt="Settings Updates" data-lb-caption="Settings → Updates" aria-label="Enlarge Settings → Updates">
-            <img src="images/06-settings-updates.png" alt="Settings Updates">
+          <button type="button" class="lb-open" data-lb-src="images/09-device-detail.png" data-lb-alt="Devices → Device Detail &amp; DHCP Reservation" data-lb-caption="Devices → Device Detail &amp; DHCP Reservation — Per-device fixed IP reservation, VLAN, QoS priority, and pause/audit controls" aria-label="Enlarge Devices → Device Detail &amp; DHCP Reservation">
+            <img src="images/09-device-detail.png" alt="Devices → Device Detail &amp; DHCP Reservation" loading="lazy">
           </button>
-          <figcaption>Settings → Updates</figcaption>
+          <figcaption><b>Devices → Device Detail &amp; DHCP Reservation</b><br><span>Per-device fixed IP reservation, VLAN, QoS priority, and pause/audit controls</span></figcaption>
         </figure>
         <figure class="shot">
-          <button type="button" class="lb-open" data-lb-src="images/07-settings-about.png" data-lb-alt="Settings About" data-lb-caption="Settings → About" aria-label="Enlarge Settings → About">
-            <img src="images/07-settings-about.png" alt="Settings About">
+          <button type="button" class="lb-open" data-lb-src="images/05-capture-log.png" data-lb-alt="Capture Log" data-lb-caption="Capture Log — Searchable event log of blocks, alerts, audit rows, DHCP, and settings changes" aria-label="Enlarge Capture Log">
+            <img src="images/05-capture-log.png" alt="Capture Log" loading="lazy">
           </button>
-          <figcaption>Settings → About</figcaption>
+          <figcaption><b>Capture Log</b><br><span>Searchable event log of blocks, alerts, audit rows, DHCP, and settings changes</span></figcaption>
+        </figure>
+      </div>
+      <h3 class="gallery-group">Router Module</h3>
+      <div class="gallery">
+        <figure class="shot">
+          <button type="button" class="lb-open" data-lb-src="images/13-router-overview.png" data-lb-alt="Router → Overview" data-lb-caption="Router → Overview — WAN status, DHCP lease count, tracked connections, live throughput with SQM limits, and port links" aria-label="Enlarge Router → Overview">
+            <img src="images/13-router-overview.png" alt="Router → Overview" loading="lazy">
+          </button>
+          <figcaption><b>Router → Overview</b><br><span>WAN status, DHCP lease count, tracked connections, live throughput with SQM limits, and port links</span></figcaption>
         </figure>
         <figure class="shot">
-          <button type="button" class="lb-open" data-lb-src="images/08-protection-preview.png" data-lb-alt="Protection change preview" data-lb-caption="Protection change preview" aria-label="Enlarge Protection change preview">
-            <img src="images/08-protection-preview.png" alt="Protection change preview">
+          <button type="button" class="lb-open" data-lb-src="images/14-router-wan.png" data-lb-alt="Router → WAN" data-lb-caption="Router → WAN — DHCP, Static IP, PPPoE, IPv6 prefix delegation, and Multi-WAN Failover / Load Balance" aria-label="Enlarge Router → WAN">
+            <img src="images/14-router-wan.png" alt="Router → WAN" loading="lazy">
           </button>
-          <figcaption>Protection change preview</figcaption>
+          <figcaption><b>Router → WAN</b><br><span>DHCP, Static IP, PPPoE, IPv6 prefix delegation, and Multi-WAN Failover / Load Balance</span></figcaption>
+        </figure>
+        <figure class="shot">
+          <button type="button" class="lb-open" data-lb-src="images/15-router-dhcp.png" data-lb-alt="Router → DHCP" data-lb-caption="Router → DHCP — LAN subnet, DHCP pool, lease time, dedicated DNS listener address, and active leases" aria-label="Enlarge Router → DHCP">
+            <img src="images/15-router-dhcp.png" alt="Router → DHCP" loading="lazy">
+          </button>
+          <figcaption><b>Router → DHCP</b><br><span>LAN subnet, DHCP pool, lease time, dedicated DNS listener address, and active leases</span></figcaption>
+        </figure>
+        <figure class="shot">
+          <button type="button" class="lb-open" data-lb-src="images/16-router-vlans.png" data-lb-alt="Router → VLANs" data-lb-caption="Router → VLANs — 802.1Q subnets, Inter-VLAN Allow/Block rules, and per-VLAN DNS blocklists" aria-label="Enlarge Router → VLANs">
+            <img src="images/16-router-vlans.png" alt="Router → VLANs" loading="lazy">
+          </button>
+          <figcaption><b>Router → VLANs</b><br><span>802.1Q subnets, Inter-VLAN Allow/Block rules, and per-VLAN DNS blocklists</span></figcaption>
+        </figure>
+        <figure class="shot">
+          <button type="button" class="lb-open" data-lb-src="images/17-router-port-forwards.png" data-lb-alt="Router → Port Forwards" data-lb-caption="Router → Port Forwards — TCP/UDP port forwards to named devices, UPnP, and NAT Loopback" aria-label="Enlarge Router → Port Forwards">
+            <img src="images/17-router-port-forwards.png" alt="Router → Port Forwards" loading="lazy">
+          </button>
+          <figcaption><b>Router → Port Forwards</b><br><span>TCP/UDP port forwards to named devices, UPnP, and NAT Loopback</span></figcaption>
+        </figure>
+        <figure class="shot">
+          <button type="button" class="lb-open" data-lb-src="images/18-router-vpn.png" data-lb-alt="Router → VPN" data-lb-caption="Router → VPN — Built-in WireGuard server, peer handshake status, and QR code setup" aria-label="Enlarge Router → VPN">
+            <img src="images/18-router-vpn.png" alt="Router → VPN" loading="lazy">
+          </button>
+          <figcaption><b>Router → VPN</b><br><span>Built-in WireGuard server, peer handshake status, and QR code setup</span></figcaption>
+        </figure>
+        <figure class="shot">
+          <button type="button" class="lb-open" data-lb-src="images/19-router-qos.png" data-lb-alt="Router → QoS" data-lb-caption="Router → QoS — Smart Queue Management (SQM), nightly Auto-Tune, and traffic priority tiers" aria-label="Enlarge Router → QoS">
+            <img src="images/19-router-qos.png" alt="Router → QoS" loading="lazy">
+          </button>
+          <figcaption><b>Router → QoS</b><br><span>Smart Queue Management (SQM), nightly Auto-Tune, and traffic priority tiers</span></figcaption>
+        </figure>
+      </div>
+      <h3 class="gallery-group">DNS Module</h3>
+      <div class="gallery">
+        <figure class="shot">
+          <button type="button" class="lb-open" data-lb-src="images/20-dns-overview.png" data-lb-alt="DNS → Overview" data-lb-caption="DNS → Overview — Query volume, block share, cache hit rate, queries-over-time chart, top blocked domains, and top clients" aria-label="Enlarge DNS → Overview">
+            <img src="images/20-dns-overview.png" alt="DNS → Overview" loading="lazy">
+          </button>
+          <figcaption><b>DNS → Overview</b><br><span>Query volume, block share, cache hit rate, queries-over-time chart, top blocked domains, and top clients</span></figcaption>
+        </figure>
+        <figure class="shot">
+          <button type="button" class="lb-open" data-lb-src="images/21-dns-query-log.png" data-lb-alt="DNS → Query Log" data-lb-caption="DNS → Query Log — Live searchable DNS query log with Cached / Allowed / Blocked status and one-click Allow/Block" aria-label="Enlarge DNS → Query Log">
+            <img src="images/21-dns-query-log.png" alt="DNS → Query Log" loading="lazy">
+          </button>
+          <figcaption><b>DNS → Query Log</b><br><span>Live searchable DNS query log with Cached / Allowed / Blocked status and one-click Allow/Block</span></figcaption>
+        </figure>
+        <figure class="shot">
+          <button type="button" class="lb-open" data-lb-src="images/22-dns-blocklists.png" data-lb-alt="DNS → Blocklists" data-lb-caption="DNS → Blocklists — Auto-updating hosts, domain, and Adblock lists plus custom blocklist URLs" aria-label="Enlarge DNS → Blocklists">
+            <img src="images/22-dns-blocklists.png" alt="DNS → Blocklists" loading="lazy">
+          </button>
+          <figcaption><b>DNS → Blocklists</b><br><span>Auto-updating hosts, domain, and Adblock lists plus custom blocklist URLs</span></figcaption>
+        </figure>
+        <figure class="shot">
+          <button type="button" class="lb-open" data-lb-src="images/23-dns-upstreams.png" data-lb-alt="DNS → Upstreams" data-lb-caption="DNS → Upstreams — Plain, DNS over TLS, and DNS over HTTPS resolvers with DNSSEC and Encrypted Only controls" aria-label="Enlarge DNS → Upstreams">
+            <img src="images/23-dns-upstreams.png" alt="DNS → Upstreams" loading="lazy">
+          </button>
+          <figcaption><b>DNS → Upstreams</b><br><span>Plain, DNS over TLS, and DNS over HTTPS resolvers with DNSSEC and Encrypted Only controls</span></figcaption>
+        </figure>
+        <figure class="shot">
+          <button type="button" class="lb-open" data-lb-src="images/24-dns-local-records.png" data-lb-alt="DNS → Local Records" data-lb-caption="DNS → Local Records — Local A, AAAA, and CNAME records plus Conditional Forwarding for private domains" aria-label="Enlarge DNS → Local Records">
+            <img src="images/24-dns-local-records.png" alt="DNS → Local Records" loading="lazy">
+          </button>
+          <figcaption><b>DNS → Local Records</b><br><span>Local A, AAAA, and CNAME records plus Conditional Forwarding for private domains</span></figcaption>
+        </figure>
+        <figure class="shot">
+          <button type="button" class="lb-open" data-lb-src="images/25-dns-settings.png" data-lb-alt="DNS → DNS Settings" data-lb-caption="DNS → DNS Settings — DNS mode, cache size and flush, rate limiting, log retention, port 853 blocking, and DNS Rebinding Protection" aria-label="Enlarge DNS → DNS Settings">
+            <img src="images/25-dns-settings.png" alt="DNS → DNS Settings" loading="lazy">
+          </button>
+          <figcaption><b>DNS → DNS Settings</b><br><span>DNS mode, cache size and flush, rate limiting, log retention, port 853 blocking, and DNS Rebinding Protection</span></figcaption>
+        </figure>
+      </div>
+      <h3 class="gallery-group">Settings &amp; Modules</h3>
+      <div class="gallery">
+        <figure class="shot">
+          <button type="button" class="lb-open" data-lb-src="images/11-settings-modules.png" data-lb-alt="Settings → Modules" data-lb-caption="Settings → Modules — Enable or disable Router and DNS modules independently without changing firewall rules" aria-label="Enlarge Settings → Modules">
+            <img src="images/11-settings-modules.png" alt="Settings → Modules" loading="lazy">
+          </button>
+          <figcaption><b>Settings → Modules</b><br><span>Enable or disable Router and DNS modules independently without changing firewall rules</span></figcaption>
+        </figure>
+        <figure class="shot">
+          <button type="button" class="lb-open" data-lb-src="images/10-settings-network.png" data-lb-alt="Settings → Network &amp; Access" data-lb-caption="Settings → Network &amp; Access — WAN / WAN 2 / LAN port roles, gateway address, speed test, SSH/UI access, and Management Safety" aria-label="Enlarge Settings → Network &amp; Access">
+            <img src="images/10-settings-network.png" alt="Settings → Network &amp; Access" loading="lazy">
+          </button>
+          <figcaption><b>Settings → Network &amp; Access</b><br><span>WAN / WAN 2 / LAN port roles, gateway address, speed test, SSH/UI access, and Management Safety</span></figcaption>
+        </figure>
+        <figure class="shot">
+          <button type="button" class="lb-open" data-lb-src="images/12-settings-storage.png" data-lb-alt="Settings → Storage and Backups" data-lb-caption="Settings → Storage and Backups — External drive storage, scheduled backups, and one-click restore" aria-label="Enlarge Settings → Storage and Backups">
+            <img src="images/12-settings-storage.png" alt="Settings → Storage and Backups" loading="lazy">
+          </button>
+          <figcaption><b>Settings → Storage and Backups</b><br><span>External drive storage, scheduled backups, and one-click restore</span></figcaption>
+        </figure>
+        <figure class="shot">
+          <button type="button" class="lb-open" data-lb-src="images/06-settings-updates.png" data-lb-alt="Settings → Updates" data-lb-caption="Settings → Updates — Signed GitHub Release checks, manual Install Update, and automatic rollback" aria-label="Enlarge Settings → Updates">
+            <img src="images/06-settings-updates.png" alt="Settings → Updates" loading="lazy">
+          </button>
+          <figcaption><b>Settings → Updates</b><br><span>Signed GitHub Release checks, manual Install Update, and automatic rollback</span></figcaption>
+        </figure>
+        <figure class="shot">
+          <button type="button" class="lb-open" data-lb-src="images/07-settings-about.png" data-lb-alt="Settings → About" data-lb-caption="Settings → About — Product version, architecture, Download Manual button, and license" aria-label="Enlarge Settings → About">
+            <img src="images/07-settings-about.png" alt="Settings → About" loading="lazy">
+          </button>
+          <figcaption><b>Settings → About</b><br><span>Product version, architecture, Download Manual button, and license</span></figcaption>
         </figure>
       </div>
     </div>
@@ -658,7 +816,7 @@ footer {
     <div class="wrap">
       <h2>Docs and support</h2>
       <p class="sec-title">Manual and Contact Support</p>
-      <p class="lead">Help inside the product matches the manual. Use Download Manual on Help or About for a local copy.</p>
+      <p class="lead">The standalone manual includes step-by-step setup guides for every Firewall / Router / DNS / DHCP combination and matches Settings → Help inside the product.</p>
       <div class="links">
         <a class="btn lg" href="https://github.com/iBgeek/FoilGateway-Network/releases/latest/download/FoilGateway-Manual.html">Manual</a>
         <a class="btn lg quiet" href="https://github.com/iBgeek/FoilGateway-Network/discussions/1">Contact Support</a>
@@ -667,7 +825,7 @@ footer {
     </div>
   </section>
   <div class="wrap">
-    <p class="fine">* Block Encrypted DNS stops DNS over TLS on port 853. It is Off by default and in the Normal protection level, and On in FortNox. While it is On, devices set to require DNS over TLS cannot look up names. Change it under Firewall → Hardening.</p>
+    <p class="fine">* Block Encrypted DNS stops DNS over TLS on port 853. It is Off by default and in the Normal protection level, and On in FortNox. While it is On, devices set to require DNS over TLS cannot look up names. Change it under Firewall → Hardening or DNS → DNS Settings.</p>
   </div>
 </main>
 
