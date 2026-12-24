@@ -1887,13 +1887,16 @@ fn vpn_endpoint(app: &App, wan: &str, r: &cfg::RouterCfg) -> Result<String, Stri
     Ok(format!("{ip}:{}", r.vpn.port))
 }
 
-fn vpn_qr(app: &App, c: &crate::config::Config, r: &cfg::RouterCfg, p: &crate::router::vpn::Peer) -> Result<String, String> {
+fn vpn_conf(app: &App, c: &crate::config::Config, r: &cfg::RouterCfg, p: &crate::router::vpn::Peer) -> Result<String, String> {
     use crate::router::vpn;
     let dns_module = read_lock(&app.policy).dns_on;
     let lan_dns = crate::router::run::dns_for(r, &c.wan, dns_module);
     let main = (r.lan.lan_ip, r.lan.prefix_len);
-    let conf = vpn::peer_conf(&app.dir, &r.vpn, p, &vpn_endpoint(app, &c.wan, r)?, main, &vpn::peer_dns(&r.vpn, p, &lan_dns, dns_module, main))?;
-    vpn::qr_png(&conf)
+    vpn::peer_conf(&app.dir, &r.vpn, p, &vpn_endpoint(app, &c.wan, r)?, main, &vpn::peer_dns(&r.vpn, p, &lan_dns, dns_module, main))
+}
+
+fn vpn_qr(app: &App, c: &crate::config::Config, r: &cfg::RouterCfg, p: &crate::router::vpn::Peer) -> Result<String, String> {
+    crate::router::vpn::qr_png(&vpn_conf(app, c, r, p)?)
 }
 
 fn vpn_get(app: &App, st: Value) -> Resp {
@@ -2004,6 +2007,13 @@ pub fn vpn_post(app: &App, req: &Req) -> Resp {
             let Some(p) = id.and_then(|i| r.vpn.peers.iter().find(|p| p.id == i)) else { return bad("That peer is gone. Reload the page.") };
             return match vpn_qr(app, &c, &r, p) {
                 Ok(q) => ok(json!({ "qr_png": q })),
+                Err(e) => bad(e),
+            };
+        }
+        "config" => {
+            let Some(p) = id.and_then(|i| r.vpn.peers.iter().find(|p| p.id == i)) else { return bad("That peer is gone. Reload the page.") };
+            return match vpn_conf(app, &c, &r, p) {
+                Ok(conf) => ok(json!({ "conf": conf, "name": p.name })),
                 Err(e) => bad(e),
             };
         }

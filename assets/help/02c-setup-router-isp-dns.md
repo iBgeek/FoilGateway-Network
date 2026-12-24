@@ -1,29 +1,26 @@
 # Setup: Router + DHCP (ISP DNS)
 
-Copyright (C) 2026 iBGeek
+Use this setup when you want FoilGateway to replace your existing home router (handling internet NAT and handing out LAN IP addresses via DHCP) while keeping your internet provider's DNS servers.
 
-Use this setup when FoilGateway replaces your existing router and DHCP server, while clients use the DNS servers provided automatically by your ISP.
+## Wiring
 
-## Topology & Roles
+`Modem / Fiber Box (ONT)` → `FoilGateway WAN` → `FoilGateway LAN` → `Switch / Wi-Fi AP (in AP or Bridge Mode) / Devices`
 
-- **FoilGateway:** Layer 3 router, NAT gateway, stateful firewall, and built-in DHCP server (`Router` On, `DNS` Off).
-- **ISP:** Provides WAN IP addressing and upstream DNS servers (handed out to LAN clients via DHCP Option 6).
+If you have a separate Wi-Fi router, switch it to **Access Point (AP) mode** or **Bridge mode** so only FoilGateway is acting as the router and DHCP server.
 
-## Step-by-Step Setup
+## Step-by-Step
 
-1. **Prepare downstream Wi-Fi (if reusing a router):** If you are reusing an old Wi-Fi router for wireless coverage, switch it to **Access Point (AP) / Bridge mode** and disable its DHCP server to prevent double-NAT and DHCP conflicts.
-2. **Cable the gateway:** Connect `Modem (or ONT) → FoilGateway WAN`, and `FoilGateway LAN → Switch / Wi-Fi AP / Devices`.
-3. **Start the Router module:** Open **Settings → Modules**, keep **DNS** **Off**, and click **Turn On** next to **Router**.
-4. **Complete the 5-step Router Wizard:**
-   - **Check:** Confirms the chosen LAN subnet does not clash with an existing reachable network.
-   - **WAN:** Select your ISP uplink type:
-     - **DHCP** (standard for most cable and fiber modems)
-     - **Static IP** (enter ISP-assigned IP, prefix/mask, gateway, and DNS)
-     - **PPPoE** (enter ISP PPPoE username and password)
-     - Set **IPv6** to **DHCPv6-PD**, **Static**, or **Off**.
-   - **DHCP:** Configure FoilGateway's **LAN IP** (for example `192.168.1.1`), **Subnet** (`/22` through `/26`, typically `/24`), **DHCP range start** and **DHCP range end** (for example `192.168.1.50` to `192.168.1.240`), and **Lease time**.
-   - **Review:** Verify WAN type, LAN CIDR, and DHCP pool.
-   - **Switch Over:** Click **Switch Over**. LAN clients drop briefly (up to 1 minute) while renewing DHCP leases. Open FoilGateway at its new LAN IP (for example `https://192.168.1.1:8443`). If the browser does not reconnect within **3 minutes**, FoilGateway automatically rolls back to its previous configuration.
-5. **Confirm DHCP Option 6:** Open **Router → DHCP** and verify **DNS servers (DHCP option 6)** is set to **From ISP**.
-6. **Add DHCP Reservations (optional):** For servers, printers, or NAS devices needing fixed IPs, open **Devices → All Devices**, select the device, and save its **DHCP Reservation**.
-7. **Enable firewall enforcement:** Open **Firewall → Mode**, click **Leave Audit · Apply Normal**, and confirm.
+1. Complete the first-time Setup Wizard (see **Getting Started**).
+   - On **Mode**, pick **Between Internet and Switch**.
+   - On **Ports**, set **WAN** to the port wired to your modem or fiber box and **LAN** to the port wired to your switch or Wi-Fi AP.
+2. Open **Settings → System → Modules** (Classic v2: **Settings → Modules**).
+3. Make sure **DNS** is **Off**, then click the switch next to **Router** to start the 5-step **Turn On Router** wizard:
+   - **Check** — Verifies your WAN port, LAN port, whether another router is still answering, address clashes, and your Management safety computers. Nothing changes yet.
+   - **WAN** — Pick your internet connection type (**DHCP** for most cable/fiber modems, **Static IP**, or **PPPoE** with username/password for DSL or some fiber providers) and IPv6 mode (**DHCPv6-PD**, **Static**, or **Off**).
+   - **DHCP** — Review the LAN IP (for example `192.168.1.1`), subnet (`/24`), DHCP address range, and lease time. Because the **DNS** module is off, DHCP will hand out your ISP's DNS servers automatically.
+   - **Review** — Verify all settings and note the new gateway address shown (`https://<LAN-IP>:8443`).
+   - **Switch Over** — Click **Switch Over Now**.
+4. Devices will briefly reconnect (up to a minute) to receive new DHCP leases. Open the new gateway address if prompted and click **Keep Router Setup** within the 3-minute countdown. If you do not click it, FoilGateway reverts to bridge mode automatically.
+5. Open **Router → Overview** and confirm **WAN** shows **Up** and **DHCP Leases** is handing out addresses.
+6. To give any device a permanent LAN IP, open **Devices**, select the device, and tick **Reserve `<IP>` for this device**.
+7. Open **Firewall → Protection → Mode** (Classic v2: **Firewall → Protection Mode**) and choose **Normal** (or **Audit** first to observe).

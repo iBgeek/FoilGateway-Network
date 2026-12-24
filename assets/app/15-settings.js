@@ -78,7 +78,7 @@
       const dnsMod = !!(d.modules && d.modules.dns && d.modules.dns.on);
       const fld = (k, label, ph) => {
         const locked = k === "dns" && dnsMod;
-        return h("div", h("label", label + (locked ? " (DNS module)" : "")), h("input", { id: "addr-" + k, value: locked ? "" : addr[k], placeholder: locked ? "Uses the DNS module" : ph, title: locked ? "The DNS module is on, so the gateway uses it. Its upstream servers are on the DNS Settings page." : "", disabled: addr.mode !== "fixed" || locked, oninput: (e) => { addr[k] = e.target.value; } }));
+        return h("div", h("label", label + (locked ? " (DNS module)" : "")), h("input", { id: "addr-" + k, value: locked ? "" : addr[k], placeholder: locked ? "Uses the DNS module" : ph, title: locked ? "The DNS module is on, so the gateway uses it. Its upstream servers are on the DNS → Upstreams page." : "", disabled: addr.mode !== "fixed" || locked, oninput: (e) => { addr[k] = e.target.value; } }));
       };
       const ipv4 = (v) => /^\d{1,3}(\.\d{1,3}){3}$/.test(String(v || "").trim()) && String(v).trim().split(".").every((n) => +n <= 255);
       const addrProblems = () => {

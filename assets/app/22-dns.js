@@ -103,7 +103,7 @@
         const tbl = rows.length ? h("div.scroll", { id: "dnslog", style: "max-height:none" }, h("table", h("thead", h("tr", ["Time", "Device", "Domain", "Type", "Result", "Why"].map((x) => h("th", x)), h("th.num", "Reply"), h("th"))), h("tbody", rows)),
           h("p.foot", "Kept " + d.keep_days + " day" + (d.keep_days === 1 ? "" : "s") + " (change in DNS Settings). Allow adds the exact domain to the Firewall Whitelist, Block adds it to the Blacklist."))
           : h("p.empty", (q || device || result) ? "No queries match. Clear the search or pick All to see everything." : "No queries yet.");
-        page(d, null, null, h("div.body.one", panel("Query Log", h("span.mute", "Showing newest " + num(Math.min(100, d.total)) + " · " + num(d.total_today) + " today"), filt, tbl)));
+        page(d, null, null, h("div.body.one", panel("Query Log", h("span.mute", "Showing newest " + num(rows.length) + " · " + num(d.total_today) + " today"), filt, tbl)));
       });
     }
 

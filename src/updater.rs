@@ -323,6 +323,11 @@ pub fn available() -> Option<String> {
 fn builtin_recent_notes() -> Vec<ReleaseNote> {
     vec![
         ReleaseNote {
+            version: "3.0.1".into(),
+            published_at: "2026-12-24T00:00:00Z".into(),
+            notes: "Fix: Updated help documents".into(),
+        },
+        ReleaseNote {
             version: "3.0.0".into(),
             published_at: "2026-12-24T00:00:00Z".into(),
             notes: "New: Redesigned UI.\nNew: Live per-category Telemetry Breakdown cards showing each blocked device, domain, port, and plain-language reason.\nNew: Automatic Dual-WAN failover with continuous health checks, automatic failback, and manual WAN switching.\nNew: Quick Find (Ctrl+K) to jump to any page, device, or setting from anywhere in the interface.\nNew: One-click Self-Heal and System Health Report to check and repair common gateway issues automatically.\nNew: Rotating Auto-Snapshots that save up to 10 automatic configuration restore points with one-click restore.\nNew: Passphrase-encrypted backup and restore for exported gateway settings.\nNew: Live streaming updates for real-time status, alerts, and logs without refreshing the page.\nNew: Pre-install self-test and faster automatic rollback protection during software updates.\nBug Fix: Fixed a subnet calculation crash on certain router network masks.\nBug Fix: Fixed log databases not flushing cleanly on restart or power-off.\nBug Fix: Fixed potential config file corruption if power is lost while saving settings.\nBug Fix: Fixed missing CSRF protection on non-POST API requests.\nBug Fix: Fixed update extraction to unpack release archives safely without external archive tools.\nBug Fix: Reduced memory and CPU usage by replacing background shell helper calls with native system checks.".into(),
@@ -331,11 +336,6 @@ fn builtin_recent_notes() -> Vec<ReleaseNote> {
             version: "2.0.2".into(),
             published_at: "2026-12-18T00:00:00Z".into(),
             notes: "improved kernel handling.".into(),
-        },
-        ReleaseNote {
-            version: "2.0.1".into(),
-            published_at: "2026-12-18T00:00:00Z".into(),
-            notes: "Fixed QoS kernel fallback, MAC-VLAN probe, DNS focus, and hardware compatibility.".into(),
         },
     ]
 }

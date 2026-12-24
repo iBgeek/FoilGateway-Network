@@ -34,7 +34,16 @@
     "Block Encrypted DNS (Port 853)": "DNS over TLS (DoT) hides name lookups on port 853, which can skip name-based blocks. This stops it.",
     "Strict Outbound": "Only new connections out to the internet that match your rules get through.",
     "Block IPv6": "When On, no IPv6 traffic passes the gateway onto your network.",
-    "Stronger Device Identity": "Keeps recognising a phone that changes its hardware (MAC) address for privacy.",
+    "Stronger Device Identity": "Keeps recognizing a phone that changes its hardware (MAC) address for privacy.",
+    ONT: "The box your fiber internet provider installs, which connects the fiber line to your network.",
+    NAT: "Lets all your devices share the one internet address your provider gives you.",
+    "Double NAT": "Two routers in a row both sharing addresses. Most things still work, but port forwards, games and the VPN can have trouble.",
+    CGNAT: "Your provider shares one internet address between many customers. Browsing works, but nothing from outside can reach your network.",
+    VLAN: "A way to split one network into separate groups, each with its own number (tag).",
+    SQM: "Smart queue management keeps calls and games smooth while something big is downloading or uploading.",
+    PPPoE: "A way some internet providers make you sign in with a username and password before you get online.",
+    DoH: "DNS over HTTPS hides name lookups inside encrypted web traffic, which can skip name-based blocks.",
+    UPnP: "Lets apps and games open ports on the router by themselves.",
   };
   function gloss(word) {
     const tip = GLOSS[word];
@@ -58,7 +67,7 @@
     { id: "blocked", label: "Blocked Today", on: true },
   ];
   const cardOn = (st, c) => (st.cards && c.id in st.cards ? st.cards[c.id] : c.on);
-  const CARD_MIN = 145, CARD_GAP = 8;
+  const CARD_MIN = 165, CARD_GAP = 8;
   function cardCols(n, width) {
     if (n <= 1) return 1;
     const fit = Math.max(1, Math.min(n, Math.floor((width + CARD_GAP) / (CARD_MIN + CARD_GAP))));

@@ -6,19 +6,19 @@
               portPicker(d.ports, picked.lan, picked.wan, (n, r) => { pickRole(picked, n, r); refresh(); }, null, !unlocked, ROUTER_MOD ? picked.wan2 : undefined),
               h("div.row", { style: "margin-top:10px" }, h("button", { onclick: savePorts }, "Save Ports"))),
         address: () => (ROUTER_MOD || c.address_used === false)
-          ? (getLayout() === "v3" ? null : panel("Gateway address", null,
+          ? (getLayout() === "v3" ? null : panel("Gateway Address", null,
               h("div.notice.calm", h("b", "Off while Router is on. "), "The gateway now uses its router LAN IP" + (c.router_lan_ip ? " (" + c.router_lan_ip + ")" : "") + (c.router_dns_ip && c.router_dns_ip !== c.router_lan_ip ? " and its DNS address (" + c.router_dns_ip + ")" : "") + ". These settings are used again if Router is turned off. ", xlink("/router/dhcp", "Router LAN settings")),
               h("div.locked", { "aria-disabled": "true" },
                 h("label.check", h("input", { type: "radio", name: "ipm", disabled: true }), "From the router (DHCP)"),
                 h("label.check", h("input", { type: "radio", name: "ipm", disabled: true }), "Fixed address"),
                 h("div.fixed", ["Address", "Mask", "Gateway", "DNS servers"].map((t) => h("div", h("label", t), h("input", { value: "", disabled: true })))),
                 h("div.row", { style: "margin-top:10px" }, h("button", { disabled: true }, "Save address")))))
-          : panel("Gateway address", null, h("p.hint", "The gateway's own address on your network. Now: " + ((d.bridge_ips || []).join(", ") || "none") + ". A fixed address needs a gateway. Saving one moves this page to the new address, where you sign in to keep it; if nobody does, the old address comes back when the countdown ends."),
+          : panel("Gateway Address", null, h("p.hint", "The gateway's own address on your network. Now: " + ((d.bridge_ips || []).join(", ") || "none") + ". A fixed address needs a gateway. Saving one moves this page to the new address, where you sign in to keep it; if nobody does, the old address comes back when the countdown ends."),
               h("label.check", h("input", { type: "radio", name: "ipm", checked: addr.mode === "dhcp", onchange: () => { addr.mode = "dhcp"; refresh(); } }), "From the router (DHCP)"),
               h("label.check", h("input", { type: "radio", name: "ipm", checked: addr.mode === "fixed", onchange: () => { addr.mode = "fixed"; refresh(); } }), "Fixed address"),
               (getLayout() === "v3" && addr.mode !== "fixed") ? null : h("div.fixed", fld("ip", "Address", "10.10.10.5"), fld("mask", "Mask", "255.255.255.0"), fld("gateway", "Gateway", "10.10.10.1"), (getLayout() === "v3" && dnsMod) ? null : fld("dns", "DNS servers", "10.10.10.1, 9.9.9.9")),
               h("div.row", { style: "margin-top:10px" }, h("button", { onclick: saveAddr }, "Save address"))),
-        safety: () => panel("Management safety", null, h("p.hint", "Add at least the computer you’re using now. It can always open this page and SSH, whatever else you change later  -  but it does not get a free pass to the internet. Ports: " + (c.safety_ports || []).join(", ") + "."),
+        safety: () => panel("Management Safety", null, h("p.hint", "Add at least the computer you’re using now. It can always open this page and SSH, whatever else you change later — but it does not get a free pass to the internet. Ports: " + (c.safety_ports || []).join(", ") + "."),
               h("label.check", safeOn, "Safety on"), h("label", "Always-allowed computers (IPv4 or IPv6 addresses, comma separated)"), h("div.row", hosts),
               h("label.check", sure, "I understand turning safety off can lock everyone out"),
               h("div.row", { style: "margin-top:8px" }, h("button", { onclick: () => run({ action: "safety", safety: safeOn.checked, safety_hosts: hosts.value, confirm_off: sure.checked }) }, "Save safety"))),
@@ -47,7 +47,7 @@
             sshErr ? h("p.notice.bad", h("b", "Couldn't change SSH. "), sshErr, " Nothing changed, so SSH from " + side.toLowerCase() + " is still " + (on ? "On" : "Off") + ".") : null,
             h("p.hint", "A change goes in with the usual countdown. If this browser doesn't keep it, it goes back."));
         },
-        adminport: () => panel("Settings port", null, h("p.hint", "The HTTPS port for this page. It’s kept open for the safety computers. After a change, open the new address within the countdown  -  " + undoHint(c.rollback_secs)), h("div.row", port, h("button", { onclick: () => run({ action: "admin_port", admin_port: Number(port.value) }) }, "Change Port"))),
+        adminport: () => panel("Settings Port", null, h("p.hint", "The HTTPS port for this page. It’s kept open for the safety computers. After a change, open the new address within the countdown — " + undoHint(c.rollback_secs)), h("div.row", port, h("button", { onclick: () => run({ action: "admin_port", admin_port: Number(port.value) }) }, "Change Port"))),
         geo: () => h("div", { id: "geo" }, geoPanel(d.geo)),
         tz: () => panel("Time and Formats", null,
               h("p.hint", "Used for times on these pages and for when “today” starts."),
@@ -65,7 +65,7 @@
               h("label", "Download"), h("div.row", h("a.btn.quiet", { href: "/api/log.txt" }, "Everything"), "or from", lf, "to", lt,
                 h("button.quiet", { onclick: () => { location.href = "/api/log.txt?" + new URLSearchParams({ from: lfv, to: ltv }); } }, "Download range"))),
         backup: () => {
-          const bPass = h("input", { type: "password", id: "backup-pass", placeholder: "Optional passphrase (8+ chars to encrypt)", autocomplete: "new-password", style: "max-width:290px" });
+          const bPass = h("input", { type: "password", id: "backup-pass", placeholder: "Optional passphrase (8+ chars)", autocomplete: "new-password", style: "width:360px;max-width:100%;flex:none" });
           const dlEnc = async () => {
             errBox.textContent = "";
             const pw = bPass.value;
@@ -123,7 +123,7 @@
             showBox(h("h3", "New certificate in use"), h("p", "New connections to this page use it now. Reload the page if your browser asks."), h("div.acts", h("button", { onclick: () => { hideBox(); refresh(); } }, "OK")));
           });
           return [
-            panel("This gateway's certificate authority", null,
+            panel("This Gateway's Certificate Authority", null,
               h("p.hint", "The gateway makes its own certificates. Its private key stays on the gateway and is never downloaded."),
               info("Certificate authority", cd.ca, cd.ca_thumbprint ? [h("span.mute", "Windows thumbprint"), h("code.fp", cd.ca_thumbprint)] : null),
               h("div.row", { style: "margin-top:10px" },
@@ -165,7 +165,7 @@
                 h("b", "Classic v2 Layout"),
                 h("span", "Original FoilGateway v2 sidebar navigation and classic page banners.")))),
           h("div", { style: "height:14px" }),
-          panel("Dashboard cards", null, h("p.hint", "Pick which cards show along the top of the dashboard. This is saved on the gateway, so it's the same in every browser. Turning a card off also stops any measuring only that card needs."),
+          panel("Dashboard Cards", null, h("p.hint", "Pick which cards show along the top of the dashboard. This is saved on the gateway, so it's the same in every browser. Turning a card off also stops any measuring only that card needs."),
               table(["Card", ""], CARDS.map((c) => {
                 const on = cardOn(d.status, c);
                 return h("tr", { "data-key": c.id }, h("td", c.label), h("td.num", h("div.seg.onoff", h("button" + (on ? ".on" : ""), { type: "button", "aria-pressed": String(on), onclick: () => on || run({ action: "card", id: c.id, on: true }) }, "On"), h("button" + (on ? "" : ".on"), { type: "button", "aria-pressed": String(!on), onclick: () => !on || run({ action: "card", id: c.id, on: false }) }, "Off"))));

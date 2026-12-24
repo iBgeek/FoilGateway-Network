@@ -93,7 +93,7 @@
       const presetCards = () => h("div.preset-grid", (d.presets || []).map((p) => h("div.preset-card" + (p.current ? ".on" : ""),
         h("div.row.same", h("b", p.label), p.current ? h("span.pill.ok", "Current") : null),
         h("p", p.one_line),
-        p.current ? h("button.isOn", { disabled: true }, "Applied") : h("button", { perm: "admin", onclick: () => presetAsk(p, d.status && d.status.rollback_secs) }, "Review And Apply"))));
+        p.current ? h("button.isOn", { disabled: true }, "Applied") : h("button", { perm: "admin", onclick: () => presetAsk(p, d.status && d.status.rollback_secs) }, "Review and Apply"))));
       let body;
       const onOff = (on) => on ? h("span.ok", "On") : h("span.mute", "Off");
       const statusRow = (label, val) => h("div.stat-row", h("span", label), h("span", val));
@@ -114,10 +114,10 @@
               h("p.hint", "Normal and FortNox are the named starting points. Custom means you changed something afterward. Leave Audit lands on Normal."),
               presetCards())),
           can("admin") ? h("div.col", { "data-k": "fw-presets-side" },
-            panel("Apply A Level", null,
-              h("p.hint", "Review And Apply lists every setting that will change. Nothing applies until you press OK. You can fine-tune any toggle afterward."),
+            panel("Apply a Level", null,
+              h("p.hint", "Review and Apply lists every setting that will change. Nothing applies until you press OK. You can fine-tune any toggle afterward."),
               h("div.stack",
-                h("button.quiet", { onclick: () => previewAsk("Reset To Normal?", { preset: "normal" }, { lead: "Applies the Normal protection level. You can fine-tune afterward." }) }, "Reset To Normal"),
+                h("button.quiet", { onclick: () => previewAsk("Reset to Normal?", { preset: "normal" }, { lead: "Applies the Normal protection level. You can fine-tune afterward." }) }, "Reset To Normal"),
                 h("a.btn", { href: "/firewall/coach" }, "Best Practices")))) : null);
       } else if (view === "mode") {
         body = h("div.body.two",
@@ -142,7 +142,7 @@
               toggle("strict_outbound", d.strict_outbound, "Strict Outbound", "Devices can start new connections only for DNS, the ports they were already using when it was turned on, their own Allows, the Whitelist, and Trusted devices. Anything new is blocked until you add an Allow on the Troubleshooter. " + (d.strict_outbound ? "Ports kept open: " + d.strict_ports + "." : "It would keep " + d.strict_ports + " port" + (d.strict_ports === 1 ? "" : "s") + " open.") + " On in FortNox.", strictAsk),
               toggle("block_vpn", d.block_vpn, "Block VPN Ports", "Stops VPNs on their standard ports (WireGuard, OpenVPN, IPsec). Many VPN apps use other ports and still work. Off by default, including in FortNox."),
               toggle("block_ipv6", d.block_ipv6, "Block IPv6", "On: no IPv6 traffic passes the gateway onto the LAN. Off: IPv6 is allowed, with the same hardening as IPv4. Default Off."),
-              toggle("white_expiry", d.white_expiry, "Whitelist Expiry For Auto Allows", "When On, address Allows created from Audit or the Troubleshooter expire after 30 days. Port openings and deny-list removals never expire. Allow · Permanent makes an Allow that does not expire. Default Off; On in the Normal protection level."),
+              toggle("white_expiry", d.white_expiry, "Whitelist Expiry For Auto Allows", "When On, address Allows created from Audit or the Troubleshooter expire after 30 days. Port openings and deny-list removals never expire. Allow · Permanent makes an Allow that does not expire. Turned on automatically by the Normal protection level; starts Off if you configure custom rules from scratch."),
               toggle("sticky_identity", d.sticky_identity, "Stronger Device Identity", "When a phone switches to a new private MAC address, it keeps its earlier name sooner: once the old address has been quiet for 30 seconds instead of 60. It matches by the same IP address or host name. The device's setting is not copied. Default Off."),
               toggle("deep_detect", d.deep_detect, "Deeper Detection", "Checks unhandled forwarded TCP traffic for port sweeps and repeated connection failures. No alerts for blocked or already handled traffic. Default Off."),
               d.deep_detect ? h("p.hint", "Observation: " + ((d.detection || {}).state || "unavailable") + (((d.detection || {}).detail) ? ". " + d.detection.detail : "")) : null,
@@ -385,11 +385,11 @@
       } else if (view === "white") {
         body = h("div.body.two",
           h("div.col", { "data-k": "fw-white" }, listPanel("white", "Whitelist", "Always let these through.", d.white)),
-          h("div.col", { "data-k": "fw-white-side" }, panel("About Whitelist", null, h("p.hint", "Beats telemetry, Black list, threat lists and countries, but not Local Network Only or Block Everything. Names are looked up again every few minutes and every address they ever had stays in."))));
+          h("div.col", { "data-k": "fw-white-side" }, panel("About Whitelist", null, h("p.hint", "Beats telemetry, Blacklist, threat lists and countries, but not Local Network Only or Block Everything. Names are looked up again every few minutes and every address they ever had stays in."))));
       } else if (view === "black") {
         body = h("div.body.two",
           h("div.col", { "data-k": "fw-black" }, listPanel("black", "Blacklist", "Always stop these, both ways.", d.black)),
-          h("div.col", { "data-k": "fw-black-side" }, panel("About Blacklist", null, h("p.hint", "Trusted devices skip the Black list. Use Allow on a device when one address should still get through."))));
+          h("div.col", { "data-k": "fw-black-side" }, panel("About Blacklist", null, h("p.hint", "Trusted devices skip the Blacklist. Use Allow on a device when one address should still get through."))));
       } else {
         body = h("div.body.two",
           h("div.col", { "data-k": "fw-rules" }, grow(panel("Rules As Loaded", h("span.mute", "nftables table inet foilgateway"), h("pre.rules.scroll", { "data-k": "rules" }, d.rules)))),

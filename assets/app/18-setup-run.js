@@ -57,7 +57,7 @@
         asked = true;
         const r = await timed("/api/setup/confirm", { method: "POST", headers: { "X-FG": "1" }, credentials: "same-origin" }, 30000);
         const d = await r.json().catch(() => ({}));
-        if (r.ok && d.kept) { done = { wan: W.wan, lan: W.lan, here: d.here, kept_setup_addr: d.kept_setup_addr, ip_mode: d.ip_mode }; draw(); }
+        if (r.ok && d.kept) { done = Object.assign({ here: d.here, kept_setup_addr: d.kept_setup_addr, ip_mode: d.ip_mode }, kept || W); draw(); }
         else if (r.ok && !d.applied && d.wizard) { W = d.wizard; draw(); }
       } catch (e) {   }
       confirming = false;
@@ -114,6 +114,7 @@
       const key = JSON.stringify([I.ports, I.here, W.step, W.applied && W.applied.left, W.note]);
       const typing = ["Admin", "Settings port", "Safety"].includes(W.step) && !W.applied;
       if (key !== seen && (!typing || firstLoad)) { seen = key; draw(); }
+      if (W.applied && !kept) kept = { wan: W.wan, lan: W.lan, first: W.first, placement: W.placement, admin_port: W.admin_port };
       if (W.applied) confirm();
     }
     function prefill() {

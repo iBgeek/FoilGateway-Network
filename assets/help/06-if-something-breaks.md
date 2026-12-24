@@ -1,58 +1,21 @@
 # If Something Breaks
 
-Copyright (C) 2026 iBGeek
+## First Steps (No Command Line Needed)
 
-## Quick First Steps: Self-Heal & Auto-Snapshots
+1. **Run Self-Heal** — Open **Dashboard** and click **Run Self-Heal** on the System Health card (click **Health Checks** first if you want to see which check is failing). Self-Heal inspects and repairs common gateway issues automatically.
+2. **Wait for Safe-Apply to Revert** — If a network, port, or firewall change broke your connection before you clicked **Keep These Settings** (or **Keep Router Setup** during a Router switch-over), wait for the countdown to finish (60 seconds for normal changes, 3 minutes for Router switch-over). FoilGateway puts the previous working settings back automatically.
+3. **Restore an Automatic Config Snapshot** — Open **Settings → Security → Storage & Backups** (Classic v2: **Settings → Storage and Backups**). Under **Automatic Config Snapshots**, pick the snapshot taken right before the problem started and click **Restore**.
+4. **Use the Troubleshooter for a Blocked Device or App** — Open **Devices → Troubleshooter** (or open a device under **Devices** and click **What's Blocked for It**) to see recent blocks and allow a needed site or port in one click.
+5. **Check DNS Blocking** — If a website fails to load while the **DNS** module is on, open **DNS → Overview** and click **Pause Blocking** (**15 Min**) to test whether a DNS blocklist caused it. If it loads while paused, check **DNS → Query Log** and click **Allow** on the blocked domain.
+6. **Roll Back a Software Update** — If an update misbehaves, open **Settings → System → Setup** (Classic v2: **Settings → Setup**) and click **Roll back**. If you cannot sign in at all within 10 minutes of an update, FoilGateway rolls back automatically.
 
-Before digging into cables or settings, try these two built-in recovery tools:
+## If You Cannot Reach the Web Interface
 
-- **Run Self-Heal** - Open the **Dashboard** and click **Run Self-Heal** in the System Health card. FoilGateway checks firewall rules, DNS, network links, and services, repairs common issues automatically, and reports what it found.
-- **Restore an Automatic Snapshot** - If a recent setting change caused trouble, open **Settings → Storage & Backups** and click **Restore** on a recent entry under **Automatic Snapshots** to return to a working configuration in one click.
+- Make sure your computer's IP is on your **Management safety** list (or plug your computer directly into the **LAN** port).
+- Try `https://foilgateway.local:8443`, your gateway's LAN IP (for example `https://192.168.1.1:8443`), or the fallback addresses `https://192.168.30.1:8443` / `https://169.254.42.1:8443` (using your custom port if you changed `8443`).
+- Check the physical Ethernet link lights on both **WAN** and **LAN** ports.
+- If **Dual-WAN** is enabled and your primary internet is down, open **Router → Dual-WAN** to verify failover status or click **Use Backup WAN**.
 
-## If You Can't Reach This Page
+## Emergency Bypass (Restore Internet Immediately)
 
-1. **Use a Safety computer.** Open the settings URL from a computer listed under **Management Safety** and sign in.
-2. **Wait about 3 minutes.** Risky network changes undo themselves automatically if your browser loses contact before you click **Keep**.
-3. **Use SSH.** Sign in over SSH and run `foilgw rollback` to restore your last working settings, or `foilgw rollback-version` to restore the previous software release.
-4. **Power cycle.** Unplug the gateway, wait a few seconds, and plug it back in. Saved settings stay intact.
-
-## Red Alert: Traffic Through the Gateway Is Blocked
-
-If firewall rules fail to load, FoilGateway holds traffic and displays a red banner on every page (settings and SSH still work):
-
-1. Click **Try Again** (the gateway also retries automatically every 30 seconds).
-2. If this happened right after an update, click **Open Updates** and use **Roll Back To Previous Version**.
-3. If you need internet access immediately while troubleshooting, an admin can click **Let Traffic Through Anyway** (turns off filtering until rules load or the gateway restarts).
-4. Over SSH, run `journalctl -u foilgw` to read the error.
-
-## An App or Website Stopped Working
-
-1. Open **Devices → Troubleshooter** (or click the Dashboard alert).
-2. Check the likely-cause line and click **Allow** beside the blocked site, address, or port.
-3. If **DNS** is on, open **DNS → Query Log**, filter to that device, and click **Allow** on any blocked domain — or use **Pause Blocking** on **DNS → Overview** to test.
-4. If you are in **Audit**, check **Firewall → Audit** and click **Allow · Permanent** for anything that should keep working.
-5. Check **Firewall → Geo-Blocking** (untick a blocked country or add the site to **Whitelist**).
-6. Check **Firewall → Protection Mode** (**Local Network Only** and **Block Everything** stop internet traffic).
-7. If you just turned on **FortNox**, Strict Outbound or LAN Remote Desktop blocking may be the cause. Allow the app in **Troubleshooter**, or click **Reset To Normal** under **Firewall → Protection Levels**.
-
-## Download Stuck (Geo-Blocking or Blocklists)
-
-- For Geo-Blocking: go to **Settings → Time and Location**, read the error message, and click **Try Now**.
-- For DNS Blocklists: go to **DNS → Blocklists**, read the error under the list, and click **Update**. Failed lists keep using their last working copy.
-
-## Wrong WAN or LAN Port
-
-Go to **Settings → Network & Access**, click **Unlock WAN**, fix the port assignment, and confirm before the undo timer runs out. If you lose access, wait 3 minutes for automatic rollback or use a Safety computer / SSH.
-
-## Useful SSH Commands
-
-- `foilgw rollback` - Restore the last working settings.
-- `foilgw rollback-version` - Switch back to the previous installed version.
-- `foilgw apply` - Re-apply saved settings and firewall rules.
-- `foilgw show` - Print the active firewall rules (useful for support).
-- `foilgw version` - Show the installed version.
-- `foilgw verify-release SHA256SUMS SHA256SUMS.sig` - Verify downloaded release signatures.
-
-## Still Stuck
-
-Ask for help in [Support](https://github.com/iBgeek/FoilGateway-Network/discussions/1).
+Because FoilGateway sits on an Ethernet cable, unplugging FoilGateway and connecting your router (or modem) cable directly back to your switch restores raw connectivity immediately while you diagnose the issue.

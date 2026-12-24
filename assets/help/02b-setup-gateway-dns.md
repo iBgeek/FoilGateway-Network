@@ -1,26 +1,21 @@
 # Setup: Gateway + DNS
 
-Copyright (C) 2026 iBGeek
+Use this setup when you want to keep your existing router (handling internet NAT and DHCP) while FoilGateway filters traffic AND acts as your network's DNS server for ad, tracker, and domain blocking.
 
-Use this setup when you want to keep your existing router and DHCP server, while adding both inline firewall filtering and domain-level DNS blocking (ads, trackers, malware, and local hostnames).
+## Wiring
 
-## Topology & Roles
+`Modem / Fiber Box (ONT)` → `Your Existing Router` → `FoilGateway WAN` → `FoilGateway LAN` → `Switch / Wi-Fi AP / Devices`
 
-- **FoilGateway:** Transparent L2 firewall bridge (`Router` Off) plus built-in DNS resolver (`DNS` On).
-- **Existing Router:** Continues handling internet routing, NAT, and DHCP leases.
-- **How DNS traffic reaches FoilGateway:** With **Router** Off, FoilGateway automatically runs DNS in **Caught** mode, transparently intercepting standard DNS lookups (UDP/TCP port 53) crossing the bridge and answering them directly. You do **not** need to edit DHCP Option 6 on your existing router.
+## Step-by-Step
 
-## Step-by-Step Setup
-
-1. **Cable the bridge:** Connect `Modem → Existing Router LAN → FoilGateway WAN`, and `FoilGateway LAN → Switch / Wi-Fi AP / Devices`.
-2. **Enable the DNS module:** Open **Settings → Modules**. Leave **Router** **Off** and turn **DNS** **On**.
-3. **Configure upstream resolvers:** Open **DNS → DNS Settings**. Confirm DNS mode shows **Caught**, choose your upstream DNS servers (such as Cloudflare, Quad9, Google, or a custom resolver IP), and click **Save**.
-4. **Enable blocklists:** Open **DNS → Blocklists** and turn on the categories you want (ads, trackers, malware, telemetry).
-5. **Add local DNS records (optional):** Open **DNS → Local DNS** to map internal hostnames (such as `nas.lan` or `printer.lan`) to LAN IP addresses.
-6. **Verify queries:** Open **DNS → Query Log** and load a webpage from a client device to confirm queries are being answered and blocked domains show as blocked.
-7. **Enable firewall enforcement:** Review **Devices → Would Have Been Blocked**, then open **Firewall → Mode**, click **Leave Audit · Apply Normal**, and confirm.
-
-## Technical Notes
-
-- Devices using encrypted DNS (DoH/DoT) bypass port 53 interception unless blocked by firewall rules or configured to use FoilGateway's resolver.
-- Because DHCP stays on your existing router, set any static DHCP reservations on that router.
+1. Complete the **Gateway Only** setup first so FoilGateway is in the traffic path.
+2. Open **Settings → System → Modules** (Classic v2: **Settings → Modules**) and click the switch next to **DNS** to turn it **On**.
+3. Wait a few seconds for the **DNS** item to appear in the left sidebar.
+4. Open **DNS → Upstreams** and choose where FoilGateway sends allowed lookups (such as **Cloudflare**, **Quad9**, **Google**, or custom encrypted DNS-over-TLS / DNS-over-HTTPS servers).
+5. Open **DNS → Blocklists** and enable the blocklists you want (or click **Add Starter Set (StevenBlack, OISD Small)** if no lists are added yet). Click **Update All** to download them.
+6. Open **DNS → Local Records** if you want local hostnames (for example `nas.home` pointing to `192.168.1.50`).
+7. Check how devices reach FoilGateway DNS:
+   - While **Router** is **Off**, FoilGateway automatically catches plain DNS lookups on port 53 as they cross the bridge (**Caught** mode on **DNS → DNS Settings**), even for devices with hard-coded DNS. You do not have to change your router's DHCP settings.
+   - To prevent browsers and phones from bypassing FoilGateway with encrypted DNS, leave **Block Encrypted DNS (Port 853)** **On** under **DNS → DNS Settings**, and disable browser DNS-over-HTTPS if desired (steps are listed on the right side of **DNS → DNS Settings**).
+8. Open **DNS → Overview** and confirm **DNS Service** shows **Running** and queries are appearing.
+9. Check **Firewall → Advanced → Audit** (Classic v2: **Firewall → Audit**) or **DNS → Query Log** if anything you use stops loading, and click **Allow** next to any domain you want to permit.

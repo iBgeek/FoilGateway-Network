@@ -1,72 +1,50 @@
-# DNS
+# DNS Server
 
-Copyright (C) 2026 iBGeek
-
-The **DNS** pages appear only when **DNS** is turned on under **Settings → Modules**. DNS works in both **Bridge** mode (with your existing router) and **Router** mode.
-
-## Turning DNS On or Off
-
-- **Turn On** - Go to **Settings → Modules** and turn **DNS** **On**. If another DNS server is already running on the gateway box, stop it first and click **Try Again**.
-- **Turn Off** - Go to **Settings → Modules**, turn **DNS** **Off**, and click **Turn Off DNS**. Your lists, records, and settings stay saved.
+Turn on the **DNS** module under **Settings → System → Modules** (Classic v2: **Settings → Modules**) to make FoilGateway your network's DNS server — answering website name lookups, caching answers for speed, and blocking ads, trackers, and malicious domains across every device.
 
 ## Overview
 
-Go to **DNS → Overview** to see total queries today, percentage blocked, active blocklists, top blocked domains, and top devices.
+Open **DNS → Overview** to see:
 
-- **Pause Blocking** - Click **15 Min**, **1 Hour**, or **Until I Resume** to temporarily pause DNS blocking for the whole network. Click **Resume** to turn it back on early.
-- To pause DNS blocking for one device only, open that device under **Devices → All Devices**.
+- **DNS Service** status (**Running**, **Paused**, **Starting**, **Conflict**, or **Error**), total **Queries**, **Blocked** count, **Blocked Share**, **Answered From Cache** percentage and average reply time, and **Domains On Lists**.
+- Charts and tables for **Queries Over Time**, **Top Domains**, **Top Blocked Domains**, and **Top Clients**.
+- **Pause Blocking** (top right) — Temporarily pause all DNS blocking for **15 Min**, **1 Hour**, or **Until I Resume**. While paused, a banner at the top lets you click **Resume Now** at any time.
 
 ## Query Log
 
-Go to **DNS → Query Log** to view the newest 500 DNS lookups.
+Open **DNS → Query Log** to watch live DNS lookups from every device:
 
-- Filter by search text, device, or result (**All**, **Allowed**, **Blocked**).
-- Click **Allow** on a blocked row to whitelist that domain immediately.
-- Click **Block** on an allowed row to block that domain immediately.
+- Search by domain or device name, filter by a specific device, filter by result (**All**, **Allowed**, **Blocked**, **Cached**), or switch between **Live** and **Paused**.
+- Click **Allow** on any blocked domain to add it to the Firewall **Whitelist**, or **Block** on any allowed domain to add it to the **Blacklist**.
+- The log keeps history for the number of days set under **DNS → DNS Settings** (1, 7, or 30 days).
 
 ## Blocklists
 
-Go to **DNS → Blocklists** to manage domain blocklists:
+Open **DNS → Blocklists** to manage domain blocklists:
 
-- **Quick start** - Click **Add Starter Set (StevenBlack, OISD Small)**.
-- **Add a custom list** - Paste a list URL (hosts file, domain list, or Adblock format), enter an optional name, and click **Add List**.
-- **Updates** - Lists update automatically once a day. Click **Update** on one list or **Update All Now** to fetch immediately.
-- **Enable / Disable / Remove** - Click **Turn off**, **Turn on**, or **Remove** on any list.
-- To choose which lists apply to a specific device, open that device under **Devices → All Devices**.
+- If you have no lists yet, click **Add Starter Set (StevenBlack, OISD Small)** for a reliable, low-breakage baseline.
+- To add another list, paste its `https://` URL (hosts file, plain domain list, or Adblock format), add an optional name, and click **Add List**.
+- Click **Update** on a single list or **Update All** to refresh lists immediately, **Turn off** / **Turn on** to toggle a list without deleting it, or **Remove** to delete it.
 
 ## Upstreams
 
-Go to **DNS → Upstreams** to choose which external DNS servers FoilGateway queries:
+Open **DNS → Upstreams** to choose which upstream DNS servers FoilGateway queries for allowed domains:
 
-1. Select a provider from the list, or pick **Other server, by IP address**.
-2. Choose **Plain**, **DNS over TLS**, or **DNS over HTTPS**.
-3. For a custom encrypted server, enter its IP address and TLS certificate name.
-4. Click **Add**.
+- Pick built-in encrypted providers (DNS-over-TLS / DNS-over-HTTPS) or enter custom upstream addresses.
+- Add **Conditional Forwarding** rules if you have an internal domain (for example `corp.local`) that should be answered by a specific local DNS server.
 
-### Lookup Security
+## Local Records
 
-- **DNSSEC** - Verifies signed DNS answers and drops invalid ones.
-- **Encrypted Only** - Skips Plain upstreams so all upstream lookups stay encrypted.
-- **Which Upstream Answers** - Choose **Share the Load**, **Fastest**, or **In Order**.
-
-## Local Records and Conditional Forwarding
-
-Go to **DNS → Local Records**:
-
-- **Local Records** - Give local devices custom names (like `nas.home`). Enter the name, pick `A` (IPv4), `AAAA` (IPv6), or `CNAME`, enter the IP or target name, and click **Add**. Use **Edit** or **Remove** to change entries.
-- **Conditional Forwarding** - Send lookups for a specific domain or IP range to another DNS server (such as a work network or another router). Enter the domain/range and server IP, then click **Add**.
+Open **DNS → Local Records** to give devices on your home network easy-to-remember names (such as `nas.home` → `192.168.1.50` or `printer.lan` → `192.168.1.60`) without needing external DNS.
 
 ## DNS Settings
 
-Go to **DNS → DNS Settings**:
+Open **DNS → DNS Settings** to tune how FoilGateway DNS operates:
 
-- **How Devices Use FoilGateway DNS**:
-  - **When Router is Off (Bridge + DNS)** - Always **Caught**: FoilGateway answers all port 53 lookups automatically, even on devices with a hard-coded DNS IP, without changing your router.
-  - **When Router is On (Router + DNS + DHCP)** - Choose **Handed Out** (sent via DHCP), **Caught** (catches port 53 lookups), or **Both**.
-- **Cache** - Turn on to speed up repeat lookups. Set **Cache Size** and click **Save**, or click **Flush Cache** to clear it.
-- **Rate Limit** - Slows down and alerts if a device exceeds the queries-per-minute limit.
-- **Keep Query Log** - Choose **1 Day**, **7 Days**, or **30 Days**.
-- **Block Encrypted DNS (Port 853)** - Blocks DNS over TLS on port 853 so devices cannot bypass DNS blocking.
-- **DNS Rebinding Protection** - Blocks public domain names from returning private local IP addresses. Add trusted domain exceptions (one per line) and click **Save** if a local service needs one.
-- **Restart DNS** - Restarts the DNS service.
-- **Encrypted DNS in Browsers** - Follow the on-page steps to turn off Secure DNS / DoH in browsers and phones so they use FoilGateway DNS.
+- **How Devices Use FoilGateway DNS** — When **Router** is off, FoilGateway automatically runs in **Caught** mode (intercepting port 53 DNS lookups crossing the bridge). When **Router** is on, you can choose **Handed out by DHCP** or **Caught**.
+- **Cache** — Remembers recent DNS answers for instant repeat lookups. Adjust cache size (`100` to `1,000,000`) or click **Flush Cache** on the right.
+- **Rate Limit** — Slows down and flags any device making more than the configured queries per minute (`10` to `100,000`).
+- **Keep Query Log** — Choose **1 Day**, **7 Days**, or **30 Days**.
+- **Block Encrypted DNS (Port 853)** — Stops devices from bypassing your blocklists via DNS-over-TLS on port 853.
+- **DNS Rebinding Protection** — Strips private/local IP addresses (`192.168.x.x`, `10.x.x.x`, `127.0.0.1`) from public DNS answers so websites cannot use DNS to probe your home network. Add trusted domains you own under **Allowed domains** (up to 64) and click **Save Allowed Domains**.
+- **Service** — Shows current status, listen address, uptime, and a **Restart DNS** button.

@@ -72,15 +72,19 @@
         const day = h("select", { "aria-label": "Day", onchange: (e) => { draft.days = [Number(e.target.value)]; } }, DAYS.map((n, i) => h("option", { value: i, selected: draft.days[0] === i }, n)));
         const picks = h("div.seg.days", DAYS.map((n, i) => h("button" + (draft.days.includes(i) ? ".on" : ""), { type: "button", "aria-pressed": String(draft.days.includes(i)),
           onclick: () => { draft.days = draft.days.includes(i) ? draft.days.filter((x) => x !== i) : draft.days.concat(i).sort(); redraw(); } }, n.slice(0, 3))));
-        const keep = h("input", { type: "number", min: 1, max: 365, value: draft.keep, "aria-label": "Backups to keep", style: "width:90px", onchange: (e) => { draft.keep = e.target.value; } });
-        const save = () => post({ action: "schedule", on: true, every: draft.every, days: draft.every === "daily" ? [0, 1, 2, 3, 4, 5, 6] : draft.days, time: draft.time, keep: Number(draft.keep) });
+        const keep = h("input", { type: "number", min: 1, max: 365, value: draft.keep, "aria-label": "Backups to keep", style: "width:90px", oninput: (e) => { draft.keep = e.target.value; }, onchange: (e) => { draft.keep = e.target.value; } });
+        const save = async () => {
+          errText = "";
+          try { await api("/api/storage", { action: "schedule", on: true, every: draft.every, days: draft.every === "daily" ? [0, 1, 2, 3, 4, 5, 6] : draft.days, time: draft.time, keep: Number(draft.keep) }); draft = null; } catch (e) { errText = e.message; }
+          refresh();
+        };
         return panel("Scheduled Backups", null,
           qs(swBtn(!!S.on, () => post({ action: "schedule", on: !S.on })), "Back Up Automatically", "Save a backup of your settings on a schedule. Backups go " + (where[dest.backups] || where.builtin).replace(/^(on|in) /, "to ") + "."),
           S.on ? [h("label", "How Often"), seg,
             draft.every === "weekly" ? [h("label", "Day"), day] : draft.every === "custom" ? [h("label", "Days"), picks] : null,
             h("label", "Time"), time,
             h("label", "Backups to Keep"), h("div.row", keep, h("button", { onclick: save }, "Save")),
-            h("p.hint", "When there are more than this, the oldest is removed."),
+            h("p.hint", "Scheduled and manual backups both count toward this number. When there are more, the oldest are removed, and lowering it removes the extra ones as soon as you save."),
             S.next ? h("p.hint", "Next backup: " + when(S.next) + ".") : null] : null);
       };
       const keptPanel = (K) => {
@@ -92,6 +96,13 @@
             h("ul.warn",
               h("li", "Ports, safety, firewall, lists and device policies are replaced."),
               h("li", "Admin accounts and passwords stay as they are.")),
+            h("div.acts", h("button.quiet", { onclick: hideBox }, "Cancel"), go));
+        };
+        const removeAsk = (b) => {
+          const go = h("button.danger", { onclick: () => { hideBox(); post({ action: "delete", id: b.id }); } }, "Remove");
+          showBox(h("h3", "Remove This Backup?"),
+            h("p", "The backup from ", h("b", when(b.at)), " is deleted from the gateway. Your current settings stay as they are."),
+            h("p.hint", "Download it first if you might want it later."),
             h("div.acts", h("button.quiet", { onclick: hideBox }, "Cancel"), go));
         };
         const status = R && R.state === "running" ? h("div.sect", h("b", spinner(), " Restoring the backup from " + when(R.from)), h("p.hint", "This page reloads when it's done."))
@@ -108,7 +119,10 @@
         return panel("Kept Backups", h("button.small", { disabled: busy, onclick: () => post({ action: "backup_now" }) }, "Back Up Now"), status,
           list.length ? h("div", list.map((b) => h("div.kv-row", { "data-key": b.id },
             h("span", h("span.nowrap", when(b.at)), h("br"), h("span.mute", h("span.nowrap", size(b.size)), " · ", h("span.nowrap", b.kind === "manual" ? "made by hand" : "scheduled"))),
-            h("span", h("button.small.quiet", { disabled: busy, onclick: () => restoreAsk(b) }, "Restore")))))
+            h("span.row", { style: "gap:6px;flex-wrap:wrap;justify-content:flex-end" },
+              h("a.btn.small.quiet", { href: "/api/storage/backup?id=" + encodeURIComponent(b.id), download: b.id, perm: "admin" }, "Download"),
+              h("button.small.quiet", { disabled: busy, onclick: () => restoreAsk(b) }, "Restore"),
+              h("button.small.quiet", { disabled: busy, perm: "admin", onclick: () => removeAsk(b) }, "Remove")))))
             : h("p.empty", "No backups kept yet."));
       };
       const snapAsk = (sn) => {

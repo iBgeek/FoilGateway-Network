@@ -49,7 +49,7 @@
     { id: "telemetry", label: "Telemetry", href: "/firewall/telemetry", paths: [["/firewall/telemetry", "Telemetry"]] },
     { id: "lists", label: "Lists", href: "/firewall/white", paths: [["/firewall/white", "Whitelist"], ["/firewall/black", "Blacklist"]] },
     { id: "countries", label: "Countries", href: "/firewall/geo", paths: [["/firewall/geo", "Geo-Blocking"]] },
-    { id: "advanced", label: "Advanced", href: "/firewall/audit", paths: [["/firewall/audit", "Audit"], ["/firewall/rules", "Rules as loaded"]] },
+    { id: "advanced", label: "Advanced", href: "/firewall/audit", paths: [["/firewall/audit", "Audit"], ["/firewall/rules", "Rules as Loaded"]] },
   ];
   const V3_SET_GROUPS = [
     { id: "network", label: "Network", href: "/settings", paths: [["/settings", "Network & Access"], ["/settings/certs", "Certificates"], ["/settings/general", "Time & Location"]] },
@@ -334,7 +334,7 @@
       { title: "Firewall · Whitelist", cat: "Firewall", href: "/firewall/white" },
       { title: "Firewall · Blacklist", cat: "Firewall", href: "/firewall/black" },
       { title: "Firewall · Audit", cat: "Firewall", href: "/firewall/audit" },
-      { title: "Firewall · Rules as loaded", cat: "Firewall", href: "/firewall/rules" },
+      { title: "Firewall · Rules as Loaded", cat: "Firewall", href: "/firewall/rules" },
       { title: "Ports · Global", cat: "Ports", href: "/ports" },
       { title: "Ports · Per Device", cat: "Ports", href: "/ports/devices" },
       { title: "Capture Log", cat: "Screen", href: "/log" },
@@ -342,11 +342,11 @@
       { title: "Settings · Network & Access", cat: "Settings", href: "/settings" },
       { title: "Settings · Certificates", cat: "Settings", href: "/settings/certs" },
       { title: "Settings · Time & Location", cat: "Settings", href: "/settings/general" },
-      { title: "Settings · Storage & Encrypted Backups", cat: "Settings", href: "/settings/storage" },
+      { title: "Settings · Storage & Backups", cat: "Settings", href: "/settings/storage" },
       { title: "Settings · Capture Log Settings", cat: "Settings", href: "/settings/log" },
       { title: "Settings · View & Interface Layout Switcher", cat: "Settings", href: "/settings/view" },
       { title: "Settings · Modules", cat: "Settings", href: "/settings/modules" },
-      { title: "Settings · Setup Wizard", cat: "Settings", href: "/settings/setup" },
+      { title: "Settings · Setup & Encrypted Backup", cat: "Settings", href: "/settings/setup", words: "encrypted backup passphrase restore setup restart rollback" },
       { title: "Settings · Users & API Keys", cat: "Settings", href: "/settings/users" },
       { title: "Settings · Notifications", cat: "Settings", href: "/settings/notify" },
       { title: "Settings · Help", cat: "Help", href: "/settings/help" },
@@ -401,7 +401,7 @@
     const draw = () => {
       const all = buildQuickFindItems();
       const needle = query.trim().toLowerCase();
-      shown = needle ? all.filter((x) => (x.title + " " + x.cat).toLowerCase().includes(needle)) : all.slice(0, 14);
+      shown = needle ? all.filter((x) => (x.title + " " + x.cat + " " + (x.words || "")).toLowerCase().includes(needle)) : all.slice(0, 14);
       if (selIdx >= shown.length) selIdx = 0;
       listEl.replaceChildren(...(shown.length ? shown.slice(0, 16).map((it, idx) =>
         h("button.v3-qf-item" + (idx === selIdx ? ".sel" : ""), { type: "button", onclick: () => go(it) },
@@ -498,7 +498,7 @@
     const topbar = h("header.v3-topbar",
       h("div.v3-top-left",
         h("button.v3-menu-btn", { type: "button", "aria-label": "Open navigation menu", onclick: openMobileMenu }, "☰"),
-        h("a.v3-brand-link", { href: "/" }, h("img", { src: "/s/icon.svg", alt: "" }), h("span", "FoilGateway"), h("span.v3-brand-sub", "v3"))),
+        h("a.v3-brand-link", { href: "/" }, h("img", { src: "/s/icon.svg", alt: "" }), h("span", "FoilGateway"))),
       h("div.v3-top-right",
         h("span.v3-live-pill", { id: "v3-live" }, h("span.v3-live-dot"), h("span", "Protected")),
         h("button.v3-qf-btn", { type: "button", id: "v3-qf-trigger", onclick: openQuickFind }, h("span", "Find"), h("span.v3-kbd", "Ctrl+K")),
@@ -540,7 +540,8 @@
         sb.replaceChildren(
           h("div.v3-foot-stat", h("span", "Mode"), h("b", MODE[st.mode] || st.mode)),
           h("div.v3-foot-stat", h("span", "Path"), h("b." + (st.in_path ? "ok" : "warn"), st.in_path ? "Active" : "Standby")),
-          h("div.v3-foot-up", dualUp(st)));
+          h("div.v3-foot-stat", h("span", "Device Up"), h("b", dur(st.uptime))),
+          st.daemon_uptime != null ? h("div.v3-foot-stat", h("span", "FoilGateway Up"), h("b", dur(st.daemon_uptime))) : null);
       } else {
         const lk = (p, name) => p ? h("span." + (p.link ? "ok" : "bad"), name + " " + p.name + (p.link ? " link" : " no cable")) : h("span.bad", name + " " + "missing");
         sb.replaceChildren(

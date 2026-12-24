@@ -281,3 +281,6 @@ mod shed_tests {
         assert!(Duration::from_secs(SHED_KEEP_SECS) > Duration::from_secs(conn::IDLE_SECS), "a mark must outlive every idle wait that reads it");
     }
 }
+
+#[cfg(test)]
+mod kept_backup_tests;

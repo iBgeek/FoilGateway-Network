@@ -1,27 +1,18 @@
-# Setup: External DHCP Server
+# Setup: External DHCP
 
-Copyright (C) 2026 iBGeek
+Use this setup when another device on your network (such as Windows Server, an existing DHCP appliance, or a managed switch) hands out IP addresses, and you want FoilGateway to filter traffic (and optionally serve DNS) without conflicting DHCP servers.
 
-Use this guide if your network relies on an existing dedicated DHCP server (such as Windows Server DHCP, Linux `isc-dhcp-server`/`kea`, Pi-hole DHCP, or an ISP gateway you cannot put in bridge mode).
+## Wiring
 
-## Rule of Thumb: Never Run Two DHCP Servers on the Same Subnet
+- **Bridge mode (keeping existing router):** `Router` → `FoilGateway WAN` → `FoilGateway LAN` → `Switch / External DHCP Server / Devices`
+- **Router mode (FoilGateway is the gateway/NAT router, external server does DHCP):** `Modem / ONT` → `FoilGateway WAN` → `FoilGateway LAN` → `Switch / External DHCP Server / Devices`
 
-Two active DHCP servers on the same Layer 2 broadcast domain cause IP address collisions, split gateways, and intermittent connectivity.
+## Step-by-Step
 
-## Option A: Keep FoilGateway in Bridge Mode (Recommended)
-
-When **Router** is **Off**, FoilGateway does not run a DHCP server at all. DHCP broadcasts pass transparently across the bridge to your existing DHCP server.
-
-1. Open **Settings → Modules** and ensure **Router** is **Off**.
-2. Leave **DNS** **Off** for **Setup: Gateway Only**, or turn **DNS** **On** for **Setup: Gateway + DNS** (FoilGateway intercepts port 53 DNS transparently in **Caught** mode without touching your external DHCP server).
-3. Manage all DHCP pools, lease times, and static reservations on your existing DHCP server.
-
-## Option B: Using Static IPs Alongside FoilGateway Router Mode
-
-When **Router** is **On**, FoilGateway's built-in DHCP server is active for the configured **DHCP range start** to **DHCP range end**.
-
-If you have servers, switches, or access points with manually configured static IPs:
-
-1. Open **Router → DHCP** and keep the DHCP pool scoped to part of the subnet (for example `.100`–`.240` on a `/24` LAN).
-2. Assign static IP addresses inside the same subnet **outside** that DHCP range (for example `.2`–`.99`).
-3. Do not leave another DHCP server enabled on the same LAN or VLAN.
+1. Complete the first-time Setup Wizard (see **Getting Started**).
+2. If you are keeping your existing router, leave **Router** **Off** in **Settings → System → Modules** (Classic v2: **Settings → Modules**). Your external DHCP server continues handing out leases through the bridge unchanged.
+3. If you want FoilGateway to filter DNS too, turn **DNS** **On** under **Settings → System → Modules**:
+   - In bridge mode (**Router** off), FoilGateway automatically catches port 53 DNS lookups in transit (**Caught** mode). You can also set **DHCP Option 6 (DNS Server)** on your external DHCP server to FoilGateway's IP address so devices talk to it directly.
+   - Make sure your external DHCP server's **Option 3 (Default Gateway)** points to your router's IP (or FoilGateway's LAN IP if FoilGateway is your router).
+4. Keep **only one DHCP server** active per LAN subnet or VLAN. Two DHCP servers on the same subnet cause duplicate IP addresses and dropped connections.
+5. Open **Devices** and confirm FoilGateway sees all devices and their IPs correctly.

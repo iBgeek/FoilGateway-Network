@@ -279,7 +279,26 @@ pub(super) fn storage_action(app: &Arc<App>, b: Value, user: &str) -> Resp {
             if let Err(e) = sc.check() { return bad(e); }
             c.schedule = sc;
             app.log.note("change", &format!("Backup schedule changed by {user}."));
-            save(c)
+            let keep = crate::storagejob::keep_of(&c);
+            let r = save(c.clone());
+            if r.status == 200 {
+                let here = c.on && !c.uuid.is_empty() && s::mounted(&c.uuid);
+                let gone = s::prune_dir(&s::backup_dir(here, &app.dir), keep);
+                if gone > 0 {
+                    app.log.note("change", &format!("{gone} older backup{} removed by {user} to keep the newest {keep}.", if gone == 1 { "" } else { "s" }));
+                }
+            }
+            r
+        }
+        "delete" => {
+            let here = c.on && !c.uuid.is_empty() && s::mounted(&c.uuid);
+            let name = b["id"].as_str().unwrap_or("").to_string();
+            if !kept_name_ok(&name) { return bad("No such backup."); }
+            let p = s::backup_dir(here, &app.dir).join(&name);
+            if !p.is_file() { return bad("That backup isn't there any more."); }
+            if let Err(e) = std::fs::remove_file(&p) { return bad(format!("That backup couldn't be removed: {e}")); }
+            app.log.note("change", &format!("Backup {name} removed by {user}."));
+            ok(json!({ "ok": true }))
         }
         "backup_now" => { app.backup_now(); ok(json!({ "ok": true })) }
         "restore" => {
@@ -329,4 +348,20 @@ pub(super) fn snapshots_restore_post(app: &Arc<App>, b: Value, user: &str) -> Re
     };
     let _ = crate::snapshots::save(&app.dir, &format!("pre-restore before {id}"), &app.backup_json());
     restore_value(app, backup, user)
+}
+
+fn kept_name_ok(name: &str) -> bool {
+    crate::storage::parse_name(name).is_some() && !name.contains('/') && !name.contains("..")
+}
+
+pub(super) fn storage_backup_get(app: &Arc<App>, req: &Req) -> Resp {
+    use crate::storage as s;
+    let name = qs(req, "id");
+    if !kept_name_ok(&name) { return bad("No such backup."); }
+    let c = read_lock(&app.storage).clone();
+    let here = c.on && !c.uuid.is_empty() && s::mounted(&c.uuid);
+    let Ok(bytes) = std::fs::read(s::backup_dir(here, &app.dir).join(&name)) else { return bad("That backup isn't there any more.") };
+    let mut r = resp(200, "application/json", bytes);
+    r.extra.push(format!("Content-Disposition: attachment; filename=\"{name}\""));
+    r
 }

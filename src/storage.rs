@@ -277,7 +277,11 @@ pub fn list(dir: &Path) -> Vec<Kept> {
 }
 
 pub fn to_prune(kept: &[Kept], keep: u32) -> Vec<String> {
-    kept.iter().filter(|k| k.scheduled).skip(keep.max(1) as usize).map(|k| k.name.clone()).collect()
+    kept.iter().skip(keep.max(1) as usize).map(|k| k.name.clone()).collect()
+}
+
+pub fn prune_dir(dir: &Path, keep: u32) -> usize {
+    to_prune(&list(dir), keep).into_iter().filter(|old| std::fs::remove_file(dir.join(old)).is_ok()).count()
 }
 
 pub const FILE: &str = "storage.json";
@@ -377,9 +381,7 @@ pub fn write_backup(dir: &Path, json: &str, at: i64, scheduled: bool, keep: u32,
     let name = backup_name(at, scheduled);
     let p = dir.join(&name);
     crate::safefile::write(p.to_str().unwrap_or(""), json.as_bytes(), true, false).map_err(|e| format!("can't write the backup: {e}"))?;
-    for old in to_prune(&list(dir), keep) {
-        let _ = std::fs::remove_file(dir.join(old));
-    }
+    prune_dir(dir, keep);
     Ok(name)
 }
 
@@ -436,12 +438,36 @@ mod tests {
         }
         write_backup(&dir, "{}", 1500, false, 2, false, "").unwrap();
         let k = list(&dir);
-        assert_eq!(k.iter().map(|k| k.at).collect::<Vec<_>>(), vec![3000, 2000, 1500], "two scheduled kept, the manual one stays");
+        assert_eq!(k.iter().map(|k| k.at).collect::<Vec<_>>(), vec![3000, 2000], "scheduled and manual together count toward the limit");
         assert!(write_backup(&dir, "{}", 4000, true, 2, true, "no-such-uuid").is_err());
-        assert_eq!(list(&dir).len(), 3);
+        assert_eq!(list(&dir).len(), 2);
         let daily = Schedule { on: true, every: "daily".into(), days: vec![], time: "02:00".into() };
         assert_eq!(due_at(&daily, &k, 3000, 0), Some(7200), "the next 2:00 after the newest scheduled one");
         assert_eq!(due_at(&Schedule::default(), &k, 3000, 0), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scheduled_and_manual_backups_share_one_limit() {
+        let dir = std::env::temp_dir().join(format!("fgw-bk-mix-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (at, sched) in [(1000, true), (1100, false), (1200, true), (1300, false), (1400, true)] {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(backup_name(at, sched)), "{}").unwrap();
+        }
+        std::fs::write(dir.join("notes.txt"), "x").unwrap();
+        assert_eq!(prune_dir(&dir, 3), 2);
+        assert_eq!(list(&dir).iter().map(|k| k.at).collect::<Vec<_>>(), vec![1400, 1300, 1200]);
+        assert_eq!(prune_dir(&dir, 3), 0);
+        assert_eq!(prune_dir(&dir, 1), 2);
+        assert_eq!(list(&dir).iter().map(|k| k.at).collect::<Vec<_>>(), vec![1400]);
+        assert_eq!(prune_dir(&dir, 0), 0, "zero still keeps the newest one");
+        assert_eq!(list(&dir).len(), 1);
+        assert!(dir.join("notes.txt").exists(), "files that are not backups are left alone");
+        write_backup(&dir, "{}", 1500, false, 2, false, "").unwrap();
+        write_backup(&dir, "{}", 1600, true, 2, false, "").unwrap();
+        write_backup(&dir, "{}", 1700, false, 2, false, "").unwrap();
+        assert_eq!(list(&dir).iter().map(|k| (k.at, k.scheduled)).collect::<Vec<_>>(), vec![(1700, false), (1600, true)]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -499,8 +525,8 @@ mod tests {
         assert_eq!(parse_name("other.json"), None);
         let k = |at, scheduled| Kept { name: backup_name(at, scheduled), at, size: 1, scheduled };
         let kept = vec![k(5, true), k(4, false), k(3, true), k(2, true), k(1, false)];
-        assert_eq!(to_prune(&kept, 2), vec![backup_name(2, true)]);
-        assert_eq!(to_prune(&kept, 0), vec![backup_name(3, true), backup_name(2, true)], "always keeps at least one");
+        assert_eq!(to_prune(&kept, 2), vec![backup_name(3, true), backup_name(2, true), backup_name(1, false)]);
+        assert_eq!(to_prune(&kept, 0), vec![backup_name(4, false), backup_name(3, true), backup_name(2, true), backup_name(1, false)], "always keeps at least one");
         let tb = 1000u64 << 30;
         assert_eq!(reserve(tb), 2 << 30);
         assert_eq!(space_level(10 << 30, tb), "ok");

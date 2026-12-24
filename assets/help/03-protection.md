@@ -1,96 +1,67 @@
-# Protection
+# Firewall & Protection
 
-Copyright (C) 2026 iBGeek
+In the default **New v3** layout, **Firewall** is organized into six tabs across the top: **Overview**, **Protection** (Mode, Levels, Hardening, Other Traffic, Best Practices), **Telemetry**, **Lists** (Whitelist, Blacklist), **Countries**, and **Advanced** (Audit, Rules as loaded). In **Classic v2**, all sub-pages appear directly in the left sidebar under **Firewall**.
 
-## Firewall Status
+## Protection Modes
 
-Go to **Firewall → Status** to see your current **Protection Mode**, **Protection Level**, **Hardening** switches, and **Network Health** (In Path, Filtering, Bridge, Settings Reachable From, Pending Undo, and uptime).
+Open **Firewall → Protection → Mode** (Classic v2: **Firewall → Protection Mode**) to choose how FoilGateway handles traffic:
 
-## Protection Mode
+- **Normal** — Everyday protection. Applies your chosen protection level and hardening toggles, blocks threats and unwanted inbound traffic, and lets normal browsing and apps work.
+- **Audit** — Test mode. Nothing is blocked; FoilGateway writes down what would have been blocked so you can review it under **Firewall → Advanced → Audit** (Classic v2: **Firewall → Audit**).
+- **Local Network Only** — Devices can reach each other on your home network, and your safety computers can still manage FoilGateway, while internet traffic is blocked.
+- **Block Everything** — Emergency kill switch. Blocks all traffic passing through the gateway (including non-IP traffic) except your **Management safety** computers.
 
-Go to **Firewall → Protection Mode** to choose how the gateway handles traffic, then confirm the change:
+## Protection Levels (Presets)
 
-- **Normal** - Blocks traffic according to your active Protection Level, lists, geo-blocking, and ports.
-- **Audit** - Lets all traffic through and logs what would have been blocked. Fresh installs start here.
-- **Local Network Only** - Blocks all internet traffic while keeping local network access to the gateway. Applies to Trusted devices too.
-- **Block Everything** - Stops all traffic to and through the gateway. Only Safety computers can reach the settings page and SSH. Requires typing `BLOCK` to confirm.
+Open **Firewall → Protection → Levels** (Classic v2: **Firewall → Protection Levels**) to apply a tested bundle of settings in one step:
 
-To leave Audit and start normal protection, click **Leave Audit · Apply Normal** and confirm.
+- **Normal** — Balanced daily protection with Threat Lists, Whitelist Expiry for auto-allows, and standard safety defaults.
+- **FortNox** — High-security lockdown: enables **Strict Outbound** (devices can only open new connections on DNS, ports they were already using, explicit Allows, Whitelist, or Trusted devices) alongside strong hardening.
+- **Custom** — Shown automatically whenever you change an individual toggle under **Hardening**.
 
-## Protection Levels
+Click **Review And Apply** to see every setting that will change before anything is applied.
 
-Go to **Firewall → Protection Levels** to apply a preset group of Hardening settings (this also sets Protection Mode to **Normal**):
+## Hardening Toggles
 
-- **Normal** - Threat Lists On, Whitelist Expiry On, Remote Desktop from outside blocked, Remote Desktop on LAN allowed. All other hardening switches Off.
-- **FortNox** - Everything in Normal, plus Block All Telemetry On, Block Encrypted DNS (Port 853) On, Strict Outbound On, and Remote Desktop on LAN blocked.
-- **Custom** - Shown automatically when you change any individual Hardening switch.
+Open **Firewall → Protection → Hardening** (Classic v2: **Firewall → Hardening**) to fine-tune individual protections:
 
-Click **Review And Apply** to preview the changes and confirm. Click **Reset To Normal** to return to the Normal preset.
+- **Block All Telemetry** — Blocks known tracking, analytics, and telemetry hosts for every device in both directions.
+- **Threat Lists** — Blocks known malicious networks (**Spamhaus DROP** and **DROPv6**) and botnet command servers (**abuse.ch Feodo**) in both directions. Lists refresh daily (or anytime with **Update now**).
+- **Block Encrypted DNS (Port 853)** — Blocks DNS-over-TLS on TCP port 853 so devices cannot bypass name-based blocks. (When the **DNS** module is on, this toggle lives in **DNS → DNS Settings**.)
+- **Strict Outbound** — Limits devices to DNS, ports already in use when turned on, explicit Allows, Whitelist, and Trusted devices. Anything new is blocked until you allow it on **Devices → Troubleshooter**.
+- **Block VPN Ports** — Blocks standard VPN ports (WireGuard, OpenVPN, IPsec). Off by default, including in FortNox.
+- **Block IPv6** — Blocks all IPv6 traffic crossing the gateway onto the LAN. When Off, IPv6 is allowed with the same hardening as IPv4.
+- **Whitelist Expiry For Auto Allows** — Automatically expires temporary address Allows created from Audit or Troubleshooter after 30 days (port openings and **Allow · Permanent** entries do not expire).
+- **Stronger Device Identity** — Helps phones using rotating private MAC addresses keep their device name sooner (30 seconds of quiet instead of 60) by matching IP or hostname. Does not copy device policies.
+- **Deeper Detection** — Watches unhandled forwarded TCP traffic for port sweeps and repeated connection failures.
+- **New Devices** — Sets the default policy (**Normal** or **Local Only**) assigned when an unknown device first joins your network.
 
-## Hardening
+## Telemetry Breakdown
 
-Go to **Firewall → Hardening** to turn individual protections on or off:
+Open **Firewall → Telemetry** (Classic v2: **Firewall → Telemetry**) to see what tracking traffic FoilGateway is blocking:
 
-- **Block All Telemetry** - Blocks known tracking and diagnostic addresses for all devices, both ways.
-- **Threat Lists** - Blocks known malicious networks and botnet servers (updated daily), both ways.
-- **Block Encrypted DNS (Port 853)** - Blocks DNS over TLS on port 853 for all devices (including Trusted and Whitelisted). Devices set to require Private DNS / DoT will stop resolving names while this is On.
-- **Strict Outbound** - Allows new outbound connections only for DNS, ports your devices used in the last 30 days, device Allows, Whitelist entries, and Trusted devices. New apps using other ports are blocked until you allow them in **Devices → Troubleshooter**. Turning it off and back on refreshes the learned port list.
-- **Block VPN Ports** - Blocks standard VPN ports: WireGuard (`UDP 51820`), OpenVPN (`UDP 1194`), and IPsec (`UDP 500` and `4500`) for all devices. VPNs using other ports (such as `443`) still work.
-- **Block IPv6** - Blocks all IPv6 traffic crossing the gateway. Local IPv6 access to the gateway itself stays working.
-- **Whitelist Expiry For Auto Allows** - Automatically removes Allows created from Audit or the Troubleshooter after 30 days. Use **Allow · Permanent** when you want an Allow to stay until you remove it.
-- **Stronger Device Identity** - Re-matches phones and devices that rotate their private MAC address using their IP address or hostname. Does not copy the device's policy.
-- **Deeper Detection** - Watches forwarded TCP traffic for port sweeps, repeated failed connections, and network scans, and raises alerts when seen. Check the **Observation** line under the switch to verify it is watching.
-- **New Devices** - Sets the starting policy for newly seen devices: **Normal** or **Local Network Only**.
+- Toggle **Block All Telemetry** across all devices (or switch to per-device only).
+- Inspect per-category breakdown cards (**Smart TV Analytics**, **Camera & IoT Telemetry**, **OS Diagnostics**, **GPU & Driver Telemetry**, **App & Ad Beacons**, **Vendor Telemetry**) showing each blocked device, destination domain, port, and plain-language reason.
+- Click **Allow** on any entry to permit it for **All Devices** (adds to Whitelist) or **This Device Only**. Manage or remove overrides under **Allowed Exceptions**.
 
-## Telemetry Blocking
+## Whitelist & Blacklist
 
-Go to **Firewall → Telemetry** to manage universal telemetry blocking and inspect live blocked tracking traffic:
+Open **Firewall → Lists → Whitelist** or **Blacklist** (Classic v2: **Firewall → Whitelist** / **Blacklist**):
 
-- **Block All Telemetry (Universal)** - Turns tracking and telemetry blocking on or off across every device while keeping shared sign-in and required services working. You can still override individual devices to **Block** or **Allow** on the same page or under **Devices**.
-- **Live Blocked Telemetry cards** - Groups real blocked telemetry into plain-language categories (**Smart TV Analytics**, **Camera & IoT Telemetry**, **OS Diagnostics**, **GPU & Driver Telemetry**, **App & Ad Beacons**, and **Vendor Telemetry**). Each card shows the total blocked count, the top `Device → domain:port` target, and a plain-language **Why** explanation, with a **Show more** button when a category has multiple devices or domains.
-- **Time range & filters** - Switch between **Last Hour**, **24 Hours**, and **7 Days**, search by device, domain, IP, or category, and click **Allow** on any entry if you want an exception.
+- Enter one domain, URL, IPv4/IPv6 address, or CIDR range (like `10.0.0.0/8`) per line.
+- **Whitelist** always wins over **Blacklist** (FoilGateway warns you if an entry appears on both).
+- Per-device **Always Allow** and **Always Block** rules on a device's page override the global lists for that specific device.
 
-## Other Traffic
+## Geo-Blocking (Countries)
 
-Go to **Firewall → Other Traffic** to see non-IP network traffic (such as LLDP, Spanning Tree, 802.1X, or Wake-on-LAN).
+Open **Firewall → Countries** (Classic v2: **Firewall → Geo-Blocking**) to block traffic to or from specific countries. Geo-Blocking requires a GeoIP database, which you can download or update under **Settings → Network → Time & Location** (Classic v2: **Settings → Time and Location**).
 
-- Every type starts **Allowed**.
-- Click a type to switch it to **Blocked** (drops it both ways on all ports) or back to **Allowed**.
+## Other Traffic (Non-IP Layer 2 Frames)
 
-## Best Practices
+Open **Firewall → Protection → Other Traffic** (Classic v2: **Firewall → Other Traffic**) to inspect and block non-IP Ethernet frame types (such as LLDP, Spanning Tree, or 802.1X). IPv4, IPv6, ARP, VLAN, and PPPoE are handled by the IP rules and are not listed here.
 
-Go to **Firewall → Best Practices**, answer the short questions about your network, and review the tailored recommendations. Apply the ones you want or dismiss them.
+## Best Practices, Audit & Rules as Loaded
 
-## Geo-Blocking
-
-Go to **Firewall → Geo-Blocking** and tick any country you want to block in both directions. Changes apply as you tick. Trusted devices skip geo-blocking.
-
-If the location database is off, follow the link on the page to **Settings → Time and Location** to turn it on.
-
-## Whitelist and Blacklist
-
-- **Whitelist** (**Firewall → Whitelist**) - Always allows the listed domains, URLs, or IP addresses. Overrides telemetry blocks, Blacklist, threat lists, and Geo-Blocking (but not Local Network Only or Block Everything).
-- **Blacklist** (**Firewall → Blacklist**) - Always blocks the listed domains, URLs, or IP addresses in both directions. Trusted devices skip the Blacklist.
-
-Domain names are re-checked every few minutes. If two listed sites share servers, the page shows a note.
-
-## Audit
-
-Go to **Firewall → Audit** while Audit mode is active for the network or a device to review traffic that would have been blocked.
-
-- **Allow · Permanent** - Keeps that destination allowed after you leave Audit.
-- **Mark Handled** - Marks the entry reviewed without allowing it (normal rules will block it once Audit ends).
-- **Leave Audit · Apply Normal** - Turns off Audit and applies the Normal protection level.
-
-## Rules as Loaded
-
-Go to **Firewall → Rules as Loaded** to view the live firewall rules currently active on the gateway (useful for support).
-
-## Device Policies
-
-Set a device's policy on **Devices → All Devices**:
-
-- **Trusted** - Skips Blacklist, threat lists, and Geo-Blocking. Telemetry blocking and network-wide modes still apply.
-- **Normal** - Follows all network protection settings, lists, Geo-Blocking, and Ports.
-- **Local Network Only** - Blocks internet access for this device while keeping local access.
-- **Block All** - Blocks all traffic to and through the gateway for this device.
+- **Firewall → Protection → Best Practices** — Reviews your current setup and highlights recommended security improvements.
+- **Firewall → Advanced → Audit** — Lists traffic that would have been blocked while Audit mode is on (for the whole network or for individual devices), with one-click Allow actions and a **Leave Audit · Apply Normal** button.
+- **Firewall → Advanced → Rules as loaded** — Read-only view of the live firewall rules currently active in the Linux kernel for verification and troubleshooting.

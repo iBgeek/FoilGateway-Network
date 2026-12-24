@@ -63,15 +63,31 @@
         const left = panel("VPN", null, s, hideVpn ? null : h("div.row", { style: "margin-top:4px" },
           h("button", { perm: "admin", onclick: () => { keepIn(st.draft, p); post({ action: "settings", on: !!d.on, port: Number(vOf(p + "port")), subnet: vOf(p + "subnet") }); } }, "Save")));
         const showQr = async (id) => { try { const r = await api("/api/router/vpn", { action: "qr", id }); st.qr = { id, png: r.qr_png }; } catch (e) { st.err = { msg: e.message }; } st.draw(); };
+        const confName = (name) => { const s = String(name || "").replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40); return (s || "foilgateway-vpn") + ".conf"; };
+        const downloadConf = async (id, name) => {
+          st.err = null;
+          try {
+            const r = await api("/api/router/vpn", { action: "config", id });
+            const a = document.createElement("a");
+            a.href = URL.createObjectURL(new Blob([r.conf], { type: "text/plain" }));
+            a.download = confName(name || r.name);
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+            announce("WireGuard config downloaded.");
+          } catch (e) { st.err = { msg: e.message }; st.draw(); }
+        };
         const peers = P.length ? h("table.rtab", h("thead", h("tr", ["Peer", "Tunnel IP", "Allowed IPs", "Last Handshake", ""].map((c) => h("th", c)))),
           h("tbody", P.map((x) => h("tr", h("td", { "data-l": "Peer" }, x.name), h("td", { "data-l": "Tunnel IP" }, x.ip), h("td", { "data-l": "Allowed IPs" }, x.allowed === "all" ? "Everything" : "Trusted only"),
             h("td", { "data-l": "Last Handshake" }, x.connected ? [h("span.ok", "Connected"), x.bytes != null ? ", " + mb(x.bytes) : ""] : x.last_handshake ? atTime(x.last_handshake) : h("span.mute", "Never")),
-            h("td", { "data-l": "" }, acts(h("button.quiet.small", { perm: "admin", onclick: () => showQr(x.id) }, "Show QR"), removeBtn(st, "p" + x.id, x.name, () => post({ action: "remove", id: x.id }))))))))
+            h("td", { "data-l": "" }, acts(h("button.quiet.small", { perm: "admin", onclick: () => showQr(x.id) }, "Show QR"), h("button.quiet.small", { perm: "admin", onclick: () => downloadConf(x.id, x.name) }, "Download Config"), removeBtn(st, "p" + x.id, x.name, () => post({ action: "remove", id: x.id }))))))))
           : h("p.empty", "No peers yet. Add one, then scan its QR code with the WireGuard app.");
         const qrPeer = st.qr && (P.find((x) => x.id === st.qr.id) || st.qr);
         const qrBox = st.qr ? h("div.qrbox", { style: "margin-top:10px" }, h("b", "Scan with the WireGuard app on " + (qrPeer.name || "the peer")),
           h("img", { src: st.qr.png, alt: "WireGuard setup QR code", width: 220, height: 220, style: "display:block;background:#fff;padding:8px;border-radius:8px;margin:8px 0;max-width:100%;height:auto" }),
-          h("p.hint", "This code holds the peer's key. Anyone who scans it can join your network."), h("button.quiet", { onclick: () => { st.qr = null; st.draw(); } }, "Done")) : null;
+          h("p.hint", "This code holds the peer's key. Anyone who scans it can join your network. On a computer, use Download Config instead and open the file in the WireGuard app."),
+          h("div.row", { style: "gap:6px" }, h("button.quiet", { perm: "admin", onclick: () => downloadConf(st.qr.id, qrPeer.name) }, "Download Config"), h("button.quiet", { onclick: () => { st.qr = null; st.draw(); } }, "Done"))) : null;
         const addForm = st.adding ? h("div", { style: "margin-top:10px" }, h("label", "Add a peer"),
           h("div.row", inp(st.draft, st.err, "n-name", null, "", { placeholder: "Name, for example Pixel 10 Pro", "aria-label": "Peer name", style: "width:230px" }),
             sel(st.draft, "n-allowed", null, [["all", "Everything"], ["trusted", "Trusted only"]], "all"),

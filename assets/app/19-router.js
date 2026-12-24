@@ -116,18 +116,18 @@
     }
 
     function wan() {
-      let d = null, mode = null, v6mode = null, policy = null, draft = {};
+      let d = null, mode = null, v6mode = null, draft = {};
       const keep = () => document.querySelectorAll("main input[id^='w-'], main select[id^='w-']").forEach((e) => { if (e.type !== "password") draft[e.id] = e.value; });
-      loading(h("div.body.two", h("div.col", loadingPanel("WAN"), loadingPanel("WAN IPv6")), h("div.col", loadingPanel("Multi-WAN"))));
+      loading(h("div.body.two", h("div.col", loadingPanel("WAN"), loadingPanel("WAN IPv6")), h("div.col", loadingPanel("Dual-WAN Failover"))));
       const val = (id) => { const e = document.getElementById(id); return e ? e.value.trim() : ""; };
       const field = (id, label, value, attrs) => h("div", h("label", { for: id }, label), h("input", Object.assign({ id, value: draft[id] != null ? draft[id] : value == null ? "" : String(value) }, attrs || {})));
       every(0, async () => {
         d = await api("/api/router/wan");
-        mode = mode || d.mode || "dhcp"; v6mode = v6mode || (d.ipv6 || {}).mode || "pd"; policy = policy || (d.multi || {}).policy || "failover";
+        mode = mode || d.mode || "dhcp"; v6mode = v6mode || (d.ipv6 || {}).mode || "pd";
         draw();
       });
       function draw() {
-        const f = d.fixed || {}, P = d.pppoe || {}, I = d.ipv6 || {}, M = d.multi || {};
+        const f = d.fixed || {}, P = d.pppoe || {}, I = d.ipv6 || {};
         const fields = mode === "pppoe" ? [
             d.pppd_installed === false ? h("div.notice.warn", { style: "margin-bottom:8px" }, h("b", "PPPoE isn't ready on this gateway. "), "Install the ppp package (pppd) on this device to use PPPoE.") : null,
             h("div.grid2", field("w-user", "Username", P.user, { autocomplete: "off" }), field("w-pass", "Password", "", { type: "password", autocomplete: "new-password", placeholder: P.has_password ? "Stored. Type to replace it." : "" }), field("w-mtu", "MTU", d.mtu, { inputmode: "numeric" })),
@@ -152,17 +152,9 @@
         const save6 = () => change("/api/router/wan", Object.assign({ section: "ipv6", mode: v6mode }, v6mode === "pd" ? { pd_len: Number(val("w-pd")) } : v6mode === "static" ? { addr: val("w-v6a"), gateway: val("w-v6g") } : {}));
         const v6p = panel("WAN IPv6", null, segPick([["pd", "DHCPv6-PD"], ["static", "Static"], ["off", "Off"]], v6mode, (v) => { keep(); v6mode = v; draw(); }), v6f,
           h("div.row", { style: "margin-top:10px" }, h("button", { perm: "admin", onclick: save6 }, "Save")));
-        const others = (d.ports || []).filter((p) => p.name !== d.port);
-        const w2 = others.find((p) => p.name === M.wan2_port);
-        const saveM = (on) => change("/api/router/wan", { section: "multi", on, wan2_port: val("w-w2") || M.wan2_port || "", targets: val("w-tg") ? val("w-tg").split(/[\s,]+/).filter(Boolean) : (M.targets || []), policy });
-        const multiBody = (getLayout() === "v3" && !M.on) ? null : [h("div.grid2", { style: "margin-top:6px" },
-              h("div", h("label", { for: "w-w2" }, "WAN 2 port"), others.length ? h("select", { id: "w-w2" }, others.map((p) => h("option", { value: p.name, selected: p.name === (draft["w-w2"] || M.wan2_port) }, p.name + (p.link ? "" : " (no cable)")))) : h("p.hint", { style: "margin:0" }, "No other port is free.")),
-              field("w-tg", "Health check targets", (M.targets || []).join(", "), { placeholder: "For example 9.9.9.9, 1.1.1.1" })),
-             h("div", { style: "margin-top:6px" }, segPick([["failover", "Failover"], ["balance", "Load Balance"]], policy, (v) => { keep(); policy = v; draw(); })),
-             h("div.row", { style: "margin-top:8px" }, h("button.small", { perm: "admin", onclick: () => saveM(!!M.on) }, "Save"))];
-        const multi = panel("Multi-WAN", null,
-          qs(swBtn(!!M.on, () => saveM(!M.on)), "WAN Failover", policy === "balance" ? "Traffic is shared between WAN and WAN 2. When one stops answering, the other carries everything." : "When WAN stops answering, traffic moves to WAN 2 and moves back by itself.", multiBody),
-          M.on && w2 && !w2.link ? h("div.notice", { style: "margin-top:6px" }, h("b", w2.name + " has no cable. "), "Failover can't take over until a second modem is plugged into " + w2.name + ".") : null);
+        const multi = panel("Dual-WAN Failover", null,
+          h("p.hint", { style: "margin-top:0" }, "Automatic failover to a second internet connection is set up on the Dual-WAN Failover page."),
+          h("div.row", { style: "margin-top:6px" }, xlink("/router/dualwan", "Open Dual-WAN Failover")));
         page(d, null, h("div.body.two", h("div.col", v4, v6p), h("div.col", multi)));
       }
     }
@@ -201,7 +193,7 @@
           const res = await post("/api/router/multiwan/switch", { target });
           if (res) { msgText = target === "auto" ? "Dual-WAN is back on automatic failover." : "Active WAN set to " + names[target] + "."; announce(msgText); draft = {}; refresh(); }
         } }, target === "auto" ? "Use Automatic" : "Switch");
-        showBox(h("h3", target === "auto" ? "Go Back To Automatic Failover?" : "Switch The Active WAN?"),
+        showBox(h("h3", target === "auto" ? "Go Back to Automatic Failover?" : "Switch the Active WAN?"),
           h("p", target === "auto" ? "Dual-WAN will choose the active connection itself again, based on its health checks." : "Internet traffic moves to " + names[target] + " and stays there until you switch again or go back to automatic."),
           h("div.acts", h("button.quiet", { onclick: hideBox }, "Cancel"), go));
       }

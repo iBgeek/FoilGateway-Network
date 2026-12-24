@@ -1,28 +1,22 @@
 # Changing Your Setup Later
 
-Copyright (C) 2026 iBGeek
+You can turn **Router** or **DNS** on or off, swap physical ports, or change your network layout anytime without wiping FoilGateway.
 
-You can add or remove modules at any time under **Settings → Modules** without reinstalling FoilGateway.
+## Before You Change Anything
 
-## Before Any Major Topology Change
+1. Download a backup of your current settings: open **Settings → System → Setup** (Classic v2: **Settings → Setup**), optionally enter a passphrase (8+ characters) to encrypt it, and click **Download Backup**.
+2. Check **Settings → Network → Network & Access** (Classic v2: **Settings → Network & Access**) and make sure your current computer's IP is listed under **Management safety** so you can always get back in.
+3. Note that FoilGateway also saves an **Automatic Config Snapshot** before important changes under **Settings → Security → Storage & Backups** (Classic v2: **Settings → Storage and Backups**).
 
-- Download a configuration backup under **Settings → Backup & Restore** so you can restore your exact rules and settings if needed.
-- Confirm your workstation's current IPv4 or IPv6 address is listed under **Settings → Management Safety**.
+## Turning Modules On or Off
 
-## Turning DNS On or Off
+Open **Settings → System → Modules** (Classic v2: **Settings → Modules**):
 
-- **Bridge → Bridge + DNS (or Router → All-in-One):** Open **Settings → Modules** and turn **DNS** **On**. Active network connections stay up. Configure upstream resolvers and blocklists under **DNS → DNS Settings** and **DNS → Blocklists**.
-- **Turning DNS Off:** Open **Settings → Modules** and turn **DNS** **Off**. In Bridge mode, port 53 traffic passes straight through again. In Router mode, **Router → DHCP** automatically falls back to **From ISP** (or your custom Option 6 DNS servers).
+- **Turn Router On** — Click the switch next to **Router** to run the 5-step **Turn On Router** wizard (protected by a 3-minute rollback countdown).
+- **Turn Router Off** — Click the switch next to **Router** to return to inline bridge mode. Reconnect your previous router before switching if you still need routing and DHCP.
+- **Turn DNS On or Off** — Click the switch next to **DNS**. Your blocklists, upstreams, and local records are preserved if you turn it off and back on later. Turning DNS off never changes your firewall rules.
 
-## Switching from Bridge Mode to Router Mode
+## Changing Ports or Re-Running the Wizard
 
-1. Open **Settings → Modules** and click **Turn On** next to **Router**.
-2. Complete the 5-step Router wizard (**Check → WAN → DHCP → Review → Switch Over**).
-3. Disconnect your old router (or switch it to AP/Bridge mode with DHCP disabled) and connect your modem/ONT to FoilGateway's WAN port.
-4. Reconnect to FoilGateway at its new LAN IP within **3 minutes** to confirm the change. If your browser does not reach the gateway in 3 minutes, FoilGateway automatically rolls back to Bridge mode.
-
-## Switching from Router Mode Back to Bridge Mode
-
-1. Open **Settings → Modules** and turn **Router** **Off**.
-2. Reconnect your external router between your modem and FoilGateway's WAN port so your external router resumes routing and DHCP.
-3. Renew DHCP leases on your client devices (or reconnect Wi-Fi/Ethernet) if your LAN subnet changed.
+- To change which physical Ethernet port is **WAN** or **LAN**, open **Settings → Network → Network & Access** (Classic v2: **Settings → Network & Access**).
+- To step through ports, management port, and safety computers again without touching admin accounts, open **Settings → System → Setup** (Classic v2: **Settings → Setup**) and click **Run Setup Again**.

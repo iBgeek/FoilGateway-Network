@@ -254,6 +254,7 @@ pub(super) fn guarded(app: &Arc<App>, req: &Req, who: crate::auth::Who, token: &
                 }
             }
         }
+        ("GET", "/api/storage/backup") => storage_backup_get(app, req),
         ("GET", "/api/storage") => ok(storage_view(app)),
         ("POST", "/api/storage") => storage_action(app, body(req), &user),
         ("POST", "/api/restore") => restore_value(app, body(req), &user),

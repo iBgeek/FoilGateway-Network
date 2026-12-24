@@ -17,7 +17,7 @@
         h("div.mute", "Up ", h("span.out", rate(v.up_rate)), " · Down ", h("span.in", rate(v.down_rate)), " · Total " + bytes(v.up) + " up, " + bytes(v.down) + " down")),
       v.new ? h("p.notice", "New on the network. It got the default for new devices. Pick a Policy or mark it looked at. ", h("button.small", { perm: "device_actions", onclick: () => set({ seen: true }) }, "Looks Fine")) : null,
       h("div.sect", h("h4", "Name"), h("div.row", name, h("button", { perm: "device_actions", onclick: () => set({ name: name.value }) }, "Save Name"))),
-      h("div.sect", h("h4", "Policy"), seg, h("p.hint", "Trusted skips Black list, threat lists, and countries. Local Network Only and Block All stop this device except its own Allow list. Confirm before a Policy applies.")),
+      h("div.sect", h("h4", "Policy"), seg, h("p.hint", "Trusted skips the Blacklist, threat lists, and countries. Local Network Only and Block All stop this device except its own Allow list. Confirm before a Policy applies.")),
       ROUTER_MOD && v.router ? routerDevSects(v, set, canAct) : null,
       h("div.sect", h("h4", "Telemetry"),
         h("div.seg.choice", [["follow", "Follow Firewall"], ["on", "Always Block"], ["off", "Never Block"]].map(([m, l]) => h("button" + ((v.telemetry_mode || (v.telemetry ? "on" : "follow")) === m ? ".on" : ""), { disabled: !canAct, onclick: () => set({ telemetry_mode: m }) }, l))),

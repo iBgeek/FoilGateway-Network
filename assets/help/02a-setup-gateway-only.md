@@ -1,24 +1,24 @@
 # Setup: Gateway Only
 
-Copyright (C) 2026 iBGeek
+Use this setup when you want to keep your existing router and DNS server, and place FoilGateway invisibly between your router and your switch (or Wi-Fi access point) as an inline bridge firewall. Your devices keep their existing IP addresses.
 
-Use this setup when you already have a router and want FoilGateway to sit inline as a transparent Layer 2 firewall bridge without changing IP subnets, DHCP, or DNS.
+## Wiring
 
-## Topology & Roles
+`Modem / Fiber Box (ONT)` → `Your Existing Router` → `FoilGateway WAN` → `FoilGateway LAN` → `Switch / Wi-Fi AP / Devices`
 
-- **FoilGateway:** Transparent L2 firewall bridge (`Router` Off, `DNS` Off). Inspects and filters forwarded traffic between WAN and LAN ports without performing NAT or renumbering hosts.
-- **Existing Router:** Continues handling internet routing, NAT, DHCP leases, and DNS.
+## Step-by-Step
 
-## Step-by-Step Setup
+1. Complete the first-time Setup Wizard (see **Getting Started**).
+   - On **Mode**, pick **Between Router and Switch**.
+   - On **Ports**, set **WAN** to the port wired to your existing router and **LAN** to the port wired to your switch or devices.
+   - On **Safety**, confirm your management computer's IP address is listed so you can never lock yourself out.
+2. Open **Settings → System → Modules** (Classic v2: **Settings → Modules**) and confirm both **Router** and **DNS** are **Off**.
+3. Open **Firewall → Protection → Mode** (Classic v2: **Firewall → Protection Mode**) and choose **Audit** for your first day if you want to watch what would be blocked before blocking anything, or choose **Normal** to start protecting immediately.
+4. Open **Dashboard** and verify **Traffic Path** shows **In path** (or **Path: Active** in the sidebar) and **Devices** lists your network devices.
+5. If you started in **Audit** mode, check **Firewall → Advanced → Audit** (Classic v2: **Firewall → Audit**) after 24 hours. Allow any legitimate traffic you want to keep, then switch **Protection Mode** to **Normal** (or click **Leave Audit · Apply Normal**).
+6. Open **Settings → Network → Network & Access** (Classic v2: **Settings → Network & Access**) and confirm your **Management safety** computer list is saved.
 
-1. **Cable the bridge:** Connect `Modem → Existing Router LAN → FoilGateway WAN`, and `FoilGateway LAN → Switch / Wi-Fi AP / Devices`.
-2. **Verify modules:** Open **Settings → Modules** and confirm both **Router** and **DNS** are **Off**.
-3. **Confirm device visibility:** Open **Devices → All Devices**. Active hosts behind the LAN port(s) appear automatically as they send traffic across the bridge.
-4. **Audit before enforcing:** Open **Devices → Would Have Been Blocked** to inspect connections that **Normal** protection would drop. Click **Allow** on any legitimate internal or external service that must stay reachable.
-5. **Verify management access:** Confirm your admin workstation IP is listed under **Settings → Management Safety** so UI (`:8443`) and SSH remain reachable even if a rule blocks other traffic.
-6. **Enable enforcement:** Open **Firewall → Mode**, click **Leave Audit · Apply Normal**, and confirm.
+## What Works in This Setup
 
-## Next Steps
-
-- To restrict IoT or camera devices to LAN-only access, open **Devices → All Devices**, select the device, and set its policy to **Local Network Only**.
-- To tune threat lists, geo-blocking, or strict outbound rules, open **Firewall & Protection** in the side menu.
+- Per-device firewall policies, **Threat Lists**, **Block All Telemetry**, **Geo-Blocking**, **Port Rules**, **Capture Log**, **Automatic Config Snapshots**, and **System Health / Self-Heal**.
+- Because the **DNS** module is off, FoilGateway learns domain names passively from unencrypted DNS traffic passing through the bridge (UDP/TCP port 53). To block ads and trackers by domain name directly, turn on the **DNS** module (see **Setup: Gateway + DNS**).

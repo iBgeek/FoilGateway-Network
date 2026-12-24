@@ -53,7 +53,7 @@
         h("div.explain" + (pick === "block" ? ".badish" : pick === "lan_only" ? ".warnish" : ""),
           pick === "block" ? (label + " loses traffic to and through the gateway until you change this policy again.")
           : pick === "lan_only" ? (label + " can reach other devices and the gateway, but not the internet.")
-          : pick === "trusted" ? "Trusted skips the Black list, threat lists and countries."
+          : pick === "trusted" ? "Trusted skips the Blacklist, threat lists and countries."
           : "This device uses the internet under the network rules."),
         h("div.acts",
           h("button.quiet", { onclick: hideBox }, "Cancel"),

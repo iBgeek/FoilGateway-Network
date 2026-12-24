@@ -43,7 +43,7 @@ const ok = (name, cond) => { console.log((cond ? "ok   " : "FAIL ") + name); if 
   await pw[1].type("correct horse battery");
   await click("Next");
   await waitText("Where Does FoilGateway Sit?");
-  ok("both placements are a bridge, Router And Switch picked by default", await p.evaluate(() => { const rows = [...document.querySelectorAll(".ports .portrow")]; const on = document.querySelector(".ports .portrow.here"); return rows.length === 2 && !!on && on.textContent.includes("Between Router And Switch") && on.querySelector(".pill")?.textContent === "Selected" && document.body.innerText.includes("Both options place FoilGateway as a bridge"); }));
+  ok("both placements are a bridge, Router And Switch picked by default", await p.evaluate(() => { const rows = [...document.querySelectorAll(".ports .portrow")]; const on = document.querySelector(".ports .portrow.here"); return rows.length === 2 && !!on && on.textContent.includes("Between Router and Switch") && on.querySelector(".pill")?.textContent === "Selected" && document.body.innerText.includes("Both options place FoilGateway as a bridge"); }));
   await click("Next");
   await waitText("Which port is which");
   await p.waitForFunction(() => document.body.innerText.includes("10.10.10.50"), { timeout: 20000 });

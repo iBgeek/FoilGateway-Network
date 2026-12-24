@@ -2,12 +2,12 @@
     document.title = "Setup - FoilGateway";
     const STEPS = ["Welcome", "Admin", "Mode", "Ports", "Settings port", "Safety", "Review", "Apply"];
     const F = { password: "", password2: "" };
-    let I = null, W = null, err = "", lost = 0, seen = "", confirming = false, done = null, asked = false;
+    let I = null, W = null, err = "", lost = 0, seen = "", confirming = false, done = null, asked = false, kept = null;
     const root = h("div.solo");
     $("#app").replaceChildren(root);
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const listing = (l) => l.length > 1 ? l.slice(0, -1).join(", ") + " or " + l[l.length - 1] : l[0] || "";
-    const steps = () => W.first ? STEPS : STEPS.filter((x) => x !== "Admin");
+    const steps = () => (done ? done.first : W.first) ? STEPS : STEPS.filter((x) => x !== "Admin");
 
     async function timed(url, opt, ms) {
       const c = new AbortController();
@@ -19,7 +19,7 @@
       const d = await r.json().catch(() => ({}));
       if (r.status === 401 && d.redirect) {
         if (done || confirming) return null;
-        if (asked && W && W.applied && d.redirect !== "/setup") { done = { wan: W.wan, lan: W.lan, here: I && I.here, kept_setup_addr: false, ip_mode: "" }; draw(); return null; }
+        if (asked && W && W.applied && d.redirect !== "/setup") { done = Object.assign({ here: I && I.here, kept_setup_addr: false, ip_mode: "" }, kept || W); draw(); return null; }
         location.href = d.redirect; return null;
       }
       if (!r.ok) throw new Error(d.error || "The gateway answered " + r.status + ".");
@@ -69,16 +69,16 @@
         return [h("h2", "Where Does FoilGateway Sit?"),
           h("p", "Both options place FoilGateway as a bridge. Everything downstream of the LAN port (switches, Wi-Fi, all devices behind it) is protected. Anything upstream of the WAN port is not."),
           h("div.ports",
-            card("internet_switch", "Between Internet And Switch",
+            card("internet_switch", "Between Internet and Switch",
               "Modem / ONT → FoilGateway → switch (and Wi-Fi access points).",
-              "Pick this when the modem or ONT feeds FoilGateway directly, then your switch and access points.",
+              "Plugged straight into your modem or fiber box (ONT), with your switch or Wi-Fi behind FoilGateway. Turn on the Router module after setup so FoilGateway handles internet sharing (NAT) and automatic device IP addresses (DHCP).",
               ["WAN faces the modem / ONT", "LAN faces your switch and Wi-Fi", "Devices behind the LAN port are protected"],
               ["Place the cables correctly; a WAN/LAN swap means no path through", "Anything still upstream of the WAN port is not filtered"],
               "Traffic between devices behind FoilGateway and the rest of the network. Not traffic between two devices on the same switch or Wi-Fi.",
               "Anything upstream of the WAN port."),
-            card("router_switch", "Between Router And Switch",
+            card("router_switch", "Between Router and Switch",
               "Modem / ONT → existing router → FoilGateway → switch / Wi-Fi.",
-              "Pick this when you already have a home router for Wi-Fi, DHCP, and NAT.",
+              "Plugged between your existing router and your switch or devices (an invisible inline bridge). Your current router keeps handing out IP addresses (DHCP), and FoilGateway filters traffic without changing any device settings.",
               ["WAN faces your existing router", "LAN faces your switch and Wi-Fi", "Devices behind the LAN port are protected"],
               ["Anything upstream of the WAN port (including the router and its upstream) is not filtered", "Devices that stay only on the router's own Wi-Fi never reach the LAN port"],
               "Traffic between devices behind FoilGateway and the rest of the network. Not traffic between two devices on the same switch or Wi-Fi.",
@@ -88,7 +88,9 @@
       if (name === "Ports") {
         const guess = I.wan_guess ? h("p.hint", I.wan_guess + " got its address from another router, so it's picked as WAN. Change it if that's wrong.") : null;
         return [h("h2", "Which port is which"),
-          h("p", h("b", "WAN"), " is the cable to your router. ", h("b", "LAN"), " is the cable to your switch, Wi-Fi access point, or a single computer. You can pick more than one LAN port. Use Blink to see which socket is which."),
+          W.placement === "internet_switch"
+            ? h("p", h("b", "WAN"), " is the cable to your modem or fiber box (ONT). ", h("b", "LAN"), " is the cable to your switch, Wi-Fi access point, or devices. You can pick more than one LAN port. Use Blink to see which socket is which.")
+            : h("p", h("b", "WAN"), " is the cable to your existing router. ", h("b", "LAN"), " is the cable to your switch, Wi-Fi access point, or a single computer. You can pick more than one LAN port. Use Blink to see which socket is which."),
           h("p.hint", W.placement === "internet_switch" ? "Your WAN port faces the internet, so settings and SSH answer only from your own devices." : "Your devices keep the addresses your router gives them. Settings and SSH answer from both sides."),
           h("div", { id: "portlist" }, portPicker(I.ports, W.lan, W.wan, (n, r) => { const sel = { lan: W.lan.slice(), wan: W.wan }; pickRole(sel, n, r); save(sel); }, blink)),
           guess,
@@ -114,7 +116,7 @@
           h("dl.review",
             W.first ? [h("dt", "Admin"), h("dd", W.user)] : null,
             h("dt", "WAN"), h("dd", W.wan), h("dt", "LAN"), h("dd", W.lan.join(", ")),
-            h("dt", "Placement"), h("dd", (W.placement === "internet_switch") ? "Between Internet And Switch" : "Between Router And Switch"),
+            h("dt", "Placement"), h("dd", (W.placement === "internet_switch") ? "Between Internet and Switch" : "Between Router and Switch"),
             h("dt", "Mode"), h("dd", "Bridge"),
             h("dt", "Settings page"), h("dd", "https://" + I.name + ":" + W.admin_port + ", or the address your router gives the gateway, port " + W.admin_port),
             h("dt", "Safety"), h("dd", W.safety ? "on, always allowed: " + W.safety_hosts : "off"),
@@ -124,7 +126,8 @@
           W.safety ? null : h("p.notice", "Safety is off. A bad rule could lock you out.")];
       }
       if (done) {
-        return [h("h2", "Done"), h("p.notice.ok", "The bridge stays. " + done.wan + " goes to your router, " + done.lan.join(", ") + " to your devices."),
+        W = done;
+        return [h("h2", "Done"), h("p.notice.ok", W.placement === "internet_switch" ? "The bridge stays. " + done.wan + " goes to your modem or fiber box, " + done.lan.join(", ") + " to your switch or devices." : "The bridge stays. " + done.wan + " goes to your existing router, " + done.lan.join(", ") + " to your devices."),
           done.ip_mode === "fixed"
             ? h("p", "Find the gateway at https://" + I.name + ":" + W.admin_port + " or at the fixed address you gave it." + (W.placement === "internet_switch" ? " This page and SSH answer only from your own devices." : " SSH works from both sides."))
             : h("p", "From now on, open FoilGateway at ", h("b", "https://" + I.name + ":" + W.admin_port + "/"), ". In a few seconds the gateway may move to the address your router keeps for it, and this page would stop answering. If that name doesn't open on this computer, use the address your router lists for FoilGateway." + (W.placement === "internet_switch" ? " This page and SSH answer only from your own devices." : " SSH works from both sides.")),

@@ -144,7 +144,7 @@
       const pol = r.policy ? ({ trusted: "Trusted", normal: "Normal", lan_only: "Local Network Only", block: "Block All" }[r.policy] || r.policy) : "Normal";
       says = name + " is new on the network. It is set to " + pol + ".";
       const setPol = (policy, title, text, danger, label) => h("button" + (danger ? ".danger" : ".quiet"), { perm: "device_actions", onclick: () => confirmRun(title, text, label, danger, () => change("/api/device", { mac, policy })) }, label);
-      buttons.push(setPol("trusted", "Set " + name + " to Trusted?", name + " skips the Black list, threat lists and countries until you change it on the Devices page.", false, "Trusted"));
+      buttons.push(setPol("trusted", "Set " + name + " to Trusted?", name + " skips the Blacklist, threat lists and countries until you change it on the Devices page.", false, "Trusted"));
       buttons.push(setPol("normal", "Set " + name + " to Normal?", name + " uses the internet under the network rules.", false, "Normal"));
       buttons.push(setPol("lan_only", "Set " + name + " to LAN Only?", name + " can reach other devices and the gateway, but not the internet, until you set it back on the Devices page.", false, "LAN Only"));
       buttons.push(setPol("block", "Block " + name + "?", name + " loses all network access until you set it back on the Devices page.", true, "Block"));
@@ -156,7 +156,7 @@
       buttons.push(h("button", { perm: can("device_actions") ? "device_actions" : "handle_alerts", onclick: () => change(can("device_actions") ? "/api/device" : "/api/alert", can("device_actions") ? { mac, seen: true } : { id: r.id }) }, "Mark Handled"));
     } else if (authIp) {
       says = /wrong API key/.test(r.text) ? ("Someone at " + authIp + " used a wrong API key.") : ("Someone at " + authIp + " used a wrong password" + ((r.text.match(/Failed sign-in for (.+) from /) || [])[1] ? " for " + r.text.match(/Failed sign-in for (.+) from /)[1] : "") + ".");
-      buttons.push(h("button.danger", { perm: "block_list", onclick: () => confirmRun("Block " + authIp + "?", "Connections from " + authIp + " are stopped until you take it off the Black list.", "Block", true, () => change("/api/list", { list: "black", add: authIp })) }, "Block " + authIp));
+      buttons.push(h("button.danger", { perm: "block_list", onclick: () => confirmRun("Block " + authIp + "?", "Connections from " + authIp + " are stopped until you take it off the Blacklist.", "Block", true, () => change("/api/list", { list: "black", add: authIp })) }, "Block " + authIp));
       buttons.push(h("button", handled, "Mark Handled"));
     } else if (suspicious) {
       says = /threat list/.test(r.text || "") ? (name + " contacted an address on a threat list.") : (name + " showed suspicious behavior" + (remote ? " involving " + remote : "") + ".");
