@@ -1,9 +1,11 @@
   function firewall() {
-    const view = { "/firewall/audit": "audit", "/firewall/geo": "geo", "/firewall/white": "white", "/firewall/black": "black", "/firewall/rules": "rules", "/firewall/presets": "presets", "/firewall/coach": "coach", "/firewall/mode": "mode", "/firewall/hardening": "hardening", "/firewall/other": "other" }[PATH] || "main";
-    const TITLE = { audit: "Audit", main: "Firewall", mode: "Protection Mode", hardening: "Hardening", other: "Other Traffic", geo: "Geo-Blocking", white: "Whitelist", black: "Blacklist", rules: "Rules as loaded", presets: "Protection Levels", coach: "Best Practices" };
+    const view = { "/firewall/audit": "audit", "/firewall/geo": "geo", "/firewall/white": "white", "/firewall/black": "black", "/firewall/rules": "rules", "/firewall/presets": "presets", "/firewall/coach": "coach", "/firewall/mode": "mode", "/firewall/hardening": "hardening", "/firewall/other": "other", "/firewall/telemetry": "telemetry" }[PATH] || "main";
+    const TITLE = { audit: "Audit", main: "Firewall", mode: "Protection Mode", hardening: "Hardening", telemetry: "Telemetry Blocking", other: "Other Traffic", geo: "Geo-Blocking", white: "Whitelist", black: "Blacklist", rules: "Rules as loaded", presets: "Protection Levels", coach: "Best Practices" };
     shell(TITLE[view]);
-    let telRange = "1h", telSeen = null;
-    every(view === "audit" ? 5000 : view === "hardening" ? 2000 : view === "other" ? 10000 : 0, async () => {
+    const urlP = new URLSearchParams(location.search);
+    let telRange = "24h", telSeen = null, telQ = "", telDev = urlP.get("device") || "", telPage = 0; const telExpanded = new Set();
+    let geoQ = "", geoOnly = false;
+    every(view === "audit" ? 5000 : view === "telemetry" ? 5000 : view === "hardening" ? 5000 : view === "other" ? 10000 : 0, async () => {
       if (view === "coach") {
         const d = await api("/api/coach");
         statusBox(d.status);
@@ -12,10 +14,13 @@
       }
       const d = await api(view === "audit" ? "/api/audit" : "/api/firewall" + (view === "rules" ? "?rules=1" : ""));
       statusBox(d.status);
-      if (view === "hardening" && (!telSeen || telSeen.range !== telRange || Date.now() - telSeen.at > 10000)) {
+      if ((view === "hardening" || view === "telemetry") && (!telSeen || telSeen.range !== telRange || telSeen.q !== telQ || telSeen.dev !== telDev || telSeen.page !== telPage || Date.now() - telSeen.at > 10000)) {
         let data = null;
-        try { data = await api("/api/firewall/telemetry?range=" + telRange); } catch (e) { data = null; }
-        telSeen = { range: telRange, at: Date.now(), data };
+        const qp = new URLSearchParams({ range: telRange, offset: String(telPage * 50), limit: "50" });
+        if (telQ.trim()) qp.set("q", telQ.trim());
+        if (telDev.trim()) qp.set("device", telDev.trim());
+        try { data = await api("/api/firewall/telemetry?" + qp.toString()); } catch (e) { data = null; }
+        telSeen = { range: telRange, q: telQ, dev: telDev, page: telPage, at: Date.now(), data };
       }
       const modeRow = (m, title, text) => h("div.qs", h("div", d.mode === m ? h("button.isOn", { disabled: true, "aria-pressed": "true" }, "On") : h("button.quiet", { perm: "admin", onclick: () => modeAsk(m, d.status && d.status.rollback_secs) }, "Turn On")), h("div", h("b", title), h("p", text)));
       const toggle = (key, val, title, text, ask) => h("div.qs", h("div", h("button.switch" + (val ? ".sw-on" : ".quiet"), { perm: "admin", "aria-pressed": val ? "true" : "false", title: val ? "On. Click to turn it off." : "Off. Click to turn it on.", onclick: () => (!val && ask) ? ask(() => change("/api/firewall", { [key]: true })) : change("/api/firewall", { [key]: !val }) }, val ? "On" : "Off")), h("div", h("b", gloss(title)), h("p", text)));
@@ -60,7 +65,7 @@
         return h("div",
           panel("Recently Blocked Telemetry", pick,
             h("div.cards.stats", { style: "grid-template-columns:repeat(4, minmax(0, 1fr))" },
-              card(t.attempts, "Attempts Blocked"), card(t.devices, "Devices Sending"), card(t.names, "Telemetry Names"), card(t.shared_blocked, "Shared or Sign-In IPs Blocked")),
+              card(t.attempts, "Attempts Blocked"), card(t.devices, "Devices Sending"), card(t.names, "Telemetry Names"), card(t.shared_blocked, "Shared / Sign-In Services Protected")),
             table(["Time", "Device", "Sent To (Hostname)", "IP : Port", "List", "Why It Was Blocked", ""], rows, "No telemetry was blocked in this time range.")),
           panel("Allowed Exceptions", null,
             h("p.hint", "Telemetry names and addresses you allowed, for all devices (Whitelist) or for one device. Remove puts the block back."),
@@ -226,18 +231,157 @@
                 statusRow("Pending Undo", st.pending ? (st.pending.what + " · " + st.pending.left + " s") : h("span.mute", "None"))),
               h("p.hint", dualUp(st))),
             gwPorts(d)));
+      } else if (view === "telemetry") {
+        const td = (telSeen && telSeen.data) || { rows: [], categories: [], attempts: 0, devices: 0, names: 0, by_service: [], by_device: [], exceptions: [], total: 0 };
+        const rows = td.rows || [];
+        const cats = td.categories || [];
+        const isV2 = document.body.classList.contains("layout-v2");
+        const bySvc = (td.by_service && td.by_service.length) ? td.by_service : (() => {
+          const m = new Map();
+          rows.forEach((r) => {
+            const k = r.list || r.host || "Direct IP telemetry";
+            const cur = m.get(k) || { service: k, attempts: 0, devices: new Set() };
+            cur.attempts += (r.count || 1);
+            if (r.mac) cur.devices.add(r.mac);
+            m.set(k, cur);
+          });
+          return [...m.values()].map((x) => ({ service: x.service, attempts: x.attempts, devices: x.devices.size })).sort((a, b) => b.attempts - a.attempts);
+        })();
+        const byDev = (td.by_device && td.by_device.length) ? td.by_device : (() => {
+          const m = new Map();
+          rows.forEach((r) => {
+            const k = r.mac || r.device || "unknown";
+            const cur = m.get(k) || { mac: r.mac, device: r.device || k, attempts: 0, mode: r.mode || "follow" };
+            cur.attempts += (r.count || 1);
+            m.set(k, cur);
+          });
+          return [...m.values()].sort((a, b) => b.attempts - a.attempts);
+        })();
+        const setDevMode = (mac, mode) => {
+          if (!mac) return;
+          change("/api/device", { mac, telemetry_mode: mode }).then(() => { telSeen = null; refresh(); });
+        };
+        const rangeSeg = h("div.seg.choice", [["1h", "Last Hour"], ["24h", "24 Hours"], ["7d", "7 Days"]].map(([k, l]) =>
+          h("button" + (telRange === k ? ".on" : ""), { type: "button", onclick: () => { telRange = k; telPage = 0; telSeen = null; refresh(); } }, l)));
+        const globalBanner = h("div.v3-tel-banner",
+          h("div",
+            h("b", { style: "font-size:16px;color:var(--strong)" }, "Block All Telemetry (Universal)"),
+            h("p.hint", { style: "margin:4px 0 0" }, "Blocks tracking & telemetry across every device unless overridden per device. Never blocks shared sign-in or required services.")),
+          h("button.switch" + (d.telemetry_all ? ".sw-on" : ".quiet"), {
+            perm: "admin",
+            "aria-pressed": d.telemetry_all ? "true" : "false",
+            onclick: () => change("/api/firewall", { telemetry_all: !d.telemetry_all }).then(() => { telSeen = null; refresh(); })
+          }, d.telemetry_all ? "Blocking All Devices" : "Off (Per-Device Only)"));
+        const renderCatCard = (c) => {
+          const entries = c.entries || [];
+          const top = entries[0] || null;
+          const rest = entries.slice(1);
+          const open = telExpanded.has(c.id);
+          return h("div.tel-cat-card", { "data-cat": c.id },
+            h("div.tel-cat-head",
+              h("span.tel-cat-title", c.title),
+              h("span.tel-cat-count", " · " + c.blocked + " blocked")),
+            top ? h("div.tel-cat-target", top.device + " → " + top.target) : null,
+            h("div.tel-cat-why", "Why: " + ((top && top.why) || c.why || "Background telemetry")),
+            rest.length ? h("div.tel-cat-foot",
+              h("button.small.quiet.tel-cat-more", {
+                type: "button",
+                onclick: () => { if (telExpanded.has(c.id)) telExpanded.delete(c.id); else telExpanded.add(c.id); refresh(); }
+              }, open ? "Hide " + rest.length + " more" : "Show " + rest.length + " more")) : null,
+            rest.length && open ? h("div.tel-cat-sublist", rest.map((e) =>
+              h("div.tel-cat-subrow",
+                h("span.tel-cat-subtxt", e.device + " → " + e.target),
+                h("span.tel-cat-subcnt", "×" + e.count)))) : null);
+        };
+        const breakdownBar = h("div.tel-cat-bar",
+          h("div",
+            h("h3.tel-cat-heading", "Live Blocked Telemetry"),
+            h("span.mute", cats.length ? cats.length + " categor" + (cats.length === 1 ? "y" : "ies") + " · " + (td.attempts || 0) + " blocked" : "Grouped by category as devices phone home")),
+          rangeSeg);
+        const breakdownBody = cats.length
+          ? h("div.tel-cat-grid" + (cats.length === 1 ? ".single" : ""), cats.map(renderCatCard))
+          : h("div.tel-cat-empty",
+              h("b", d.telemetry_all ? "No blocked telemetry recorded yet" : "Telemetry blocking is off for all devices"),
+              h("p.hint", d.telemetry_all
+                ? "As soon as devices try to phone home, blocked tracking will appear here grouped by category (Smart TV Analytics, Camera & IoT Telemetry, OS Diagnostics, GPU & Driver Telemetry, and App & Ad Beacons)."
+                : "Turn on Block All Telemetry above (or turn it on for individual devices under Devices) to block tracking and see live telemetry breakdowns here."));
+        const showDetails = isV2 || d.telemetry_all || cats.length > 0 || rows.length > 0;
+        const tCard = (t, big, sub) => h("div.card", h("h2", t), h("div.card-body", h("div.big", big)), h("div.sub", sub || " "));
+        const summaryCards = showDetails ? h("div.cards",
+          tCard("Blocked Attempts", String(td.attempts || 0), telRange === "1h" ? "last hour" : telRange === "24h" ? "last 24 hours" : "last 7 days"),
+          tCard("Devices", String(td.devices || 0), "with blocked telemetry"),
+          tCard("Tracking Domains", String(td.names || 0), "unique destinations"),
+          tCard("Allowed Exceptions", String((td.exceptions || []).length), "manual overrides")) : null;
+        const groups = showDetails ? h("div.v3-tel-grid",
+          h("div.v3-tel-group",
+            h("h4", { style: "margin:0 0 8px" }, "Top Blocked Services & Lists"),
+            bySvc.length ? bySvc.slice(0, 6).map((s) =>
+              h("div.v3-tel-group-row",
+                h("span", h("b", s.service), h("span.mute", " · " + s.devices + " device" + (s.devices === 1 ? "" : "s"))),
+                h("span.pill", s.attempts + " blocked")))
+              : h("p.hint", "No blocked telemetry services in this time range.")),
+          h("div.v3-tel-group",
+            h("h4", { style: "margin:0 0 8px" }, "By Device (Quick Override)"),
+            byDev.length ? byDev.slice(0, 6).map((dv) =>
+              h("div.v3-tel-group-row",
+                h("div",
+                  h("button.quiet.small", { type: "button", onclick: () => { telDev = telDev === dv.mac ? "" : dv.mac; telPage = 0; telSeen = null; refresh(); } }, dv.device + " (" + dv.attempts + ")")),
+                dv.mac ? h("div.seg.choice", [["follow", "Follow"], ["on", "Block"], ["off", "Allow"]].map(([m, lb]) =>
+                  h("button.small" + ((dv.mode || "follow") === m ? ".on" : ""), { perm: "device_actions", type: "button", onclick: () => setDevMode(dv.mac, m) }, lb))) : null))
+              : h("p.hint", "No devices have blocked telemetry in this time range."))) : null;
+        const filters = h("div.row", { style: "margin-bottom:10px;flex-wrap:wrap" },
+          searchBox("tel-q", telQ, (v) => { telQ = v; telPage = 0; telSeen = null; refresh(); }, "Search device, domain, IP, or category…"),
+          telDev ? h("button.small.quiet", { type: "button", onclick: () => { telDev = ""; telPage = 0; telSeen = null; refresh(); } }, "Clear device filter: " + telDev) : null);
+        const totalRows = td.total != null ? td.total : rows.length;
+        const telTable = table(["Last Seen", "Device", "Tracking Domain / IP", "Category / Reason", "Count#", ""],
+          rows.map((r) => h("tr",
+            h("td.when", when(r.last)),
+            h("td", r.mac ? h("a", { href: "/devices#" + r.mac }, r.device) : r.device),
+            h("td", h("div", r.target || r.host || r.ip), r.host && r.ip ? h("div.mute", r.ip + (r.ports ? " · " + r.ports : "")) : null),
+            h("td", h("div", r.category || r.list || "Telemetry rule"), h("div.mute", r.category_why || r.why || "")),
+            h("td.num", h("span.count", "×" + r.count)),
+            h("td.acts", h("button.small.quiet", { perm: "allow_list", type: "button", onclick: () => telAllow(r) }, "Allow")))),
+          "No blocked telemetry attempts match your filter.");
+        const pager = totalRows > 50 ? h("div.row", { style: "margin-top:10px;justify-content:space-between" },
+          h("button.small.quiet", { disabled: telPage === 0, onclick: () => { telPage = Math.max(0, telPage - 1); telSeen = null; refresh(); } }, "Previous"),
+          h("span.mute", "Page " + (telPage + 1) + " of " + Math.max(1, Math.ceil(totalRows / 50)) + " (" + totalRows + " entries)"),
+          h("button.small.quiet", { disabled: (telPage + 1) * 50 >= totalRows, onclick: () => { telPage++; telSeen = null; refresh(); } }, "Next")) : null;
+        body = h("div.body.one",
+          globalBanner,
+          breakdownBar,
+          breakdownBody,
+          summaryCards,
+          groups,
+          showDetails ? panel("Blocked Telemetry Details", h("span.mute", totalRows + " entries"), filters, telTable, pager) : null);
       } else if (view === "geo") {
         const geoReady = d.geo.loaded;
         const chosen = new Set(d.countries);
-        const names = Object.entries(d.all_countries).sort((a, b) => a[1].localeCompare(b[1]));
-        const apply = () => { clearTimeout(geoSoon); geoSoon = setTimeout(() => change("/api/firewall", { countries: [...ctry.querySelectorAll("input:checked")].map((i) => i.value) }), 400); };
-        const ctry = h("div.countries" + (geoReady ? "" : ".off"), { "data-k": "ctry", "data-ref": "" }, names.map(([code, name]) => h("label.check", h("input", { type: "checkbox", disabled: !can("admin"), checked: chosen.has(code), value: code, onchange: apply }), name)));
-        body = h("div.body.two",
-          h("div.col", { "data-k": "fw-geo" }, grow(panel("Countries", geoReady && can("admin") ? h("span.mute", "Changes apply as you tick") : null, h("div.fillin", ctry)))),
-          h("div.col", { "data-k": "fw-geo-side" },
-            panel("About Geo-Blocking", null,
-              geoReady ? h("div", h("p.hint", "Traffic to and from ticked countries is stopped, both ways. Trusted devices skip this. " + chosen.size + " ticked."), h("p.notice", "Big sites use servers in many countries. If something breaks after ticking, check the Troubleshooter.")) : h("p.notice", "Country blocking needs the location database. ", h("a", { href: "/settings/general#geo" }, "Turn It On in Settings → Time and Location"), "."),
-              geoJobLine(d.geo_job))));
+        const allNames = Object.entries(d.all_countries).sort((a, b) => a[1].localeCompare(b[1]));
+        const needle = geoQ.trim().toLowerCase();
+        const names = allNames.filter(([code, name]) => (!geoOnly || chosen.has(code)) && (!needle || name.toLowerCase().includes(needle) || code.toLowerCase().includes(needle)));
+        const toggleCountry = (code, checked) => {
+          if (checked) chosen.add(code); else chosen.delete(code);
+          clearTimeout(geoSoon);
+          geoSoon = setTimeout(() => change("/api/firewall", { countries: [...chosen] }), 400);
+        };
+        const ctry = h("div.countries" + (geoReady ? "" : ".off"), { "data-k": "ctry" },
+          names.length ? names.map(([code, name]) => h("label.check", { "data-key": code }, h("input", { type: "checkbox", disabled: !can("admin"), checked: chosen.has(code), value: code, onchange: (e) => toggleCountry(code, e.target.checked) }), name))
+            : h("p.empty", "No countries match your filter."));
+        const geoBar = h("div.v3-geo-bar",
+          searchBox("geo-q", geoQ, (v) => { geoQ = v; refresh(); }, "Search 240+ countries…"),
+          h("button.chip" + (geoOnly ? ".on" : ""), { type: "button", onclick: () => { geoOnly = !geoOnly; refresh(); } }, "Selected only (" + chosen.size + ")"));
+        body = (getLayout() === "v3" && !geoReady)
+          ? h("div.body.two",
+              h("div.col", { "data-k": "fw-geo-side" },
+                panel("About Geo-Blocking", null,
+                  h("p.notice", "Country blocking needs the location database. ", h("a", { href: "/settings/general#geo" }, "Turn It On in Settings → Time and Location"), "."),
+                  geoJobLine(d.geo_job))))
+          : h("div.body.two",
+              h("div.col", { "data-k": "fw-geo" }, grow(panel("Countries", geoReady && can("admin") ? h("span.mute", chosen.size + " blocked · changes apply as you tick") : null, geoBar, h("div.fillin", ctry)))),
+              h("div.col", { "data-k": "fw-geo-side" },
+                panel("About Geo-Blocking", null,
+                  geoReady ? h("div", h("p.hint", "Traffic to and from ticked countries is stopped, both ways. Trusted devices skip this. " + chosen.size + " ticked."), h("p.notice", "Big sites use servers in many countries. If something breaks after ticking, check the Troubleshooter.")) : h("p.notice", "Country blocking needs the location database. ", h("a", { href: "/settings/general#geo" }, "Turn It On in Settings → Time and Location"), "."),
+                  geoJobLine(d.geo_job))));
       } else if (view === "white") {
         body = h("div.body.two",
           h("div.col", { "data-k": "fw-white" }, listPanel("white", "Whitelist", "Always let these through.", d.white)),

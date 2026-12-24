@@ -131,7 +131,7 @@
   }
 
   const routerOn = (st) => !!(st && st.modules && st.modules.router && st.modules.router.on);
-  const ROUTER_SUBS = [["/router", "Overview"], ["/router/wan", "WAN"], ["/router/dhcp", "DHCP"], ["/router/vlans", "VLANs"], ["/router/forwards", "Port Forwards"], ["/router/vpn", "VPN"], ["/router/qos", "QoS"]];
+  const ROUTER_SUBS = [["/router", "Overview"], ["/router/wan", "WAN"], ["/router/dualwan", "Dual-WAN"], ["/router/dhcp", "DHCP"], ["/router/vlans", "VLANs"], ["/router/forwards", "Port Forwards"], ["/router/vpn", "VPN"], ["/router/qos", "QoS"]];
   const mbps = (bps) => { const n = Number(bps) || 0; return n >= 1e9 ? (n / 1e9).toFixed(n < 1e10 ? 1 : 0) + " Gb/s" : n >= 1e6 ? Math.round(n / 1e6) + " Mb/s" : n >= 1e3 ? Math.round(n / 1e3) + " kb/s" : n > 0 ? Math.round(n) + " b/s" : "0 Mb/s"; };
   const atTime = (t) => when(t).replace(/^Today /, "");
   const linkSpeed = (m) => m >= 1000 ? (m / 1000) + " Gb/s" : m + " Mb/s";

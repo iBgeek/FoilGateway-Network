@@ -22,7 +22,13 @@ impl App {
         let installed = [format!("{dir}/users.json"), format!("{dir}/capture.db")].iter().any(|p| std::path::Path::new(p).exists());
         let log = Log::open(&format!("{dir}/capture.db")).unwrap_or_else(|e| {
             eprintln!("{e}; logging to memory only");
-            Log::open(":memory:").unwrap()
+            match Log::open(":memory:") {
+                Ok(l) => l,
+                Err(e) => {
+                    eprintln!("foilgw: cannot open in-memory capture log: {e}");
+                    std::process::exit(1);
+                }
+            }
         });
         crate::startup("log database opened");
         *mutex(&crate::bridge::FIXED) = Config::load(conf_path).ok().and_then(|c| c.fixed);

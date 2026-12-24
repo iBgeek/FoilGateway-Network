@@ -231,8 +231,8 @@ pub fn nft(r: &RouterCfg, uplink: &str, closed_tcp: &[u16]) -> String {
     let q = |n: &str| format!("\"{n}\"");
     let mut fwd = String::new();
     for f in ids(r) {
-        let fi = iface_of(r, f).unwrap();
-        let tos = ids(r).into_iter().filter(|t| *t != f).map(|t| (t.to_string(), iface_of(r, t).unwrap())).chain(std::iter::once((WAN.to_string(), uplink.to_string())));
+        let Some(fi) = iface_of(r, f) else { continue; };
+        let tos = ids(r).into_iter().filter(|t| *t != f).filter_map(|t| iface_of(r, t).map(|i| (t.to_string(), i))).chain(std::iter::once((WAN.to_string(), uplink.to_string())));
         for (t, ti) in tos {
             match reach(r, f, &t) {
                 Reach::Allowed => {}

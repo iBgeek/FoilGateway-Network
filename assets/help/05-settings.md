@@ -45,6 +45,14 @@ If the drive is unplugged later, FoilGateway falls back to internal storage and 
 2. Pick a schedule (**Daily**, **Weekly**, or **Custom**), time of day, and how many **Backups to Keep**.
 3. Click **Save**.
 
+### Rotating Auto-Snapshots
+
+FoilGateway automatically keeps rotating configuration snapshots whenever settings change, so you can undo a bad change in one click:
+
+- Open **Settings → Security → Storage & Backups** (or **Settings → Storage and Backups** in Classic v2).
+- Under **Automatic Snapshots**, see the timestamp and summary of each saved snapshot.
+- Click **Restore** on any snapshot to roll your settings back cleanly with the usual safety countdown.
+
 ### Manual Backups and Restore
 
 - Click **Back Up Now** to create a backup immediately.
@@ -72,7 +80,10 @@ Use **Edit**, **New Secret**, or **Remove** on any destination. Check **Recent S
 
 ## View
 
-Go to **Settings → View** to turn individual Dashboard status cards on or off.
+Go to **Settings → System → View** (or **Settings → View** in Classic v2) to:
+
+- **Switch Layouts (New v3 vs Classic v2)** - Pick **New v3 Layout** (dark-mode shell, slim top status strip, grouped sub-tabs, and mobile slide-out menu) or **Classic v2 Layout** (original sidebar navigation). Every new v3 feature—including Dual-WAN, Quick Find (Ctrl+K), Quick Help, One-Click Self-Heal, Rotating Auto-Snapshots, Encrypted Backups, and Live Streaming Updates—works in both layouts. Your choice is saved immediately in your browser.
+- **Dashboard Cards** - Turn individual Dashboard status cards on or off (saved on the gateway for every browser).
 
 ## Modules
 
@@ -87,7 +98,7 @@ Go to **Settings → Setup** to:
 
 - **Run Setup Again** - Type `YES` to re-run the initial setup wizard (keeps users and API keys).
 - **Restart FoilGateway** - Restarts the gateway service.
-- **Download Backup / Restore** - Save a settings backup file or restore one from your computer.
+- **Passphrase-Encrypted Backup & Restore** - Save all ports, safety, firewall settings, lists, and device rules in one file. Enter a passphrase of at least 8 characters before clicking **Download Backup** to protect the file with Argon2id + AES-256-GCM encryption (or leave the passphrase blank for a plain backup). When restoring an encrypted backup, FoilGateway asks for the same passphrase before applying your settings. Admin accounts and web passwords are never included in backup files.
 - **Roll Back** - Return to the previous software version when available.
 
 ## Updates
@@ -95,7 +106,7 @@ Go to **Settings → Setup** to:
 Go to **Settings → Updates** to check for and install new releases from GitHub.
 
 - **Check Now** - Checks GitHub immediately for a newer release.
-- **Install Update** - Downloads, verifies the signature, installs, and restarts FoilGateway. Sign in within 10 minutes after restarting; if nobody signs in, FoilGateway rolls back automatically.
+- **Secure Signed Updates & Pre-Install Self-Test** - Clicking **Install Update** downloads the release over HTTPS, verifies its cryptographic signature against FoilGateway's publisher key, and runs an automatic pre-install self-test on the new binary before restarting. Sign in within 10 minutes after restarting; if nobody signs in or the new version cannot start, FoilGateway rolls back to your previous version automatically.
 - **Roll Back To Previous Version** - Restores the previous version and restarts.
 
 If you ever need to update manually over SSH (keeps all settings):

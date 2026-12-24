@@ -130,7 +130,24 @@ pub(super) fn handle(app: &Arc<App>, tls: Arc<rustls::ServerConfig>, tcp: TcpStr
         served += 1;
         let keep = keep_open(&method, path, &version, headers.get("connection").map(|s| s.as_str())) && served < MAX_PER_CONN && room_to_idle(&ip);
         let req = Req { method, path: path.to_string(), query, headers, body, ip: ip.clone(), local: local.clone(), local_port };
-        let r = route(app, &req);
+        let r = if req.method == "GET" && req.path == "/api/events" {
+            match auth_for_sse(app, &req) {
+                Ok(user) => {
+                    if let Some(_guard) = health::acquire_sse_slot() {
+                        s.sock.set_write_timeout(Some(Duration::from_secs(10))).ok();
+                        let _ = health::stream_events_http(app, &user, &mut s);
+                        s.conn.send_close_notify();
+                        let _ = s.flush();
+                        return Ok(());
+                    } else {
+                        resp(429, "application/json", json!({"error": "Too many live event streams are open."}).to_string())
+                    }
+                }
+                Err(e) => e,
+            }
+        } else {
+            route(app, &req)
+        };
         let reason = match r.status {
             200 => "OK",
             303 => "See Other",
@@ -259,7 +276,7 @@ pub(super) fn spa_page(path: &str) -> Option<Resp> {
         "/devices" => page("devices", "Devices"),
         "/devices/troubleshoot" => page("devices", "Troubleshooter"),
         "/firewall" | "/firewall/audit" | "/firewall/geo" | "/firewall/white" | "/firewall/black"
-        | "/firewall/rules" | "/firewall/mode" | "/firewall/presets" | "/firewall/hardening"
+        | "/firewall/rules" | "/firewall/telemetry" | "/firewall/mode" | "/firewall/presets" | "/firewall/hardening"
         | "/firewall/other" | "/firewall/coach" => {
             let title = match path {
                 "/firewall/audit" => "Audit",
@@ -267,6 +284,7 @@ pub(super) fn spa_page(path: &str) -> Option<Resp> {
                 "/firewall/white" => "Whitelist",
                 "/firewall/black" => "Blacklist",
                 "/firewall/rules" => "Rules as loaded",
+                "/firewall/telemetry" => "Telemetry blocking",
                 "/firewall/mode" => "Protection Mode",
                 "/firewall/presets" => "Protection Levels",
                 "/firewall/hardening" => "Hardening",
@@ -288,7 +306,7 @@ pub(super) fn spa_page(path: &str) -> Option<Resp> {
         "/settings/setup" => page("settings", "Setup"),
         "/settings/certs" => page("settings", "Certificates"),
         "/settings/view" => page("settings", "View"),
-        "/settings/updates" => page("settings", "Updates"),
+        "/settings/updates" | "/updates" => page("settings", "Updates"),
         "/settings/help" => page("settings", "Help"),
         "/settings/about" => page("settings", "About"),
         "/settings/modules" => page("settings", "Modules"),
@@ -300,6 +318,7 @@ pub(super) fn spa_page(path: &str) -> Option<Resp> {
         "/router/forwards" => page("router", "Router Port Forwards"),
         "/router/vpn" => page("router", "Router VPN"),
         "/router/qos" => page("router", "Router QoS"),
+        "/router/dualwan" => page("router", "Router Dual-WAN Failover"),
         "/dns" => page("dns", "DNS"),
         "/dns/log" => page("dns", "DNS Query Log"),
         "/dns/lists" => page("dns", "DNS Blocklists"),

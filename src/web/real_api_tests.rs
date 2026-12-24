@@ -317,6 +317,64 @@ fn telemetry_panel_lists_blocks_and_allow_exceptions_can_be_added_and_removed() 
     assert_eq!(v["range"],"24h");
     std::fs::remove_dir_all(&a.dir).unwrap();
 }
+
+#[test]
+fn telemetry_breakdown_groups_categories_uses_pdns_and_dedups_dns() {
+    let a = app();
+    let token = a.auth.login("tester", "local-fixture-password", "127.0.0.1").unwrap();
+    let tv_mac = "aa:bb:cc:dd:ee:11";
+    let cam_mac = "aa:bb:cc:dd:ee:22";
+    let pc_mac = "aa:bb:cc:dd:ee:33";
+    {
+        let mut p = read_lock(&a.policy).clone();
+        p.telemetry_all = true;
+        p.devices.insert(tv_mac.into(), crate::policy::Device { name: "Living Room TV".into(), ..Default::default() });
+        p.devices.insert(cam_mac.into(), crate::policy::Device { name: "Driveway Camera".into(), ip: "10.10.10.55".into(), ..Default::default() });
+        p.devices.insert(pc_mac.into(), crate::policy::Device { name: "CaptainsChair".into(), ..Default::default() });
+        *write_lock(&a.policy) = p;
+    }
+    let now = crate::caplog::now();
+    let call = |path: &str| {
+        let mut r = req("GET", &token, "");
+        r.path = path.split('?').next().unwrap().into();
+        if let Some((_, q)) = path.split_once('?') {
+            for kv in q.split('&') {
+                if let Some((k, v)) = kv.split_once('=') {
+                    r.query.insert(k.into(), v.into());
+                }
+            }
+        }
+        let g = route(&a, &r);
+        (g.status, serde_json::from_slice::<Value>(&g.body).unwrap_or(Value::Null))
+    };
+    let (st0, v0) = call("/api/firewall/telemetry?range=24h");
+    assert_eq!(st0, 200);
+    assert_eq!(v0["categories"].as_array().unwrap().len(), 0);
+    let m_tv = crate::caplog::Meta { reason: "telemetry".into(), remote: "203.0.113.10".into(), proto: "tcp".into(), port: 443, dir: "out".into(), domain: "metrics.smarttv-vendor.net".into(), outcome: "dropped".into() };
+    for _ in 0..3 {
+        a.log.add_block("block", tv_mac, "tv telemetry", now - 30, 0, &m_tv);
+    }
+    mutex(&a.pdns).record(
+        crate::pdns::parse_mac(pc_mac).unwrap(),
+        &crate::pdns::Answer { name: "v10.events.data.vendor.com".into(), ips: vec![("20.42.65.92".parse().unwrap(), 300)] },
+        now,
+    );
+    let m_pc = crate::caplog::Meta { reason: "telemetry".into(), remote: "20.42.65.92".into(), proto: "tcp".into(), port: 443, dir: "out".into(), domain: String::new(), outcome: "dropped".into() };
+    a.log.add_block("block", pc_mac, "pc telemetry", now - 20, 0, &m_pc);
+    a.dns.qlog.add(&crate::dnsmod::qlog::Row { t: now - 15, ip: "10.10.10.55".into(), mac: cam_mac.into(), domain: "telemetry.cam-cloud.io".into(), qtype: "A".into(), result: "blocked".into(), why: "Telemetry list".into(), ms: 1 });
+    a.dns.qlog.add(&crate::dnsmod::qlog::Row { t: now - 10, ip: "10.10.10.11".into(), mac: tv_mac.into(), domain: "metrics.smarttv-vendor.net".into(), qtype: "A".into(), result: "blocked".into(), why: "Telemetry list".into(), ms: 1 });
+    let (st, v) = call("/api/firewall/telemetry?range=24h");
+    assert_eq!(st, 200, "{v}");
+    let cats = v["categories"].as_array().unwrap();
+    assert_eq!(cats.len(), 3, "{v}");
+    assert_eq!(cats[0]["title"], "Smart TV Analytics");
+    assert_eq!(cats[0]["blocked"], 3);
+    assert_eq!(cats[0]["entries"][0]["device"], "Living Room TV");
+    assert_eq!(cats[0]["entries"][0]["target"], "metrics.smarttv-vendor.net:443");
+    assert!(cats.iter().any(|c| c["title"] == "OS Diagnostics" && c["entries"][0]["target"] == "v10.events.data.vendor.com:443" && c["entries"][0]["device"] == "CaptainsChair"), "{v}");
+    assert!(cats.iter().any(|c| c["title"] == "Camera & IoT Telemetry" && c["entries"][0]["target"] == "telemetry.cam-cloud.io" && c["entries"][0]["device"] == "Driveway Camera"), "{v}");
+    std::fs::remove_dir_all(&a.dir).unwrap();
+}
 #[test]
 fn a_timed_rules_build_right_after_another_is_skipped_but_changes_still_build_at_once() {
     let a=app();

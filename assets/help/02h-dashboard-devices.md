@@ -12,6 +12,10 @@ The **Dashboard** gives a live overview of your gateway:
 - **System & Traffic Cards** - Shows uptime, WAN/LAN link state, live throughput, and blocked counts.
 - **Alerts** - Lists active warnings (such as blocked port scans, failed updates, link drops, or high resource use). Click an alert to inspect or dismiss it.
 - **Connections** - Shows currently open network connections with **Device**, **Remote**, **Proto**, **Country**, and **Bytes**.
+- **Live Streaming Updates** - Status, device counts, DNS activity, and the Capture Log update automatically in real time as events happen, with no manual refresh needed.
+- **Health Report & One-Click Self-Heal** - The System Health card at the top of the Dashboard shows a live health score and individual checks (firewall rules, DNS, network links, and system services). Click **Health Checks** to inspect each check, or click **Run Self-Heal** to automatically fix common snags (such as reloading firewall rules, restarting a stalled service, or refreshing link state) and show a clear summary of what was checked and fixed.
+- **Quick Find (Ctrl+K)** - Press **Ctrl+K** (or click **Find** at the top right of any screen) from either the New v3 or Classic v2 layout to jump straight to any screen, setting, or help topic without hunting through menus.
+- **Quick Help Drawer** - Click **Help** at the top right of any screen to search and read every help chapter right beside your current page, or open the full Help view or standalone offline manual.
 
 ## Devices
 

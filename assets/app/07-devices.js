@@ -21,6 +21,7 @@
       ROUTER_MOD && v.router ? routerDevSects(v, set, canAct) : null,
       h("div.sect", h("h4", "Telemetry"),
         h("div.seg.choice", [["follow", "Follow Firewall"], ["on", "Always Block"], ["off", "Never Block"]].map(([m, l]) => h("button" + ((v.telemetry_mode || (v.telemetry ? "on" : "follow")) === m ? ".on" : ""), { disabled: !canAct, onclick: () => set({ telemetry_mode: m }) }, l))),
+        h("div.row", { style: "margin-top:8px" }, h("a.btn.small.quiet", { href: "/firewall/telemetry?device=" + encodeURIComponent(v.mac) }, "View Blocked Telemetry for " + v.label)),
         h("p.hint", "Stops usage and tracking phone-home. The device usually keeps working. Follow Firewall uses Block All Telemetry in Firewall; Never Block keeps this device out of it.")),
       DNS_MOD && v.dns_lists ? h("div.sect", h("h4", "DNS Blocklists"),
         v.dns_lists.map((l) => h("label.check", h("input", { type: "checkbox", disabled: !canAct, checked: l.on, onchange: (e) => set({ dns_lists: v.dns_lists.filter((x) => x.id === l.id ? e.target.checked : x.on).map((x) => x.id) }) }), l.name)),
@@ -40,7 +41,7 @@
         h("p.hint", can("admin") ? "Forget removes its name and settings. Block All cuts it off until you change the Policy." : canAct ? "Block All cuts it off until you change the Policy." : "This user can view this device but not change it."),
         h("div.row",
           h("button.danger", { perm: "device_actions", onclick: () => policyAsk(v.mac, v.label, "block", set) }, "Block All"),
-          h("button.danger", { perm: "admin", onclick: () => { if (confirm("Forget " + v.label + "? It shows up as new next time and loses its settings.")) set({ forget: true }).then(() => { selected = ""; }); } }, "Forget This Device"))], "more"));
+          h("button.danger", { perm: "admin", onclick: () => ask("Forget " + v.label + "?", "It will show up as a new device next time it connects and lose its custom settings.", "Forget Device", () => set({ forget: true }).then(() => { selected = ""; }), true) }, "Forget This Device"))], "more"));
   }
 
   function devices() {

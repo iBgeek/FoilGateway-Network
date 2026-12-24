@@ -42,6 +42,14 @@ Go to **Firewall → Hardening** to turn individual protections on or off:
 - **Deeper Detection** - Watches forwarded TCP traffic for port sweeps, repeated failed connections, and network scans, and raises alerts when seen. Check the **Observation** line under the switch to verify it is watching.
 - **New Devices** - Sets the starting policy for newly seen devices: **Normal** or **Local Network Only**.
 
+## Telemetry Blocking
+
+Go to **Firewall → Telemetry** to manage universal telemetry blocking and inspect live blocked tracking traffic:
+
+- **Block All Telemetry (Universal)** - Turns tracking and telemetry blocking on or off across every device while keeping shared sign-in and required services working. You can still override individual devices to **Block** or **Allow** on the same page or under **Devices**.
+- **Live Blocked Telemetry cards** - Groups real blocked telemetry into plain-language categories (**Smart TV Analytics**, **Camera & IoT Telemetry**, **OS Diagnostics**, **GPU & Driver Telemetry**, **App & Ad Beacons**, and **Vendor Telemetry**). Each card shows the total blocked count, the top `Device → domain:port` target, and a plain-language **Why** explanation, with a **Show more** button when a category has multiple devices or domains.
+- **Time range & filters** - Switch between **Last Hour**, **24 Hours**, and **7 Days**, search by device, domain, IP, or category, and click **Allow** on any entry if you want an exception.
+
 ## Other Traffic
 
 Go to **Firewall → Other Traffic** to see non-IP network traffic (such as LLDP, Spanning Tree, 802.1X, or Wake-on-LAN).

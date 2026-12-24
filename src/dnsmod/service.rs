@@ -87,7 +87,13 @@ impl Dns {
         let _ = std::fs::create_dir_all(format!("{dir}/lists"));
         let qlog = QLog::open(&format!("{dir}/queries.db")).unwrap_or_else(|e| {
             eprintln!("foilgw: DNS query log unavailable ({e}), keeping it in memory");
-            QLog::open(":memory:").expect("in-memory query log")
+            match QLog::open(":memory:") {
+                Ok(q) => q,
+                Err(e) => {
+                    eprintln!("foilgw: cannot open in-memory DNS query log: {e}");
+                    std::process::exit(1);
+                }
+            }
         });
         let qlog = Arc::new(qlog);
         let (tx, rx) = std::sync::mpsc::sync_channel(LOG_QUEUE);

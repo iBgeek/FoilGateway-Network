@@ -113,7 +113,7 @@ fn attrs(mut b: &[u8]) -> Vec<(u16, &[u8])> {
 }
 
 fn u64_of(d: &[u8]) -> u64 {
-    d.get(..8).map(|x| u64::from_ne_bytes(x.try_into().unwrap())).unwrap_or(0)
+    d.get(..8).and_then(|x| x.try_into().ok()).map(u64::from_ne_bytes).unwrap_or(0)
 }
 
 fn endpoint(d: &[u8]) -> Option<std::net::SocketAddr> {
@@ -202,9 +202,9 @@ fn talk(s: &Sock, m: &[u8], seq: u32) -> io::Result<Vec<Vec<u8>>> {
         }
         let mut b = &buf[..n as usize];
         while b.len() >= 16 {
-            let len = u32::from_ne_bytes(b[0..4].try_into().unwrap()) as usize;
+            let len = u32::from_ne_bytes([b[0], b[1], b[2], b[3]]) as usize;
             let t = u16::from_ne_bytes([b[4], b[5]]);
-            let rseq = u32::from_ne_bytes(b[8..12].try_into().unwrap());
+            let rseq = u32::from_ne_bytes([b[8], b[9], b[10], b[11]]);
             if len < 16 || len > b.len() {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "bad netlink reply"));
             }
@@ -212,7 +212,7 @@ fn talk(s: &Sock, m: &[u8], seq: u32) -> io::Result<Vec<Vec<u8>>> {
                 match t {
                     2 if len < 20 => return Err(io::Error::new(io::ErrorKind::InvalidData, "short netlink error reply")),
                     2 => {
-                        let e = i32::from_ne_bytes(b[16..20].try_into().unwrap());
+                        let e = i32::from_ne_bytes([b[16], b[17], b[18], b[19]]);
                         return if e == 0 { Ok(out) } else { Err(io::Error::from_raw_os_error(-e)) };
                     }
                     3 => return Ok(out),

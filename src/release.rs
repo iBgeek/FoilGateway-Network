@@ -146,10 +146,9 @@ fn install_web(from: Option<&Path>) -> Result<(), String> {
                 copy_dir(src, &tmp)?;
             } else {
                 fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
-                let ok = stays_inside(src) && Command::new("tar").arg("xzf").arg(src).arg("-C").arg(&tmp).status().map(|s| s.success()).unwrap_or(false);
-                if !ok {
+                if let Err(e) = unpack_safe_tar_gz(src, &tmp) {
                     rm(&tmp);
-                    return Err(format!("couldn't unpack {}", src.display()));
+                    return Err(format!("couldn't unpack {}: {e}", src.display()));
                 }
             }
             if let Some(p) = web.parent() {
@@ -169,10 +168,153 @@ fn install_web(from: Option<&Path>) -> Result<(), String> {
     Ok(())
 }
 
-fn stays_inside(archive: &Path) -> bool {
-    let Ok(out) = Command::new("tar").arg("tzf").arg(archive).output() else { return false };
-    out.status.success() && String::from_utf8_lossy(&out.stdout).lines().all(|m| !m.starts_with('/') && !Path::new(m).components().any(|c| c == std::path::Component::ParentDir))
+
+pub fn verify_embedded_pubkey() -> bool {
+    crate::updater::has_valid_release_pubkey()
 }
+
+fn parse_octal(field: &[u8]) -> Option<u64> {
+    let s = std::str::from_utf8(field).ok()?.trim_matches(|c: char| c == '\0' || c.is_ascii_whitespace());
+    if s.is_empty() {
+        return Some(0);
+    }
+    u64::from_str_radix(s, 8).ok()
+}
+
+fn clean_tar_path(raw: &str) -> Result<PathBuf, String> {
+    if raw.is_empty() || raw.contains('\0') || raw.starts_with('/') {
+        return Err(format!("unsafe archive path: {raw}"));
+    }
+    let p = Path::new(raw);
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            std::path::Component::CurDir => {}
+            std::path::Component::Normal(seg) => out.push(seg),
+            std::path::Component::ParentDir | std::path::Component::RootDir | std::path::Component::Prefix(_) => {
+                return Err(format!("unsafe archive path traversal: {raw}"));
+            }
+        }
+    }
+    Ok(out)
+}
+
+
+fn stays_inside(archive: &Path) -> bool {
+    let dir = std::env::temp_dir().join(format!("fg-tarcheck-{}-{}", std::process::id(), crate::auth::token()));
+    let _ = fs::create_dir_all(&dir);
+    let ok = unpack_safe_tar_gz(archive, &dir).is_ok();
+    let _ = fs::remove_dir_all(&dir);
+    ok
+}
+
+pub(crate) fn unpack_safe_tar_gz(archive: &Path, dst: &Path) -> Result<(), String> {
+    use std::io::{Read, Write};
+    const MAX_TOTAL: u64 = 64 * 1024 * 1024;
+    let file = fs::File::open(archive).map_err(|e| format!("{}: {e}", archive.display()))?;
+    let mut gz = flate2::read::GzDecoder::new(file);
+    let mut header = [0u8; 512];
+    let mut total = 0u64;
+    let mut long_name: Option<String> = None;
+    loop {
+        let mut read_n = 0usize;
+        while read_n < 512 {
+            let n = gz.read(&mut header[read_n..]).map_err(|e| format!("tar read: {e}"))?;
+            if n == 0 {
+                if read_n == 0 {
+                    return Ok(());
+                }
+                return Err("truncated tar header".into());
+            }
+            read_n += n;
+        }
+        if header.iter().all(|&b| b == 0) {
+            return Ok(());
+        }
+        let size = parse_octal(&header[124..136]).ok_or_else(|| "invalid tar entry size".to_string())?;
+        let typeflag = header[156];
+        let name_end = header[..100].iter().position(|&b| b == 0).unwrap_or(100);
+        let base_name = std::str::from_utf8(&header[..name_end]).map_err(|_| "non-utf8 tar entry name".to_string())?;
+        let prefix_end = header[345..500].iter().position(|&b| b == 0).unwrap_or(155);
+        let prefix = std::str::from_utf8(&header[345..345 + prefix_end]).unwrap_or("");
+        let raw_name = match long_name.take() {
+            Some(ln) => ln,
+            None if !prefix.is_empty() => format!("{prefix}/{base_name}"),
+            None => base_name.to_string(),
+        };
+        let padded = (size + 511) & !511;
+        let skip = padded - size;
+        match typeflag {
+            b'L' => {
+                if size > 8192 {
+                    return Err("tar long name too large".into());
+                }
+                let mut buf = vec![0u8; size as usize];
+                gz.read_exact(&mut buf).map_err(|e| format!("tar long name: {e}"))?;
+                if skip > 0 {
+                    let mut pad = vec![0u8; skip as usize];
+                    gz.read_exact(&mut pad).map_err(|e| format!("tar pad: {e}"))?;
+                }
+                let s = String::from_utf8(buf).map_err(|_| "non-utf8 tar long name".to_string())?;
+                long_name = Some(s.trim_end_matches('\0').to_string());
+                continue;
+            }
+            b'x' | b'g' => {
+                if size > 65536 {
+                    return Err("tar pax header too large".into());
+                }
+                let mut buf = vec![0u8; padded as usize];
+                gz.read_exact(&mut buf).map_err(|e| format!("tar pax: {e}"))?;
+                continue;
+            }
+            b'1' | b'2' | b'3' | b'4' | b'6' => {
+                return Err(format!("refusing unsafe tar entry type for {raw_name}"));
+            }
+            b'5' => {
+                let rel = clean_tar_path(&raw_name)?;
+                if !rel.as_os_str().is_empty() {
+                    fs::create_dir_all(dst.join(&rel)).map_err(|e| format!("{}: {e}", rel.display()))?;
+                }
+                if padded > 0 {
+                    let mut pad = vec![0u8; padded as usize];
+                    gz.read_exact(&mut pad).map_err(|e| format!("tar dir pad: {e}"))?;
+                }
+            }
+            b'0' | 0 => {
+                total = total.saturating_add(size);
+                if total > MAX_TOTAL {
+                    return Err("archive exceeds maximum unpacked size".into());
+                }
+                let rel = clean_tar_path(&raw_name)?;
+                if rel.as_os_str().is_empty() {
+                    return Err("empty tar file path".into());
+                }
+                let target = dst.join(&rel);
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+                }
+                let mut out = fs::File::create(&target).map_err(|e| format!("{}: {e}", target.display()))?;
+                let mut left = size;
+                let mut buf = [0u8; 8192];
+                while left > 0 {
+                    let take = left.min(buf.len() as u64) as usize;
+                    gz.read_exact(&mut buf[..take]).map_err(|e| format!("tar data: {e}"))?;
+                    out.write_all(&buf[..take]).map_err(|e| format!("{}: {e}", target.display()))?;
+                    left -= take as u64;
+                }
+                out.sync_all().map_err(|e| format!("{}: {e}", target.display()))?;
+                if skip > 0 {
+                    let mut pad = [0u8; 512];
+                    gz.read_exact(&mut pad[..skip as usize]).map_err(|e| format!("tar pad: {e}"))?;
+                }
+            }
+            _ => {
+                return Err(format!("unsupported tar entry type for {raw_name}"));
+            }
+        }
+    }
+}
+
 
 fn snapshot_settings(state: &Path, conf: &Path, out: &Path) -> Result<(), String> {
     fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;

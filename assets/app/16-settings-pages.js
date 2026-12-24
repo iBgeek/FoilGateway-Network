@@ -6,17 +6,17 @@
               portPicker(d.ports, picked.lan, picked.wan, (n, r) => { pickRole(picked, n, r); refresh(); }, null, !unlocked, ROUTER_MOD ? picked.wan2 : undefined),
               h("div.row", { style: "margin-top:10px" }, h("button", { onclick: savePorts }, "Save Ports"))),
         address: () => (ROUTER_MOD || c.address_used === false)
-          ? panel("Gateway address", null,
+          ? (getLayout() === "v3" ? null : panel("Gateway address", null,
               h("div.notice.calm", h("b", "Off while Router is on. "), "The gateway now uses its router LAN IP" + (c.router_lan_ip ? " (" + c.router_lan_ip + ")" : "") + (c.router_dns_ip && c.router_dns_ip !== c.router_lan_ip ? " and its DNS address (" + c.router_dns_ip + ")" : "") + ". These settings are used again if Router is turned off. ", xlink("/router/dhcp", "Router LAN settings")),
               h("div.locked", { "aria-disabled": "true" },
                 h("label.check", h("input", { type: "radio", name: "ipm", disabled: true }), "From the router (DHCP)"),
                 h("label.check", h("input", { type: "radio", name: "ipm", disabled: true }), "Fixed address"),
                 h("div.fixed", ["Address", "Mask", "Gateway", "DNS servers"].map((t) => h("div", h("label", t), h("input", { value: "", disabled: true })))),
-                h("div.row", { style: "margin-top:10px" }, h("button", { disabled: true }, "Save address"))))
+                h("div.row", { style: "margin-top:10px" }, h("button", { disabled: true }, "Save address")))))
           : panel("Gateway address", null, h("p.hint", "The gateway's own address on your network. Now: " + ((d.bridge_ips || []).join(", ") || "none") + ". A fixed address needs a gateway. Saving one moves this page to the new address, where you sign in to keep it; if nobody does, the old address comes back when the countdown ends."),
               h("label.check", h("input", { type: "radio", name: "ipm", checked: addr.mode === "dhcp", onchange: () => { addr.mode = "dhcp"; refresh(); } }), "From the router (DHCP)"),
               h("label.check", h("input", { type: "radio", name: "ipm", checked: addr.mode === "fixed", onchange: () => { addr.mode = "fixed"; refresh(); } }), "Fixed address"),
-              h("div.fixed", fld("ip", "Address", "10.10.10.5"), fld("mask", "Mask", "255.255.255.0"), fld("gateway", "Gateway", "10.10.10.1"), fld("dns", "DNS servers", "10.10.10.1, 9.9.9.9")),
+              (getLayout() === "v3" && addr.mode !== "fixed") ? null : h("div.fixed", fld("ip", "Address", "10.10.10.5"), fld("mask", "Mask", "255.255.255.0"), fld("gateway", "Gateway", "10.10.10.1"), (getLayout() === "v3" && dnsMod) ? null : fld("dns", "DNS servers", "10.10.10.1, 9.9.9.9")),
               h("div.row", { style: "margin-top:10px" }, h("button", { onclick: saveAddr }, "Save address"))),
         safety: () => panel("Management safety", null, h("p.hint", "Add at least the computer you’re using now. It can always open this page and SSH, whatever else you change later  -  but it does not get a free pass to the internet. Ports: " + (c.safety_ports || []).join(", ") + "."),
               h("label.check", safeOn, "Safety on"), h("label", "Always-allowed computers (IPv4 or IPv6 addresses, comma separated)"), h("div.row", hosts),
@@ -64,25 +64,53 @@
               h("label", "Keep lines for (days)"), h("div.row", keep, h("button", { onclick: () => saveDays(false) }, "Save")),
               h("label", "Download"), h("div.row", h("a.btn.quiet", { href: "/api/log.txt" }, "Everything"), "or from", lf, "to", lt,
                 h("button.quiet", { onclick: () => { location.href = "/api/log.txt?" + new URLSearchParams({ from: lfv, to: ltv }); } }, "Download range"))),
-        backup: () => panel("Backup and Restore", null, h("p.hint", "Ports, safety, firewall settings, lists and devices in one file. Admins and passwords aren’t in it."),
-              h("div.row", h("a.btn.quiet", { href: "/api/backup" }, "Download Backup"), file, h("button", { onclick: async () => {
+        backup: () => {
+          const bPass = h("input", { type: "password", id: "backup-pass", placeholder: "Optional passphrase (8+ chars to encrypt)", autocomplete: "new-password", style: "max-width:290px" });
+          const dlEnc = async () => {
+            errBox.textContent = "";
+            const pw = bPass.value;
+            if (!pw) { location.href = "/api/backup"; return; }
+            if (pw.length < 8) { errBox.textContent = "Use a backup passphrase of at least 8 characters, or leave it blank for an unencrypted backup."; return; }
+            try {
+              const r = await fetch("/api/backup", { method: "POST", credentials: "same-origin", cache: "no-store", headers: { "X-FG": "1", "Content-Type": "application/json" }, body: JSON.stringify({ passphrase: pw }) });
+              if (!r.ok) { const ej = await r.json().catch(() => ({})); errBox.textContent = ej.error || "Could not create encrypted backup."; return; }
+              const blob = await r.blob();
+              const a = document.createElement("a");
+              a.href = URL.createObjectURL(blob);
+              a.download = "foilgateway-settings.enc.json";
+              a.click();
+              setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+              bPass.value = "";
+              announce("Encrypted backup downloaded.");
+            } catch (e) { errBox.textContent = e.message || "Could not download backup."; }
+          };
+          return panel("Backup and Restore", null, h("p.hint", "Ports, safety, firewall settings, lists and devices in one file. Admins and passwords aren’t in it. Add a passphrase to encrypt the backup with AES-256-GCM."),
+              h("div.row", { style: "flex-wrap:wrap;margin-bottom:8px" }, bPass, h("button.quiet", { type: "button", onclick: dlEnc }, "Download Backup")),
+              h("div.row", file, h("button", { onclick: async () => {
                 const f = file.files[0]; if (!f) return;
                 let j; try { j = JSON.parse(await f.text()); } catch (e) { errBox.textContent = "That file isn’t a backup."; return; }
                 const stamp = f.name || "the chosen file";
-                const go = h("button.danger", { onclick: () => { hideBox(); change("/api/restore", j).catch((e) => { errBox.textContent = e.message; }); } }, "Restore");
+                const rPass = j && j.encrypted ? h("input", { type: "password", placeholder: "Backup passphrase", autocomplete: "off" }) : null;
+                const go = h("button.danger", { onclick: () => {
+                  const payload = j && j.encrypted ? Object.assign({}, j, { passphrase: rPass ? rPass.value : "" }) : j;
+                  hideBox();
+                  change("/api/restore", payload).catch((e) => { errBox.textContent = e.message; });
+                } }, "Restore");
                 showBox(
                   h("h3", "Replace Your Settings?"),
                   h("p", "Settings go back to ", h("b", stamp), ". Anything changed since then is lost."),
                   h("ul.warn",
                     h("li", "Ports, safety, firewall, lists and device policies are replaced."),
                     h("li", "Admin accounts and passwords stay as they are.")),
+                  rPass ? [h("label", "Encrypted backup passphrase"), rPass] : null,
                   h("p.hint", "Download today’s settings first if you want a copy before they are replaced."),
                   helpLink(),
                   h("div.acts",
                     h("button.quiet", { onclick: hideBox }, "Cancel"),
                     h("a.btn.quiet", { href: "/api/backup" }, "Download Current First"),
                     go));
-              } }, "Restore"))),
+              } }, "Restore")));
+        },
         star: () => githubStarNote(),
         certs: () => {
           const day = (t) => t ? new Date(t * 1000).toLocaleDateString() : "no end date";
@@ -126,18 +154,29 @@
               h("h4", "Phones and tablets"),
               h("p.hint", "iPhone/iPad: open the .crt, install the profile in Settings, then turn it on under General > About > Certificate Trust Settings. Android: Settings > Security > Encryption & credentials > Install a certificate > CA certificate, and pick the .crt.")));
         },
-        view: () => panel("Dashboard cards", null, h("p.hint", "Pick which cards show along the top of the dashboard. This is saved on the gateway, so it's the same in every browser. Turning a card off also stops any measuring only that card needs."),
+        view: () => h("div",
+          panel("Interface Layout", h("span.pill.ok", getLayout() === "v3" ? "New v3" : "Classic v2"),
+            h("p.hint", "Switch anytime between the new FoilGateway v3 layout and the classic v2 layout. Saved in this browser immediately."),
+            h("div.v3-layout-pick",
+              h("button.v3-layout-opt" + (getLayout() === "v3" ? ".on" : ""), { id: "layout-opt-v3", type: "button", onclick: () => setLayout("v3") },
+                h("b", "New v3 Layout"),
+                h("span", "Streamlined dark-mode shell, slim top status strip, Ctrl+K Quick Find, grouped sub-tabs, and phone slide-out menu.")),
+              h("button.v3-layout-opt" + (getLayout() === "v2" ? ".on" : ""), { id: "layout-opt-v2", type: "button", onclick: () => setLayout("v2") },
+                h("b", "Classic v2 Layout"),
+                h("span", "Original FoilGateway v2 sidebar navigation and classic page banners.")))),
+          h("div", { style: "height:14px" }),
+          panel("Dashboard cards", null, h("p.hint", "Pick which cards show along the top of the dashboard. This is saved on the gateway, so it's the same in every browser. Turning a card off also stops any measuring only that card needs."),
               table(["Card", ""], CARDS.map((c) => {
                 const on = cardOn(d.status, c);
                 return h("tr", { "data-key": c.id }, h("td", c.label), h("td.num", h("div.seg.onoff", h("button" + (on ? ".on" : ""), { type: "button", "aria-pressed": String(on), onclick: () => on || run({ action: "card", id: c.id, on: true }) }, "On"), h("button" + (on ? "" : ".on"), { type: "button", "aria-pressed": String(!on), onclick: () => !on || run({ action: "card", id: c.id, on: false }) }, "Off"))));
-              }), "")),
+              }), ""))),
         setup: () => panel("Setup", null,
               h("p.hint", "Go through ports, the settings port and safety again. Admin accounts aren't changed."), h("button.quiet", { onclick: rerun }, "Run Setup Again"),
               h("div.ver", { id: "versions" }, h("div.ok", h("span.vl", "Active version:"), " " + d.release.current),
                 d.release.previous ? h("div.warn", h("span.vl", "Roll back version:"), " " + d.release.previous) : h("div.hint", "Nothing to roll back to yet. The current version is kept at the next update.")),
               h("p.hint", "Restart is only needed after an update, or if support asks. Roll back if this version misbehaves."),
               h("div.row.same", h("button.danger", { id: "restart", onclick: restartAsk }, "Restart"),
-                h("button.danger", { id: "rollback", disabled: !d.release.previous, title: d.release.previous ? "" : "No earlier version kept", onclick: () => rollbackAsk(d.release) }, "Roll back"))),
+                (getLayout() === "v3" && !d.release.previous) ? null : h("button.danger", { id: "rollback", disabled: !d.release.previous, title: d.release.previous ? "" : "No earlier version kept", onclick: () => rollbackAsk(d.release) }, "Roll back"))),
       };
       const TOPICS = {
         "/settings": [["ports", "address", "speed"], ["who", "ssh", "adminport", "safety"]],

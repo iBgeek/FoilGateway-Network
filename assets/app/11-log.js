@@ -71,7 +71,36 @@
             h("span", h("b", "device"), " · new or changed")),
           h("div.chips", chip("look", "Needs a Look"), chip("", "All"), chip("block", "Blocked"), chip("device", "Devices"), chip("alert", "Alerts"), chip("audit", "Audit"), chip("dhcp", "DHCP"), chip("setting", "Settings"), chip("download", "Downloads")),
           scroller("log", more, table(["Last", "First", "Kind", "Device", "What", "Count#", ""], d.rows.flatMap((r) => {
-            return [h("tr" + (r.id === focus ? ".sel" : ""), { "data-key": String(r.id) }, h("td", when(r.last)), h("td.mute", when(r.first)), h("td", r.kind), h("td", r.label || r.device || "-"), h("td", blockWhat(r, r.kind === "audit")), h("td.num", r.count), h("td", r.handled ? h("span.pill.handled", "handled") : ""))];
+            const openRow = () => {
+              const port = rowPort(r);
+              const facts = [
+                ["Category", r.kind || "event"],
+                ["Device", (r.label || r.device || "-") + (r.label && r.device && r.label !== r.device ? " (" + r.device + ")" : "")],
+                r.remote ? ["Remote Address", r.remote + (r.domain && r.domain !== r.remote ? " (" + r.domain + ")" : "")] : null,
+                port ? ["Port / Protocol", port.proto + " " + port.port] : null,
+                ["First Seen", when(r.first)],
+                ["Last Seen", when(r.last)],
+                ["Count", String(r.count || 1)],
+                r.handled ? ["Status", "Handled"] : null,
+              ].filter(Boolean);
+              const acts = actPanel(r);
+              openDrawer("Log Entry Details", [
+                h("div.panel", { style: "padding:12px" },
+                  h("b", { style: "display:block;margin-bottom:6px;color:var(--strong)" }, rowName(r)),
+                  h("div", blockWhat(r, r.kind === "audit"))),
+                h("dl.review", facts.flatMap(([k, v]) => [h("dt", k), h("dd", v)])),
+                acts || null,
+                h("div.row", { style: "flex-wrap:wrap" },
+                  r.device ? h("a.btn.small.quiet", { href: "/devices#" + r.device, onclick: () => closeDrawer() }, "Open Device") : null,
+                  r.remote ? h("button.small.quiet", { type: "button", onclick: () => { closeDrawer(); q = r.remote; limit = 200; refresh(); } }, "Filter by " + r.remote) : null)
+              ]);
+            };
+            return [h("tr.v3-clickable" + (r.id === focus ? ".sel" : ""), {
+              "data-key": String(r.id),
+              tabindex: "0",
+              onclick: openRow,
+              onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openRow(); } }
+            }, h("td", when(r.last)), h("td.mute", when(r.first)), h("td", r.kind), h("td", r.label || r.device || "-"), h("td", blockWhat(r, r.kind === "audit")), h("td.num", r.count), h("td", r.handled ? h("span.pill.handled", "handled") : ""))];
           }), "All good, nothing to do.")),
           shownOf(d.rows.length, d.total, "lines. The same thing on the same day is one line with a count")))));
       if (focus && !focused) {

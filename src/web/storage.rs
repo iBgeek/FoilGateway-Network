@@ -1,6 +1,101 @@
 use super::*;
 
-pub(super) fn restore_value(app: &Arc<App>, b: Value, user: &str) -> Resp {
+
+fn hex_encode(b: &[u8]) -> String {
+    let mut s = String::with_capacity(b.len() * 2);
+    for x in b {
+        use std::fmt::Write;
+        let _ = write!(&mut s, "{x:02x}");
+    }
+    s
+}
+
+fn hex_decode(s: &str) -> Result<Vec<u8>, String> {
+    if s.len() % 2 != 0 {
+        return Err("Invalid encrypted backup encoding.".into());
+    }
+    let mut out = Vec::with_capacity(s.len() / 2);
+    for i in (0..s.len()).step_by(2) {
+        let v = u8::from_str_radix(&s[i..i + 2], 16).map_err(|_| "Invalid encrypted backup encoding.".to_string())?;
+        out.push(v);
+    }
+    Ok(out)
+}
+
+pub(crate) fn encrypt_backup(plain: &str, passphrase: &str) -> Result<Value, String> {
+    if passphrase.chars().count() < 8 {
+        return Err("Use a backup passphrase of at least 8 characters.".into());
+    }
+    let mut salt = [0u8; 16];
+    let mut nonce_bytes = [0u8; 12];
+    getrandom::getrandom(&mut salt).map_err(|_| "Could not generate backup salt.".to_string())?;
+    getrandom::getrandom(&mut nonce_bytes).map_err(|_| "Could not generate backup nonce.".to_string())?;
+    let mut key = [0u8; 32];
+    argon2::Argon2::default()
+        .hash_password_into(passphrase.as_bytes(), &salt, &mut key)
+        .map_err(|_| "Could not derive backup encryption key.".to_string())?;
+    let unbound = ring::aead::UnboundKey::new(&ring::aead::AES_256_GCM, &key)
+        .map_err(|_| "Could not initialize backup cipher.".to_string())?;
+    let sealing = ring::aead::LessSafeKey::new(unbound);
+    let nonce = ring::aead::Nonce::assume_unique_for_key(nonce_bytes);
+    let mut buf = plain.as_bytes().to_vec();
+    sealing
+        .seal_in_place_append_tag(nonce, ring::aead::Aad::from(b"foilgw-backup-v1"), &mut buf)
+        .map_err(|_| "Could not encrypt backup.".to_string())?;
+    Ok(json!({
+        "encrypted": true,
+        "format": "foilgw-backup-v1",
+        "kdf": "argon2id",
+        "cipher": "aes-256-gcm",
+        "salt": hex_encode(&salt),
+        "nonce": hex_encode(&nonce_bytes),
+        "ciphertext": hex_encode(&buf)
+    }))
+}
+
+pub(crate) fn decrypt_backup(envelope: &Value, passphrase: &str) -> Result<Value, String> {
+    if passphrase.is_empty() {
+        return Err("Enter the passphrase to restore this encrypted backup.".into());
+    }
+    if envelope["format"].as_str() != Some("foilgw-backup-v1") {
+        return Err("Unsupported encrypted backup format.".into());
+    }
+    let salt = hex_decode(envelope["salt"].as_str().unwrap_or(""))?;
+    let nonce_vec = hex_decode(envelope["nonce"].as_str().unwrap_or(""))?;
+    if salt.len() != 16 || nonce_vec.len() != 12 {
+        return Err("The encrypted backup header is damaged.".into());
+    }
+    let mut nonce_bytes = [0u8; 12];
+    nonce_bytes.copy_from_slice(&nonce_vec);
+    let mut key = [0u8; 32];
+    argon2::Argon2::default()
+        .hash_password_into(passphrase.as_bytes(), &salt, &mut key)
+        .map_err(|_| "Could not derive backup decryption key.".to_string())?;
+    let unbound = ring::aead::UnboundKey::new(&ring::aead::AES_256_GCM, &key)
+        .map_err(|_| "Could not initialize backup cipher.".to_string())?;
+    let opening = ring::aead::LessSafeKey::new(unbound);
+    let nonce = ring::aead::Nonce::assume_unique_for_key(nonce_bytes);
+    let mut buf = hex_decode(envelope["ciphertext"].as_str().unwrap_or(""))?;
+    let plain = opening
+        .open_in_place(nonce, ring::aead::Aad::from(b"foilgw-backup-v1"), &mut buf)
+        .map_err(|_| "Wrong passphrase or damaged encrypted backup.".to_string())?;
+    serde_json::from_slice(plain).map_err(|_| "The decrypted backup is not valid JSON.".to_string())
+}
+
+pub(super) fn restore_value(app: &Arc<App>, raw: Value, user: &str) -> Resp {
+    let b = if raw["encrypted"].as_bool() == Some(true) {
+        match decrypt_backup(&raw, raw["passphrase"].as_str().unwrap_or("")) {
+            Ok(v) => v,
+            Err(e) => return bad(e),
+        }
+    } else if raw["backup"]["encrypted"].as_bool() == Some(true) {
+        match decrypt_backup(&raw["backup"], raw["passphrase"].as_str().unwrap_or("")) {
+            Ok(v) => v,
+            Err(e) => return bad(e),
+        }
+    } else {
+        raw
+    };
     let Some(mut pol) = Policy::from_value_migrated(b["policy"].clone()) else { return bad("That file isn't a FoilGateway settings backup.") };
     for n in pol.validate() {
         app.log.note("alert", &format!("Backup from {user}: {n}."));
@@ -220,4 +315,18 @@ pub(super) fn done(r: Result<u64, String>) -> Resp {
         Ok(secs) => ok(json!({ "pending": secs > 0, "secs": secs })),
         Err(e) => bad(e),
     }
+}
+
+
+pub(super) fn snapshots_restore_post(app: &Arc<App>, b: Value, user: &str) -> Resp {
+    let id = s(&b, "id");
+    if !crate::snapshots::valid_id(&id) {
+        return bad("Invalid snapshot id.");
+    }
+    let backup = match crate::snapshots::load(&app.dir, &id) {
+        Ok(v) => v,
+        Err(e) => return bad(e),
+    };
+    let _ = crate::snapshots::save(&app.dir, &format!("pre-restore before {id}"), &app.backup_json());
+    restore_value(app, backup, user)
 }

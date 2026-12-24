@@ -1,6 +1,6 @@
 "use strict";
 (function () {
-  const PAGE = document.body.dataset.page;
+  let PAGE = document.body.dataset.page;
   const $ = (s, r) => (r || document).querySelector(s);
 
   function h(tag, attrs, ...kids) {

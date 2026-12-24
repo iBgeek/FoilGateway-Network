@@ -146,7 +146,8 @@ pub fn state(dir: &str) -> State {
 }
 
 fn save_state(dir: &str, s: &State) -> Result<(), String> {
-    write_public(&p(dir, "certs.json"), &serde_json::to_string_pretty(s).unwrap())
+    let body = serde_json::to_string_pretty(s).map_err(|e| format!("certs state: {e}"))?;
+    write_public(&p(dir, "certs.json"), &body)
 }
 
 fn ensure_ca(dir: &str, st: &mut State) -> Result<KeyPair, String> {

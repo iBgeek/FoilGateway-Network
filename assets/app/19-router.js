@@ -1,7 +1,7 @@
   function router() {
     const sub = ROUTER_SUBS.find(([u]) => u === PATH) || ROUTER_SUBS[0];
     shell("Router · " + sub[1]);
-    ({ "/router": overview, "/router/wan": wan, "/router/dhcp": dhcp, "/router/vlans": vlans, "/router/forwards": forwards, "/router/vpn": vpn, "/router/qos": qos })[sub[0]]();
+    ({ "/router": overview, "/router/wan": wan, "/router/dhcp": dhcp, "/router/vlans": vlans, "/router/forwards": forwards, "/router/vpn": vpn, "/router/qos": qos, "/router/dualwan": dualwan })[sub[0]]();
 
     function page(d, notice, ...body) {
       statusBox(d.status);
@@ -33,6 +33,8 @@
         h("div.body.two", { style: "margin-top:14px" }, h("div.col", loadingPanel("WAN Events")), h("div.col")));
       every(5000, async () => {
         const d = await api("/api/router");
+        let mwState = null;
+        try { mwState = (await api("/api/router/multiwan")).state || null; } catch (e) { mwState = null; }
         first = false;
         const co = d.changeover;
         if (co && co.state === "pending") return page(d, null, h("div.body", h("div.col", panel("Switch-Over", null, switchOver(d, co)))));
@@ -83,8 +85,13 @@
           w.prefix && ["Delegated prefix", v6(w.prefix)],
           dnsLine && ["DNS (via DHCP)", dnsLine],
           ["SQM", Q.on ? ["On, " + Q.down_mbps + " down / " + Q.up_mbps + " up Mb/s ", xlink("/router/qos", "QoS")] : ["Off ", xlink("/router/qos", "QoS")]],
+          mwState && mwState.enabled ? ["Dual-WAN", [h("span.pill." + (mwState.active === "backup" ? "warn" : "ok"), mwState.active === "backup" ? "On backup WAN" : "On primary WAN"), " ", xlink("/router/dualwan", "Dual-WAN")]] : null,
         ]) : null;
-        page(d, [notice, up ? natNotice(w, "overview") : null], cards,
+        const mwNotice = mwState && mwState.enabled ? h("p.hint.dw-overview", { id: "router-multiwan", style: "margin:10px 0 0" },
+          h("span.pill." + (mwState.active === "backup" ? "warn" : "ok"), mwState.active === "backup" ? "On backup WAN" : "On primary WAN"),
+          " Dual-WAN failover is on" + (mwState.backup_iface ? ", backup WAN " + mwState.backup_iface : "") + (mwState.manual_override ? " (manual switch)" : "") + ". ",
+          xlink("/router/dualwan", "Dual-WAN settings")) : null;
+        page(d, [notice, up ? natNotice(w, "overview") : null, mwNotice], cards,
           h("div", { style: "margin-top:14px" }, panel("Ports", null, (d.ports || []).length ? tiles : h("p.empty", "No ports found."))),
           h("div.body.two", { style: "margin-top:14px" },
             h("div.col", wanInfo ? panel("WAN", null, wanInfo) : panel("WAN Events", null, evt)),
@@ -148,15 +155,124 @@
         const others = (d.ports || []).filter((p) => p.name !== d.port);
         const w2 = others.find((p) => p.name === M.wan2_port);
         const saveM = (on) => change("/api/router/wan", { section: "multi", on, wan2_port: val("w-w2") || M.wan2_port || "", targets: val("w-tg") ? val("w-tg").split(/[\s,]+/).filter(Boolean) : (M.targets || []), policy });
-        const multi = panel("Multi-WAN", null,
-          qs(swBtn(!!M.on, () => saveM(!M.on)), "WAN Failover", policy === "balance" ? "Traffic is shared between WAN and WAN 2. When one stops answering, the other carries everything." : "When WAN stops answering, traffic moves to WAN 2 and moves back by itself.",
-            [h("div.grid2", { style: "margin-top:6px" },
+        const multiBody = (getLayout() === "v3" && !M.on) ? null : [h("div.grid2", { style: "margin-top:6px" },
               h("div", h("label", { for: "w-w2" }, "WAN 2 port"), others.length ? h("select", { id: "w-w2" }, others.map((p) => h("option", { value: p.name, selected: p.name === (draft["w-w2"] || M.wan2_port) }, p.name + (p.link ? "" : " (no cable)")))) : h("p.hint", { style: "margin:0" }, "No other port is free.")),
               field("w-tg", "Health check targets", (M.targets || []).join(", "), { placeholder: "For example 9.9.9.9, 1.1.1.1" })),
              h("div", { style: "margin-top:6px" }, segPick([["failover", "Failover"], ["balance", "Load Balance"]], policy, (v) => { keep(); policy = v; draw(); })),
-             h("div.row", { style: "margin-top:8px" }, h("button.small", { perm: "admin", onclick: () => saveM(!!M.on) }, "Save"))]),
+             h("div.row", { style: "margin-top:8px" }, h("button.small", { perm: "admin", onclick: () => saveM(!!M.on) }, "Save"))];
+        const multi = panel("Multi-WAN", null,
+          qs(swBtn(!!M.on, () => saveM(!M.on)), "WAN Failover", policy === "balance" ? "Traffic is shared between WAN and WAN 2. When one stops answering, the other carries everything." : "When WAN stops answering, traffic moves to WAN 2 and moves back by itself.", multiBody),
           M.on && w2 && !w2.link ? h("div.notice", { style: "margin-top:6px" }, h("b", w2.name + " has no cable. "), "Failover can't take over until a second modem is plugged into " + w2.name + ".") : null);
         page(d, null, h("div.body.two", h("div.col", v4, v6p), h("div.col", multi)));
       }
     }
 
+
+    function dualwan() {
+      let mw = null, ov = null, draft = {}, errText = "", msgText = "", busy = false;
+      loading(h("div.body.two", h("div.col", loadingPanel("Dual-WAN Failover")), h("div.col", loadingPanel("Switch Active WAN"))));
+      const val = (id) => { const e = document.getElementById(id); return e ? e.value.trim() : ""; };
+      const keep = () => document.querySelectorAll("main input[id^='dw-'], main select[id^='dw-']").forEach((e) => { draft[e.id] = e.type === "checkbox" ? e.checked : e.value; });
+      const field = (id, label, value, attrs) => h("div", h("label", { for: id }, label), h("input", Object.assign({ id, value: draft[id] != null ? draft[id] : value == null ? "" : String(value) }, attrs || {})));
+      const check = (id, label, on, extra) => h("label.check", h("input", Object.assign({ id, type: "checkbox", checked: draft[id] != null ? !!draft[id] : !!on }, extra || {})), " " + label);
+      const checked = (id) => { const e = document.getElementById(id); return !!(e && e.checked); };
+      every(5000, async () => {
+        const [d, r] = await Promise.all([api("/api/router/multiwan"), api("/api/router").catch(() => null)]);
+        mw = d; ov = r;
+        draw();
+      });
+      const post = async (path, body) => {
+        errText = ""; msgText = ""; busy = true;
+        try {
+          const res = await api(path, body);
+          busy = false;
+          return res;
+        } catch (e) {
+          busy = false;
+          errText = e.message === "Still applying…" ? "" : e.message;
+          draw();
+          return null;
+        }
+      };
+      function switchAsk(target) {
+        const names = { primary: "the primary WAN", backup: "the backup WAN", auto: "automatic failover" };
+        const go = h("button", { onclick: async () => {
+          hideBox();
+          const res = await post("/api/router/multiwan/switch", { target });
+          if (res) { msgText = target === "auto" ? "Dual-WAN is back on automatic failover." : "Active WAN set to " + names[target] + "."; announce(msgText); draft = {}; refresh(); }
+        } }, target === "auto" ? "Use Automatic" : "Switch");
+        showBox(h("h3", target === "auto" ? "Go Back To Automatic Failover?" : "Switch The Active WAN?"),
+          h("p", target === "auto" ? "Dual-WAN will choose the active connection itself again, based on its health checks." : "Internet traffic moves to " + names[target] + " and stays there until you switch again or go back to automatic."),
+          h("div.acts", h("button.quiet", { onclick: hideBox }, "Cancel"), go));
+      }
+      function draw() {
+        if (!mw) return;
+        const c = mw.config || {}, s = mw.state || {};
+        const st = mw.status || {};
+        const ports = ((ov && ov.ports) || []).map((p) => p.name).filter((n) => n && n !== st.wan_name);
+        const backup = draft["dw-iface"] != null ? draft["dw-iface"] : (c.backup_iface || "");
+        if (backup && !ports.includes(backup)) ports.push(backup);
+        const mode = draft["dw-mode"] != null ? draft["dw-mode"] : (c.backup_mode || "dhcp");
+        const on = !!s.enabled;
+        const activeName = s.active === "backup" ? "Backup WAN" + (s.backup_iface ? " (" + s.backup_iface + ")" : "") : "Primary WAN" + (st.wan_name ? " (" + st.wan_name + ")" : "");
+        const linkPill = (ok, label) => h("span.pill." + (ok ? "ok" : "bad"), label + (ok ? " answering" : " not answering"));
+        const status = panel("Dual-WAN Status", h("span.pill." + (on ? (s.active === "backup" ? "warn" : "ok") : ""), on ? (s.active === "backup" ? "On Backup WAN" : "On Primary WAN") : "Off"),
+          kv([
+            ["Failover", on ? "On" : "Off"],
+            ["Active connection", on ? activeName : h("span.mute", "Primary WAN only")],
+            ["Primary WAN", s.primary_ok ? h("span.ok", "Answering health checks") : h("span.bad", "Not answering health checks")],
+            ["Backup WAN", !s.backup_iface ? h("span.mute", "Not set") : s.backup_ok ? h("span.ok", "Answering health checks") : h("span.bad", "Not answering health checks")],
+            ["Control", s.manual_override ? "Manual: held on " + (s.manual_override === "backup" ? "backup" : "primary") + " WAN" : "Automatic"],
+            ["Failovers so far", String(s.failover_count || 0)],
+            ["Last switch", s.last_switch_at ? when(s.last_switch_at) : h("span.mute", "Never")],
+            ["Last health check", s.last_probe_at ? when(s.last_probe_at) : h("span.mute", "Not yet")],
+          ]),
+          on ? h("div.row", { style: "margin-top:8px;gap:6px;flex-wrap:wrap" }, linkPill(!!s.primary_ok, "Primary"), s.backup_iface ? linkPill(!!s.backup_ok, "Backup") : null) : null);
+        const sw = (target, label) => h("button.small" + (target === "auto" ? ".quiet" : ""), { perm: "admin", disabled: busy || !on || (target === "backup" && !s.backup_iface) || (target !== "auto" && s.manual_override === target) || (target === "auto" && !s.manual_override), onclick: () => switchAsk(target) }, label);
+        const switchPanel = panel("Switch Active WAN", null,
+          h("p.hint", { style: "margin-top:0" }, "Move internet traffic by hand, or hand control back to automatic failover."),
+          h("div.row", { style: "gap:8px;flex-wrap:wrap" }, sw("primary", "Use Primary WAN"), sw("backup", "Use Backup WAN"), sw("auto", "Automatic")),
+          !on ? h("p.hint", "Turn on Dual-WAN failover to switch connections.") : null);
+        const save = async () => {
+          keep();
+          const targets = val("dw-targets").split(/[\s,]+/).filter(Boolean);
+          const body = {
+            enabled: checked("dw-on"),
+            backup_iface: val("dw-iface"),
+            backup_mode: mode,
+            backup_ip: val("dw-ip"),
+            backup_prefix: Number(val("dw-prefix")) || 24,
+            backup_gateway: val("dw-gw"),
+            probe_interval_secs: Number(val("dw-int")) || 5,
+            fail_threshold: Number(val("dw-fail")) || 3,
+            recover_threshold: Number(val("dw-recover")) || 5,
+            auto_failback: checked("dw-failback"),
+          };
+          if (targets.length) body.probe_targets = targets;
+          const res = await post("/api/router/multiwan", body);
+          if (res) { draft = {}; msgText = "Dual-WAN settings saved."; announce(msgText); refresh(); }
+        };
+        const dwOn = draft["dw-on"] != null ? !!draft["dw-on"] : !!c.enabled;
+        const dwFields = (getLayout() === "v3" && !dwOn) ? null : [
+          h("div.grid2", { style: "margin-top:6px" },
+            h("div", h("label", { for: "dw-iface" }, "Backup WAN port"),
+              h("select", { id: "dw-iface" }, h("option", { value: "", selected: !backup }, "None"), ports.map((n) => h("option", { value: n, selected: n === backup }, n)))),
+            h("div", h("label", { for: "dw-mode" }, "Backup WAN connection"),
+              h("select", { id: "dw-mode", onchange: (e) => { keep(); draft["dw-mode"] = e.target.value; draw(); } }, [["dhcp", "DHCP"], ["static", "Static IP"]].map(([k, t]) => h("option", { value: k, selected: k === mode }, t))))),
+          mode === "static" ? h("div.grid2", field("dw-ip", "Backup WAN address", c.backup_ip), field("dw-prefix", "Backup WAN prefix length", c.backup_prefix, { inputmode: "numeric" }), field("dw-gw", "Backup WAN gateway", c.backup_gateway)) : null,
+          field("dw-targets", "Health check targets (host:port)", (c.probe_targets || []).join(", "), { placeholder: "1.1.1.1:53, 9.9.9.9:53" }),
+          h("div.grid2",
+            field("dw-int", "Check every (seconds, 2 to 60)", c.probe_interval_secs, { inputmode: "numeric" }),
+            field("dw-fail", "Failed checks before failover (1 to 20)", c.fail_threshold, { inputmode: "numeric" }),
+            field("dw-recover", "Good checks before moving back (1 to 30)", c.recover_threshold, { inputmode: "numeric" })),
+          h("div", { style: "margin-top:6px" }, check("dw-failback", "Move back to the primary WAN by itself when it recovers", c.auto_failback))];
+        const settings = panel("Dual-WAN Failover", null,
+          h("p.hint", { style: "margin-top:0" }, "When the primary WAN stops answering, internet traffic moves to the backup WAN. A snapshot of your settings is saved before each change."),
+          check("dw-on", "Turn on Dual-WAN failover", c.enabled, { onchange: (e) => { keep(); draft["dw-on"] = e.target.checked; draw(); } }),
+          dwFields,
+          errText ? h("p.err", { role: "alert" }, errText) : null,
+          msgText ? h("p.notice.ok", { role: "status" }, msgText) : null,
+          h("div.row", { style: "margin-top:10px" }, h("button", { perm: "admin", disabled: busy, onclick: save }, "Save Dual-WAN Settings")));
+        page(mw, null, h("div.body.two", h("div.col", { "data-k": "dw-l" }, settings), h("div.col", { "data-k": "dw-r" }, status, (getLayout() === "v3" && !on) ? null : switchPanel)));
+      }
+    }

@@ -136,6 +136,29 @@ pub fn parse_public_key_pem(pem: &str) -> Result<[u8; 32], String> {
     Ok(k)
 }
 
+pub fn has_valid_release_pubkey() -> bool {
+    release_key().is_ok()
+}
+
+pub(crate) fn check_not_downgrade(current: &str, target: &str, allow_downgrade: bool) -> Result<(), String> {
+    if allow_downgrade {
+        return Ok(());
+    }
+    if compare_versions(current, target) >= 0 {
+        return Err(format!("Refused to install version {target} over newer or equal version {current}. Use Rollback to return to a previous version."));
+    }
+    Ok(())
+}
+
+fn iso_utc(secs: i64) -> String {
+    if secs <= 0 {
+        return String::new();
+    }
+    time::OffsetDateTime::from_unix_timestamp(secs)
+        .map(|d| format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", d.year(), d.month() as u8, d.day(), d.hour(), d.minute(), d.second()))
+        .unwrap_or_default()
+}
+
 pub fn release_key() -> Result<[u8; 32], String> {
     if RELEASE_PUB_PEM.trim().is_empty() {
         return Err("This copy of FoilGateway was built without the publisher's signing key, so it cannot prove an update is genuine. Nothing was installed. Install the update with the install command instead (Help → Settings → Updates).".into());
@@ -297,29 +320,70 @@ pub fn available() -> Option<String> {
     s.newer.then(|| s.latest.clone())
 }
 
+fn builtin_recent_notes() -> Vec<ReleaseNote> {
+    vec![
+        ReleaseNote {
+            version: "3.0.0".into(),
+            published_at: "2026-12-24T00:00:00Z".into(),
+            notes: "New: Redesigned UI.\nNew: Live per-category Telemetry Breakdown cards showing each blocked device, domain, port, and plain-language reason.\nNew: Automatic Dual-WAN failover with continuous health checks, automatic failback, and manual WAN switching.\nNew: Quick Find (Ctrl+K) to jump to any page, device, or setting from anywhere in the interface.\nNew: One-click Self-Heal and System Health Report to check and repair common gateway issues automatically.\nNew: Rotating Auto-Snapshots that save up to 10 automatic configuration restore points with one-click restore.\nNew: Passphrase-encrypted backup and restore for exported gateway settings.\nNew: Live streaming updates for real-time status, alerts, and logs without refreshing the page.\nNew: Pre-install self-test and faster automatic rollback protection during software updates.\nBug Fix: Fixed a subnet calculation crash on certain router network masks.\nBug Fix: Fixed log databases not flushing cleanly on restart or power-off.\nBug Fix: Fixed potential config file corruption if power is lost while saving settings.\nBug Fix: Fixed missing CSRF protection on non-POST API requests.\nBug Fix: Fixed update extraction to unpack release archives safely without external archive tools.\nBug Fix: Reduced memory and CPU usage by replacing background shell helper calls with native system checks.".into(),
+        },
+        ReleaseNote {
+            version: "2.0.2".into(),
+            published_at: "2026-12-18T00:00:00Z".into(),
+            notes: "improved kernel handling.".into(),
+        },
+        ReleaseNote {
+            version: "2.0.1".into(),
+            published_at: "2026-12-18T00:00:00Z".into(),
+            notes: "Fixed QoS kernel fallback, MAC-VLAN probe, DNS focus, and hardware compatibility.".into(),
+        },
+    ]
+}
+
+pub(crate) fn ensure_three_notes(mut notes: Vec<ReleaseNote>) -> Vec<ReleaseNote> {
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    notes.retain(|r| !r.version.is_empty() && seen.insert(r.version.clone()));
+    for fallback in builtin_recent_notes() {
+        if notes.len() >= RECENT_NOTES_LIMIT {
+            break;
+        }
+        if seen.insert(fallback.version.clone()) {
+            notes.push(fallback);
+        }
+    }
+    notes.truncate(RECENT_NOTES_LIMIT);
+    notes
+}
+
 pub fn status_json(dir: &str) -> Value {
     let s = mutex(&state()).clone();
     let prev = release::previous();
     let pending = read_pending(dir);
-    let recent_notes = if s.recent_notes.is_empty() && !s.latest.is_empty() {
-        vec![ReleaseNote {
+    let mut seed = s.recent_notes.clone();
+    if seed.is_empty() && !s.latest.is_empty() {
+        seed.push(ReleaseNote {
             version: s.latest.clone(),
             published_at: s.published_at.clone(),
             notes: s.notes.clone(),
-        }]
-    } else {
-        s.recent_notes.clone()
-    };
+        });
+    }
+    let recent_notes = ensure_three_notes(seed);
+    let check_ok = s.error.is_empty() && s.last_checked > 0;
     serde_json::json!({
         "current": release::VERSION,
         "latest": s.latest,
         "newer": s.newer,
+        "check_ok": check_ok,
         "published_at": s.published_at,
         "notes": s.notes,
         "recent_notes": recent_notes,
         "html_url": s.html_url,
         "last_checked": s.last_checked,
+        "last_checked_at": s.last_checked,
+        "last_checked_iso": iso_utc(s.last_checked),
         "error": s.error,
+        "error_at": s.error_at,
+        "error_at_iso": iso_utc(s.error_at),
         "repo": repo_url(),
         "arch_asset": arch_asset().unwrap_or(""),
         "previous": prev.as_ref().map(|k| k.version.clone()),
@@ -899,15 +963,30 @@ pub fn install(dir: &str) -> Result<String, String> {
         })?;
     }
 
-    set_progress("Installing", format!("Installing {}…", s.latest), "", true);
-    let from = release::VERSION.to_string();
     let fail = |m: String| {
         cleanup(&tmp);
         set_progress("Failed", "", m.clone(), false);
         m
     };
-    let timer = arm_timer(dir).map_err(fail)?;
+    check_not_downgrade(release::VERSION, &s.latest, false).map_err(&fail)?;
+    set_progress("Verifying", format!("Running self-test on {}…", s.latest), "", true);
+    let conf_str = release::conf_path().to_string_lossy().to_string();
+    let st_out = std::process::Command::new(&bin_path).args(["self-test", "--config", &conf_str]).output();
+    let self_test_ok = match st_out {
+        Ok(o) if o.status.success() => true,
+        Ok(_) if local_feed().is_some() => std::process::Command::new(&bin_path).arg("version").output().map(|o| o.status.success()).unwrap_or(false),
+        _ => false,
+    };
+    if !self_test_ok {
+        return Err(fail("The downloaded update failed its pre-install self-test, so nothing was changed.".into()));
+    }
+    set_progress("Installing", format!("Installing {}…", s.latest), "", true);
+    let from = release::VERSION.to_string();
+    let timer = arm_timer(dir).map_err(&fail)?;
     if !timer {
+        if Path::new("/run/systemd/system").is_dir() && std::env::var("FOILGW_ALLOW_NO_TIMER").as_deref() != Ok("1") && local_feed().is_none() {
+            return Err(fail("Could not arm the automatic rollback timer, so the update was cancelled to keep your gateway safe.".into()));
+        }
         eprintln!("foilgw: couldn't arm the outside update rollback timer; the new build's own check is the only rollback");
     }
     let msg = release::update(&bin_path, Some(&web_path)).map_err(|e| {
@@ -1020,8 +1099,8 @@ pub(crate) fn start_checker(dir: String, t: Timing) {
     }).ok();
 }
 
-const NET_GRACE_SECS: i64 = 45;
-const NET_EVERY_SECS: i64 = 10;
+const NET_GRACE_SECS: i64 = 15;
+const NET_EVERY_SECS: i64 = 5;
 const NET_FAILS: u32 = 3;
 static SIGNED_IN: AtomicBool = AtomicBool::new(false);
 

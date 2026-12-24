@@ -1,3 +1,13 @@
+pub(crate) fn ipv4_mask(prefix_len: u32) -> u32 {
+    if prefix_len == 0 {
+        0
+    } else if prefix_len >= 32 {
+        u32::MAX
+    } else {
+        u32::MAX.checked_shl(32 - prefix_len).unwrap_or(0)
+    }
+}
+
 use super::{bad, body, ok, s, Req, Resp};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
@@ -489,6 +499,9 @@ pub fn get(app: &App, req: &Req, user: &str) -> Resp {
     if req.path == "/api/router/check" {
         return check(app, req);
     }
+    if req.path == "/api/router/multiwan" {
+        return multiwan_get(app, st());
+    }
     if !on(app) {
         return off();
     }
@@ -686,14 +699,17 @@ pub fn parse_wan(b: &Value, old: &cfg::RouterCfg, has_pass: bool) -> Result<cfg:
                     r.wan.ip = f.wan.ip;
                     r.wan.prefix_len = f.wan.prefix_len;
                     r.wan.gateway = f.wan.gateway;
-                    let (ip, gw, len) = (u32::from(r.wan.ip.unwrap()), u32::from(r.wan.gateway.unwrap()), r.wan.prefix_len as u32);
-                    let m = u32::MAX << (32 - len);
+                    let (Some(wan_ip), Some(wan_gw)) = (r.wan.ip, r.wan.gateway) else {
+                        return Err(("ip", "Enter both the WAN address and the gateway.".into()));
+                    };
+                    let (ip, gw, len) = (u32::from(wan_ip), u32::from(wan_gw), r.wan.prefix_len as u32);
+                    let m = ipv4_mask(len);
                     if ip & m != gw & m || ip == gw {
                         return Err(("gw", "The gateway has to be another address in the same network as the WAN address.".into()));
                     }
-                    let lan = u32::from(old.lan.lan_ip) & (u32::MAX << (32 - old.lan.prefix_len as u32));
+                    let lan = u32::from(old.lan.lan_ip) & ipv4_mask(old.lan.prefix_len as u32);
                     let short = len.min(old.lan.prefix_len as u32);
-                    let sm = u32::MAX << (32 - short);
+                    let sm = ipv4_mask(short);
                     if ip & sm == lan & sm {
                         return Err(("ip", "That address overlaps the LAN network. Use the address your provider gave you.".into()));
                     }
@@ -1480,6 +1496,112 @@ pub fn qos_tick(app: &Arc<App>) {
     }
 }
 
+
+pub fn multiwan_get(app: &App, st: Value) -> Resp {
+    let mw = read_lock(&app.cfg)
+        .as_ref()
+        .map(|c| c.multiwan.clone())
+        .unwrap_or_default();
+    let state = crate::router::multiwan::status_json(&mw);
+    ok(json!({
+        "status": st,
+        "config": mw,
+        "state": state
+    }))
+}
+
+pub fn multiwan_post(app: &Arc<App>, req: &Req, user: &str) -> Resp {
+    let b = body(req);
+    let Some(mut cfg) = read_lock(&app.cfg).clone() else {
+        return bad("Finish setup first.");
+    };
+    let mut mw = cfg.multiwan.clone();
+    if let Some(v) = b["enabled"].as_bool() {
+        mw.enabled = v;
+    }
+    if let Some(v) = b["backup_iface"].as_str() {
+        mw.backup_iface = v.trim().to_string();
+    }
+    if let Some(v) = b["backup_mode"].as_str() {
+        mw.backup_mode = v.trim().to_lowercase();
+    }
+    if let Some(v) = b["backup_ip"].as_str() {
+        mw.backup_ip = v.trim().to_string();
+    }
+    if let Some(v) = b["backup_prefix"].as_u64() {
+        mw.backup_prefix = v.clamp(1, 32) as u8;
+    }
+    if let Some(v) = b["backup_gateway"].as_str() {
+        mw.backup_gateway = v.trim().to_string();
+    }
+    if let Some(arr) = b["probe_targets"].as_array() {
+        let targets: Vec<String> = arr
+            .iter()
+            .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !targets.is_empty() {
+            mw.probe_targets = targets;
+        }
+    }
+    if let Some(v) = b["probe_interval_secs"].as_u64() {
+        mw.probe_interval_secs = v;
+    }
+    if let Some(v) = b["fail_threshold"].as_u64() {
+        mw.fail_threshold = v as u32;
+    }
+    if let Some(v) = b["recover_threshold"].as_u64() {
+        mw.recover_threshold = v as u32;
+    }
+    if let Some(v) = b["auto_failback"].as_bool() {
+        mw.auto_failback = v;
+    }
+    let mw = mw.normalized();
+    if let Err(e) = mw.validate(&cfg.wan, &cfg.lan) {
+        return bad(e);
+    }
+    let _ = crate::snapshots::save(&app.dir, "before dual-wan update", &app.backup_json());
+    cfg.multiwan = mw.clone();
+    if let Err(e) = cfg.save(&app.conf_path) {
+        return bad(format!("Could not save Dual-WAN settings: {e}"));
+    }
+    *crate::locks::write_lock(&app.cfg) = Some(cfg);
+    app.log.note("setting", &format!("{user} updated Dual-WAN settings (enabled={}, backup={}).", mw.enabled, if mw.backup_iface.is_empty() { "none" } else { &mw.backup_iface }));
+    ok(json!({
+        "ok": true,
+        "config": mw,
+        "state": crate::router::multiwan::status_json(&mw)
+    }))
+}
+
+pub fn multiwan_switch_post(app: &Arc<App>, req: &Req, user: &str) -> Resp {
+    let b = body(req);
+    let target_str = s(&b, "target").to_lowercase();
+    let override_val = match target_str.as_str() {
+        "primary" => Some(crate::router::multiwan::ActiveWan::Primary),
+        "backup" => Some(crate::router::multiwan::ActiveWan::Backup),
+        "auto" => None,
+        _ => return bad("Target must be primary, backup, or auto."),
+    };
+    let Some(cfg) = read_lock(&app.cfg).clone() else {
+        return bad("Finish setup first.");
+    };
+    if override_val == Some(crate::router::multiwan::ActiveWan::Backup) && cfg.multiwan.backup_iface.is_empty() {
+        return bad("Configure a backup WAN interface before switching to backup.");
+    }
+    let (_st, switched) = crate::router::multiwan::set_manual_override(override_val, &cfg.multiwan);
+    if let Some(active) = switched {
+        if let Err(e) = crate::router::multiwan::apply_active_wan(&cfg, active) {
+            return bad(e);
+        }
+    }
+    app.log.note("setting", &format!("{user} set Dual-WAN target to {target_str}."));
+    ok(json!({
+        "ok": true,
+        "state": crate::router::multiwan::status_json(&cfg.multiwan)
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1497,6 +1619,16 @@ mod tests {
     #[test]
     fn dhcp_page_never_stalls_while_policy_changes() {
         use super::*;
+
+pub(crate) fn ipv4_mask(prefix_len: u32) -> u32 {
+    if prefix_len == 0 {
+        0
+    } else if prefix_len >= 32 {
+        u32::MAX
+    } else {
+        u32::MAX.checked_shl(32 - prefix_len).unwrap_or(0)
+    }
+}
         use crate::locks::write_lock;
         use std::sync::{atomic::Ordering, Arc};
         let dir = std::env::temp_dir().join(format!("fg-dhcp-lock-{}", crate::auth::token()));
@@ -1912,10 +2044,11 @@ pub fn vpn_post(app: &App, req: &Req) -> Resp {
     }
     app.log.note("setting", &what);
     if let Some(i) = new_id {
-        let p = r.vpn.peers.iter().find(|p| p.id == i).unwrap();
-        match vpn_qr(app, &c, &r, p) {
-            Ok(q) => reply["peer"] = json!({ "id": p.id, "name": p.name, "qr_png": q }),
-            Err(e) => reply["peer"] = json!({ "id": p.id, "name": p.name, "error": e }),
+        if let Some(p) = r.vpn.peers.iter().find(|p| p.id == i) {
+            match vpn_qr(app, &c, &r, p) {
+                Ok(q) => reply["peer"] = json!({ "id": p.id, "name": p.name, "qr_png": q }),
+                Err(e) => reply["peer"] = json!({ "id": p.id, "name": p.name, "error": e }),
+            }
         }
     }
     ok(reply)

@@ -203,13 +203,13 @@
   };
   const SUBS = {
     devices: [["/devices", "All Devices"], ["/devices/troubleshoot", "Troubleshooter"]],
-    firewall: [["/firewall", "Status"], ["/firewall/mode", "Protection Mode"], ["/firewall/presets", "Protection Levels"], ["/firewall/hardening", "Hardening"], ["/firewall/other", "Other Traffic"], ["/firewall/coach", "Best Practices"], ["/firewall/geo", "Geo-Blocking"], ["/firewall/white", "Whitelist"], ["/firewall/black", "Blacklist"], ["/firewall/audit", "Audit"], ["/firewall/rules", "Rules as loaded"]],
+    firewall: [["/firewall", "Status"], ["/firewall/mode", "Protection Mode"], ["/firewall/presets", "Protection Levels"], ["/firewall/hardening", "Hardening"], ["/firewall/telemetry", "Telemetry"], ["/firewall/other", "Other Traffic"], ["/firewall/coach", "Best Practices"], ["/firewall/geo", "Geo-Blocking"], ["/firewall/white", "Whitelist"], ["/firewall/black", "Blacklist"], ["/firewall/audit", "Audit"], ["/firewall/rules", "Rules as loaded"]],
     ports: [["/ports", "Global"], ["/ports/devices", "Per Device"]],
-    router: [["/router", "Overview"], ["/router/wan", "WAN"], ["/router/dhcp", "DHCP"], ["/router/vlans", "VLANs"], ["/router/forwards", "Port Forwards"], ["/router/vpn", "VPN"], ["/router/qos", "QoS"]],
+    router: [["/router", "Overview"], ["/router/wan", "WAN"], ["/router/dualwan", "Dual-WAN"], ["/router/dhcp", "DHCP"], ["/router/vlans", "VLANs"], ["/router/forwards", "Port Forwards"], ["/router/vpn", "VPN"], ["/router/qos", "QoS"]],
     dns: [["/dns", "Overview"], ["/dns/log", "Query Log"], ["/dns/lists", "Blocklists"], ["/dns/upstreams", "Upstreams"], ["/dns/records", "Local Records"], ["/dns/settings", "DNS Settings"]],
     settings: [["/settings", "Network & Access"], ["/settings/certs", "Certificates"], ["/settings/general", "Time and Location"], ["/settings/log", "Capture Log"], ["/settings/storage", "Storage and Backups"], ["/settings/users", "Users"], ["/settings/notify", "Notifications"], ["/settings/view", "View"], ["/settings/modules", "Modules"], ["/settings/setup", "Setup"], ["/settings/updates", "Updates"], ["/settings/help", "Help"], ["/settings/about", "About"]],
   };
-  const PATH = location.pathname.replace(/\/+$/, "") || "/";
+  let PATH = location.pathname.replace(/\/+$/, "") || "/";
   const icon = (k) => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("class", "ico"); s.innerHTML = '<path d="' + ICONS[k] + '" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>'; return s; };
   const PAGE_PERM = { dashboard: "status", devices: "devices", firewall: "firewall_view", router: "firewall_view", dns: "firewall_view", ports: "firewall_view", log: "log" };
   let DNS_MOD = false;

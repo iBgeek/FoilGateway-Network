@@ -113,8 +113,8 @@ fn talk(subsys: u16, msg: u16, flags: u16, fam: u8, args: &[(u16, Vec<u8>)]) -> 
         unsafe { buf.set_len((n as usize).min(buf.capacity())) };
         let mut b = &buf[..];
         while b.len() >= 16 {
-            let len = u32::from_ne_bytes(b[0..4].try_into().unwrap()) as usize;
-            let ty = u16::from_ne_bytes(b[4..6].try_into().unwrap());
+            let len = u32::from_ne_bytes([b[0], b[1], b[2], b[3]]) as usize;
+            let ty = u16::from_ne_bytes([b[4], b[5]]);
             if len < 16 || len > b.len() {
                 return Err(libc::EPROTO);
             }
@@ -122,7 +122,7 @@ fn talk(subsys: u16, msg: u16, flags: u16, fam: u8, args: &[(u16, Vec<u8>)]) -> 
                 MSG_DONE => return Ok(out),
                 MSG_ERROR if len < 20 => return Err(libc::EPROTO),
                 MSG_ERROR => {
-                    let code = i32::from_ne_bytes(b[16..20].try_into().unwrap());
+                    let code = i32::from_ne_bytes([b[16], b[17], b[18], b[19]]);
                     return if code == 0 { Ok(out) } else { Err(-code) };
                 }
                 _ if ty & 0xff00 == subsys && len >= 20 => out.push(b[20..len].to_vec()),

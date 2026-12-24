@@ -103,7 +103,7 @@
         const tbl = rows.length ? h("div.scroll", { id: "dnslog", style: "max-height:none" }, h("table", h("thead", h("tr", ["Time", "Device", "Domain", "Type", "Result", "Why"].map((x) => h("th", x)), h("th.num", "Reply"), h("th"))), h("tbody", rows)),
           h("p.foot", "Kept " + d.keep_days + " day" + (d.keep_days === 1 ? "" : "s") + " (change in DNS Settings). Allow adds the exact domain to the Firewall Whitelist, Block adds it to the Blacklist."))
           : h("p.empty", (q || device || result) ? "No queries match. Clear the search or pick All to see everything." : "No queries yet.");
-        page(d, null, null, h("div.body.one", panel("Query Log", h("span.mute", "Showing newest " + num(Math.min(500, d.total)) + " · " + num(d.total_today) + " today"), filt, tbl)));
+        page(d, null, null, h("div.body.one", panel("Query Log", h("span.mute", "Showing newest " + num(Math.min(100, d.total)) + " · " + num(d.total_today) + " today"), filt, tbl)));
       });
     }
 
@@ -127,7 +127,7 @@
             h("td.num", x.domains == null ? "Not fetched" : num(x.domains)), h("td", upd),
             h("td.acts", h("button.quiet" + (x.updating ? ".busy" : ""), { perm: "admin", disabled: x.updating, onclick: () => dnsAct({ action: "list_update", id: x.id }) }, "Update"),
               x.on ? h("button.quiet", { perm: "admin", onclick: () => dnsAct({ action: "list_toggle", id: x.id, on: false }) }, "Turn off") : h("button", { perm: "admin", onclick: () => dnsAct({ action: "list_toggle", id: x.id, on: true }) }, "Turn on"),
-              h("button.danger", { perm: "admin", onclick: () => dnsAct({ action: "list_remove", id: x.id }) }, "Remove")));
+              h("button.danger", { perm: "admin", onclick: () => ask("Remove Blocklist?", "Remove " + (x.name || x.url) + " from DNS blocklists?", "Remove", () => dnsAct({ action: "list_remove", id: x.id }), true) }, "Remove")));
         });
         const main = L.length ? [h("table", h("thead", h("tr", h("th", "List"), h("th.num", "Domains"), h("th", "Updated"), h("th"))), h("tbody", rows)), add()]
           : [h("p.empty", "No lists yet, so nothing is blocked by list. Add one below, or use a starter set."), h("div.row", h("button.quiet", { perm: "admin", onclick: () => dnsAct({ action: "starter_set" }) }, "Add Starter Set (StevenBlack, OISD Small)")), add()];
@@ -155,7 +155,7 @@
         const U = d.upstreams || [];
         const tbl = U.length ? h("table", h("thead", h("tr", ["Upstream", "Address", "Protocol", "Status"].map((x) => h("th", x)), h("th"))), h("tbody", U.map((u) => h("tr" + (u.on ? "" : ".off"),
           h("td.nowrap", h("b", u.name)), h("td", { style: "overflow-wrap:normal" }, wb(u.address)), h("td.nowrap", PROTO[u.proto]), h("td", st(u)),
-          h("td.acts", h("button.quiet", { perm: "admin", onclick: () => dnsAct({ action: "upstream_toggle", id: u.id, on: !u.on }) }, u.on ? "Turn off" : "Turn on"), h("button.danger", { perm: "admin", onclick: () => dnsAct({ action: "upstream_remove", id: u.id }) }, "Remove"))))))
+          h("td.acts", h("button.quiet", { perm: "admin", onclick: () => dnsAct({ action: "upstream_toggle", id: u.id, on: !u.on }) }, u.on ? "Turn off" : "Turn on"), h("button.danger", { perm: "admin", onclick: () => ask("Remove Upstream?", "Remove " + (u.name || u.addr) + " from DNS upstreams?", "Remove", () => dnsAct({ action: "upstream_remove", id: u.id }), true) }, "Remove"))))))
           : h("p.empty", "No upstreams. Add one so FoilGateway can look up names.");
         const pseg = h("div.seg.choice", [["plain", "Plain"], ["dot", "DNS over TLS"], ["doh", "DNS over HTTPS"]].map(([v, l]) => h("button" + (v === proto ? ".on" : ""), { onclick: () => { proto = v; refresh(); } }, l)));
         const custom = provVal === "custom";
@@ -182,10 +182,10 @@
           h("button", { perm: "admin", onclick: () => dnsAct(Object.assign({ action: "record_add", name: rnVal, type: rtype, answer: raVal }, editing ? { replace: editing } : {}), () => { rnVal = ""; raVal = ""; editing = null; refresh(); }) }, editing ? "Save" : "Add"))];
         const fadd = [h("label", "Add a forward"), h("div.row", fm, ft, h("button", { perm: "admin", onclick: () => dnsAct({ action: "forward_add", match: fmVal, to: ftVal }, () => { fmVal = ""; ftVal = ""; refresh(); }) }, "Add"))];
         const rt = R.length ? h("table", h("thead", h("tr", h("th", "Name"), h("th", "Type"), h("th", "Answer"), h("th"))), h("tbody", R.map((r) => h("tr", h("td", r.name), h("td", r.type), h("td", r.answer),
-          h("td.acts", h("button.quiet", { perm: "admin", onclick: () => { rnVal = r.name; raVal = r.answer; rtype = r.type; editing = r.id; refresh(); } }, "Edit"), h("button.danger", { perm: "admin", onclick: () => dnsAct({ action: "record_remove", id: r.id }) }, "Remove"))))))
+          h("td.acts", h("button.quiet", { perm: "admin", onclick: () => { rnVal = r.name; raVal = r.answer; rtype = r.type; editing = r.id; refresh(); } }, "Edit"), h("button.danger", { perm: "admin", onclick: () => ask("Remove Local Record?", "Remove " + r.name + " (" + r.type + " → " + r.answer + ")?", "Remove", () => dnsAct({ action: "record_remove", id: r.id }), true) }, "Remove"))))))
           : h("p.empty", "No local records. Add one to give a device on your network a name, like nas.home.");
         const fintro = h("p.hint", { style: "margin:0 0 6px" }, "Send lookups for one domain or address range to a server you choose, for example a work network or your router's own names.");
-        const ftb = F.length ? [fintro, h("table", h("thead", h("tr", h("th", "Domain or Range"), h("th", "Send To"), h("th"))), h("tbody", F.map((f) => h("tr", h("td", f.match), h("td", f.to), h("td.acts", h("button.danger", { perm: "admin", onclick: () => dnsAct({ action: "forward_remove", id: f.id }) }, "Remove"))))))]
+        const ftb = F.length ? [fintro, h("table", h("thead", h("tr", h("th", "Domain or Range"), h("th", "Send To"), h("th"))), h("tbody", F.map((f) => h("tr", h("td", f.match), h("td", f.to), h("td.acts", h("button.danger", { perm: "admin", onclick: () => ask("Remove Forward?", "Stop forwarding " + f.match + " to " + f.to + "?", "Remove", () => dnsAct({ action: "forward_remove", id: f.id }), true) }, "Remove"))))))]
           : h("p.empty", "No forwards. Every lookup goes to your upstreams.");
         page(d, null, null, h("div.body.two", h("div.col", panel("Local Records", null, rt, radd)), h("div.col", panel("Conditional Forwarding", null, ftb, fadd))));
       });
@@ -204,18 +204,19 @@
         const via = d.router_on
           ? qs(stackPick([["handed", "Handed Out"], ["caught", "Caught"], ["both", "Both"]], d.via, (v) => dnsAct({ action: "set", via: v })), "How Devices Use FoilGateway DNS", "Handed Out tells devices about it when they get an address. Caught also answers lookups devices send to any other DNS server, so hard-coded DNS can't skip your blocks.")
           : qs(h("button.switch.sw-on", { disabled: true }, "Caught"), "How Devices Use FoilGateway DNS", "Every lookup a device sends on port 53 is answered by FoilGateway, even on devices with a fixed DNS setting. Your router's settings aren't changed. Handing out the DNS address with each device's address becomes a choice when the Router module is on.");
+        const v3 = getLayout() === "v3";
         const left = [via,
-          qs(swBtn(d.cache_on, () => dnsAct({ action: "set", cache_on: !d.cache_on })), "Cache", "Remembers answers so repeat lookups are instant.", h("div.row", { style: "margin-top:6px" }, csize, h("button.small", { perm: "admin", onclick: () => dnsAct({ action: "set", cache_size: Number(csizeVal) }, () => { csizeDraft = null; refresh(); }) }, "Save"))),
-          qs(swBtn(d.rate_on, () => dnsAct({ action: "set", rate_on: !d.rate_on })), "Rate Limit", "A device asking more than " + num(d.rate_limit) + " times a minute is slowed down and flagged in Alerts.", h("div.row", { style: "margin-top:6px" }, rlim, h("button.small", { perm: "admin", onclick: () => dnsAct({ action: "set", rate_limit: Number(rlimVal) }, () => { rlimDraft = null; refresh(); }) }, "Save"))),
+          qs(swBtn(d.cache_on, () => dnsAct({ action: "set", cache_on: !d.cache_on })), "Cache", "Remembers answers so repeat lookups are instant.", (v3 && !d.cache_on) ? null : h("div.row", { style: "margin-top:6px" }, csize, h("button.small", { perm: "admin", onclick: () => dnsAct({ action: "set", cache_size: Number(csizeVal) }, () => { csizeDraft = null; refresh(); }) }, "Save"))),
+          qs(swBtn(d.rate_on, () => dnsAct({ action: "set", rate_on: !d.rate_on })), "Rate Limit", "A device asking more than " + num(d.rate_limit) + " times a minute is slowed down and flagged in Alerts.", (v3 && !d.rate_on) ? null : h("div.row", { style: "margin-top:6px" }, rlim, h("button.small", { perm: "admin", onclick: () => dnsAct({ action: "set", rate_limit: Number(rlimVal) }, () => { rlimDraft = null; refresh(); }) }, "Save"))),
           qs(stackPick([[1, "1 Day"], [7, "7 Days"], [30, "30 Days"]], d.keep_days, (v) => dnsAct({ action: "set", keep_days: v })), "Keep Query Log", "Older queries are deleted. Stats use the same history."),
           qs(swBtn(d.block_dot, () => dnsAct({ action: "set", block_dot: !d.block_dot })), "Block Encrypted DNS (Port 853)", "Keeps name-based blocks from being skipped by DNS over TLS."),
           qs(swBtn(d.rebind_protect, () => dnsAct({ action: "set", rebind_protect: !d.rebind_protect })), "DNS Rebinding Protection", "Removes private and local addresses (like 192.168.x.x, 10.x.x.x or 127.0.0.1) from answers for public names, so a website can't use DNS to reach devices on your network. Leave it on unless a service you trust needs it.",
-            h("div", { style: "margin-top:6px" }, h("p.hint", "Allowed domains (up to " + num(d.rebind_max || 64) + "): a name here and every name under it may answer with a private address. Use only domains you own or trust, like nas.example.com. Domains you forward to your own DNS server are already allowed."),
+            (v3 && !d.rebind_protect) ? null : h("div", { style: "margin-top:6px" }, h("p.hint", "Allowed domains (up to " + num(d.rebind_max || 64) + "): a name here and every name under it may answer with a private address. Use only domains you own or trust, like nas.example.com. Domains you forward to your own DNS server are already allowed."),
               rok, h("div.row", { style: "margin-top:6px" }, h("button.small", { perm: "admin", onclick: () => dnsAct({ action: "set", rebind_ok: rokVal.split(/[\n,]+/).map((x) => x.trim()).filter(Boolean) }, () => { rokDraft = null; refresh(); }) }, "Save Allowed Domains"))))];
         const s = d.service || {}, svc = SVC[s.state] || [s.state || "Unknown", ""];
         const kv = (pairs) => h("div.kv.dns", pairs.flatMap(([k, v]) => [h("span", k), v]));
         const right = [
-          panel("Cache Now", null, d.cache_on ? kv([["Names cached", h("span", num(d.cache_count) + " of " + num(d.cache_size))], ["Answered from cache", h("span", d.cache_hit_pct == null ? "n/a" : Math.round(d.cache_hit_pct) + "% today")]]) : h("p.empty", "Cache is off."),
+          (v3 && !d.cache_on) ? null : panel("Cache Now", null, d.cache_on ? kv([["Names cached", h("span", num(d.cache_count) + " of " + num(d.cache_size))], ["Answered from cache", h("span", d.cache_hit_pct == null ? "n/a" : Math.round(d.cache_hit_pct) + "% today")]]) : h("p.empty", "Cache is off."),
             h("div.row", { style: "margin-top:10px" }, h("button.quiet", { perm: "admin", disabled: !d.cache_on, onclick: () => dnsAct({ action: "flush" }) }, "Flush Cache")), h("p.hint", "Flushing makes every next lookup go to the upstreams once.")),
           panel("Service", null, kv([["Status", h("span" + (svc[1] ? "." + svc[1] : ""), svc[0])], ["Listening on", h("span", s.listen || "—")], ["Up", h("span", s.up_secs != null ? dur(s.up_secs) : "—")]]),
             h("div.row", { style: "margin-top:10px" }, h("button.quiet", { perm: "admin", onclick: () => dnsAct({ action: "restart" }) }, "Restart DNS"))),

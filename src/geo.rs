@@ -284,7 +284,7 @@ fn split_csv(line: &str) -> Vec<String> {
         match c {
             '"' => quoted = !quoted,
             ',' if !quoted => out.push(String::new()),
-            _ => out.last_mut().unwrap().push(c),
+            _ => if let Some(last) = out.last_mut() { last.push(c); },
         }
     }
     out

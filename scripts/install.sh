@@ -103,9 +103,14 @@ After=network-online.target systemd-networkd.service NetworkManager.service
 Wants=network-online.target
 
 [Service]
+Type=notify
 ExecStart=/usr/local/bin/foilgw serve
 Restart=always
 RestartSec=2
+StartLimitIntervalSec=0
+WatchdogSec=30s
+LimitNOFILE=65536
+OOMScoreAdjust=-500
 User=root
 StateDirectory=foilgateway
 ConfigurationDirectory=foilgateway

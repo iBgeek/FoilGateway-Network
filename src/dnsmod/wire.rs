@@ -232,9 +232,13 @@ pub fn answer_addrs(b: &[u8]) -> Vec<std::net::IpAddr> {
     if let Some(recs) = records(b) {
         for (_, t, _, d) in recs.into_iter().take(an) {
             if t == T_A && d.len() == 4 {
-                out.push(std::net::IpAddr::from(<[u8; 4]>::try_from(&b[d]).unwrap()));
+                if let Ok(a) = <[u8; 4]>::try_from(&b[d]) {
+                    out.push(std::net::IpAddr::from(a));
+                }
             } else if t == T_AAAA && d.len() == 16 {
-                out.push(std::net::IpAddr::from(<[u8; 16]>::try_from(&b[d]).unwrap()));
+                if let Ok(a) = <[u8; 16]>::try_from(&b[d]) {
+                    out.push(std::net::IpAddr::from(a));
+                }
             }
         }
     }

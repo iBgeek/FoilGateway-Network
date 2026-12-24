@@ -90,6 +90,32 @@ fn speed_text(mbs: u64) -> String {
     }
 }
 
+pub fn iface_operstate(name: &str) -> String {
+    sys(&format!("/sys/class/net/{name}/operstate"))
+}
+
+pub fn iface_carrier_up(name: &str) -> bool {
+    let op = iface_operstate(name);
+    if op == "down" || op == "lowerlayerdown" {
+        return false;
+    }
+    let c = sys(&format!("/sys/class/net/{name}/carrier"));
+    if !c.is_empty() {
+        return c != "0";
+    }
+    let flags = sys(&format!("/sys/class/net/{name}/flags"));
+    if let Ok(f) = i64::from_str_radix(flags.trim_start_matches("0x"), 16) {
+        return (f & 1) != 0;
+    }
+    false
+}
+
+pub fn iface_stats_bytes(name: &str) -> Option<(u64, u64)> {
+    let rx = sys(&format!("/sys/class/net/{name}/statistics/rx_bytes")).parse::<u64>().ok()?;
+    let tx = sys(&format!("/sys/class/net/{name}/statistics/tx_bytes")).parse::<u64>().ok()?;
+    Some((rx, tx))
+}
+
 fn max_speed(name: &str, mac: &str) -> String {
     use std::sync::{Mutex, OnceLock};
     static CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
@@ -98,8 +124,12 @@ fn max_speed(name: &str, mac: &str) -> String {
     if let Some(v) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
         return v.clone();
     }
-    let v = Command::new("ethtool").arg(name).output().map(|o| parse_max_speed(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default();
-    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, v.clone());
+    let v = sysfs_speed_label(name).unwrap_or_else(|| Command::new("ethtool").arg(name).output().map(|o| parse_max_speed(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default());
+    let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if g.len() >= 64 {
+        g.clear();
+    }
+    g.insert(key, v.clone());
     v
 }
 
@@ -515,6 +545,21 @@ pub fn set_bytes(elems: &[crate::nftnl::Elem]) -> HashMap<String, u64> {
 
 pub fn blocked_counter() -> Option<u64> {
     crate::nftnl::counter("inet", crate::rules::TABLE, crate::rules::BLOCK_COUNTER).ok().map(|c| c.0)
+}
+
+
+fn sysfs_speed_label(name: &str) -> Option<String> {
+    let mbps: u64 = std::fs::read_to_string(format!("/sys/class/net/{name}/speed")).ok()?.trim().parse().ok()?;
+    if mbps == 0 || mbps > 400_000 {
+        return None;
+    }
+    if mbps >= 1000 && mbps % 1000 == 0 {
+        Some(format!("{}G", mbps / 1000))
+    } else if mbps == 2500 {
+        Some("2.5G".into())
+    } else {
+        Some(format!("{mbps}M"))
+    }
 }
 
 #[cfg(test)]

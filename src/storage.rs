@@ -181,8 +181,8 @@ pub fn format(dev: &str, progress: &dyn Fn(u8)) -> Result<String, String> {
     }
     let mut ch = Command::new("mkfs.ext4").args(["-F", "-L", LABEL, "-m", "0", "-E", "lazy_itable_init=1,lazy_journal_init=1", dev])
         .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().map_err(|e| format!("mkfs.ext4: {e}"))?;
-    let mut out = ch.stdout.take().unwrap();
-    let mut err = ch.stderr.take().unwrap();
+    let Some(mut out) = ch.stdout.take() else { return Err("mkfs.ext4: stdout unavailable".into()); };
+    let Some(mut err) = ch.stderr.take() else { return Err("mkfs.ext4: stderr unavailable".into()); };
     let et = std::thread::spawn(move || { let mut s = String::new(); let _ = std::io::Read::read_to_string(&mut err, &mut s); s });
     let mut seen = Vec::new();
     let mut buf = [0u8; 512];
@@ -228,11 +228,15 @@ pub fn mkfs_pct(out: &str) -> u8 {
 }
 
 pub fn space(path: &str) -> Option<(u64, u64)> {
-    let o = Command::new("df").args(["-B1", "--output=used,size", path]).output().ok()?;
-    let t = String::from_utf8_lossy(&o.stdout);
-    let l = t.lines().nth(1)?;
-    let mut it = l.split_whitespace().map(|x| x.parse::<u64>().ok());
-    Some((it.next()??, it.next()??))
+    let c = std::ffi::CString::new(path).ok()?;
+    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
+        return None;
+    }
+    let frsize = if s.f_frsize > 0 { s.f_frsize as u64 } else { s.f_bsize as u64 };
+    let size = (s.f_blocks as u64).saturating_mul(frsize);
+    let free = (s.f_bfree as u64).saturating_mul(frsize);
+    Some((size.saturating_sub(free), size))
 }
 
 pub fn backup_dir(on_drive: bool, state_dir: &str) -> PathBuf {

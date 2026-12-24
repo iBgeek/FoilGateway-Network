@@ -22,6 +22,17 @@ pub struct Row {
     pub ms: i64,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct DnsTelemetryRow {
+    pub last: i64,
+    pub first: i64,
+    pub ip: String,
+    pub mac: String,
+    pub domain: String,
+    pub count: i64,
+    pub why: String,
+}
+
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Totals {
     pub queries: i64,
@@ -33,13 +44,13 @@ pub struct Totals {
 
 impl QLog {
     pub fn switch_to(&self, path: &str, copy: bool) -> Result<(), String> {
-        let mut g = mutex(&self.db);
+        let g = mutex(&self.db);
         if copy && !std::path::Path::new(path).exists() {
             g.execute("VACUUM INTO ?1", [path]).map_err(|e| format!("copying the log: {e}"))?;
         }
         drop(g);
         let fresh = QLog::open(path)?;
-        let new = fresh.db.into_inner().unwrap();
+        let new = fresh.db.into_inner().unwrap_or_else(|e| e.into_inner());
         *mutex(&self.db) = new;
         self.clients_ready.store(false, std::sync::atomic::Ordering::Release);
         self.rollup_ready.store(false, std::sync::atomic::Ordering::Release);
@@ -72,6 +83,38 @@ impl QLog {
         self.rollup_ready.store(false, std::sync::atomic::Ordering::Release);
         r
     }
+    pub fn checkpoint(&self) {
+        let g = mutex(&self.db);
+        let _ = g.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    }
+
+    pub fn blocked_telemetry_since(&self, since: i64, limit: i64) -> Vec<DnsTelemetryRow> {
+        let g = mutex(&self.db);
+        let Ok(mut q) = g.prepare("SELECT MAX(t), MIN(t), COALESCE(ip,''), COALESCE(mac,''), COALESCE(domain,''), COUNT(*), MAX(COALESCE(why,'')) FROM q WHERE t >= ?1 AND result = 'blocked' AND COALESCE(domain,'') != '' GROUP BY ip, mac, domain ORDER BY COUNT(*) DESC, MAX(t) DESC LIMIT ?2") else { return vec![] };
+        q.query_map(params![since, limit], |r| Ok(DnsTelemetryRow {
+            last: r.get(0)?,
+            first: r.get(1)?,
+            ip: r.get(2)?,
+            mac: r.get(3)?,
+            domain: r.get(4)?,
+            count: r.get(5)?,
+            why: r.get(6)?,
+        }))
+        .map(|it| it.flatten().collect())
+        .unwrap_or_default()
+    }
+
+    pub fn latest_rowid(&self) -> i64 {
+        let g = mutex(&self.db);
+        g.query_row("SELECT COALESCE(MAX(rowid), 0) FROM q", [], |r| r.get(0)).unwrap_or(0)
+    }
+
+    pub fn quick_check(&self) -> Result<String, String> {
+        let g = mutex(&self.db);
+        g.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))
+            .map_err(|e| format!("queries.db quick_check failed: {e}"))
+    }
+
     pub fn open(path: &str) -> Result<QLog, String> {
         let db = Connection::open(path).map_err(|e| format!("can't open the DNS log: {e}"))?;
         db.execute_batch(
@@ -312,20 +355,25 @@ impl QLog {
     }
 
     pub fn rows(&self, q: &str, ip: &str, result: &str, limit: i64) -> (Vec<Row>, i64) {
+        self.rows_paged(q, ip, result, 0, limit)
+    }
+
+    pub fn rows_paged(&self, q: &str, ip: &str, result: &str, offset: i64, limit: i64) -> (Vec<Row>, i64) {
         let db = mutex(&self.db);
         let like = format!("%{}%", q.to_ascii_lowercase().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
-        let filt = "WHERE domain LIKE ?1 ESCAPE '\\' AND (?2 = '' OR ip = ?2) AND (?3 = '' OR result = ?3)";
-        if !q.is_empty() && self.rollup_ready.load(std::sync::atomic::Ordering::Acquire) {
-            if let Some(found) = rows_by_hour(&db, &like, ip, result, limit.clamp(1, 5000)) {
+        let lim = limit.clamp(1, 5000);
+        let off = offset.max(0);
+        if off == 0 && !q.is_empty() && self.rollup_ready.load(std::sync::atomic::Ordering::Acquire) {
+            if let Some(found) = rows_by_hour(&db, &like, ip, result, lim) {
                 return found;
             }
         }
         let total: i64 = db
-            .query_row(&format!("SELECT COUNT(*) FROM (SELECT 1 FROM q {filt} ORDER BY t DESC LIMIT {})", ROWS_COUNT_CAP), params![like, ip, result], |r| r.get(0))
+            .query_row("SELECT COUNT(*) FROM (SELECT 1 FROM q WHERE domain LIKE ?1 ESCAPE '\\' AND (?2 = '' OR ip = ?2) AND (?3 = '' OR result = ?3) ORDER BY t DESC LIMIT ?4)", params![like, ip, result, ROWS_COUNT_CAP], |r| r.get(0))
             .unwrap_or(0);
         let mut out = vec![];
-        if let Ok(mut st) = db.prepare(&format!("SELECT t,ip,mac,domain,qtype,result,why,ms FROM q {filt} ORDER BY t DESC, rowid DESC LIMIT ?4")) {
-            if let Ok(rows) = st.query_map(params![like, ip, result, limit.clamp(1, 5000)], |r| {
+        if let Ok(mut st) = db.prepare("SELECT t,ip,mac,domain,qtype,result,why,ms FROM q WHERE domain LIKE ?1 ESCAPE '\\' AND (?2 = '' OR ip = ?2) AND (?3 = '' OR result = ?3) ORDER BY t DESC, rowid DESC LIMIT ?4 OFFSET ?5") {
+            if let Ok(rows) = st.query_map(params![like, ip, result, lim, off], |r| {
                 Ok(Row { t: r.get(0)?, ip: r.get(1)?, mac: r.get(2)?, domain: r.get(3)?, qtype: r.get(4)?, result: r.get(5)?, why: r.get(6)?, ms: r.get(7)? })
             }) {
                 out.extend(rows.flatten());
@@ -378,8 +426,7 @@ fn rows_by_hour(db: &Connection, like: &str, ip: &str, result: &str, limit: i64)
     if hours.len() > 300 {
         return None;
     }
-    let filt = "WHERE t >= ?4 AND t < ?4 + 3600 AND domain LIKE ?1 ESCAPE '\\' AND (?2 = '' OR ip = ?2) AND (?3 = '' OR result = ?3)";
-    let mut count = db.prepare_cached(&format!("SELECT COUNT(*) FROM q {filt}")).ok()?;
+    let mut count = db.prepare_cached("SELECT COUNT(*) FROM q WHERE t >= ?4 AND t < ?4 + 3600 AND domain LIKE ?1 ESCAPE '\\' AND (?2 = '' OR ip = ?2) AND (?3 = '' OR result = ?3)").ok()?;
     let mut total = 0i64;
     for h in &hours {
         total += count.query_row(params![like, ip, result, h], |r| r.get::<_, i64>(0)).unwrap_or(0);
@@ -388,7 +435,7 @@ fn rows_by_hour(db: &Connection, like: &str, ip: &str, result: &str, limit: i64)
             break;
         }
     }
-    let mut st = db.prepare_cached(&format!("SELECT t,ip,mac,domain,qtype,result,why,ms FROM q {filt} ORDER BY t DESC, rowid DESC LIMIT ?5")).ok()?;
+    let mut st = db.prepare_cached("SELECT t,ip,mac,domain,qtype,result,why,ms FROM q WHERE t >= ?4 AND t < ?4 + 3600 AND domain LIKE ?1 ESCAPE '\\' AND (?2 = '' OR ip = ?2) AND (?3 = '' OR result = ?3) ORDER BY t DESC, rowid DESC LIMIT ?5").ok()?;
     let mut out = vec![];
     for h in &hours {
         let left = limit - out.len() as i64;

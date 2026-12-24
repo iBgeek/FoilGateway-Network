@@ -117,8 +117,15 @@ pub fn feed_net_ok(net: &str) -> bool {
         }
         IpAddr::V6(v) => {
             let len = prefix.unwrap_or(128);
-            let bad: [(&str, u32); 6] = [("::", 128), ("::1", 128), ("::ffff:0:0", 96), ("fc00::", 7), ("fe80::", 10), ("ff00::", 8)];
-            len >= 19 && !bad.iter().any(|(b, bl)| overlap(u128::from(v), len, u128::from(b.parse::<std::net::Ipv6Addr>().unwrap()), *bl, 128))
+            let bad: [(std::net::Ipv6Addr, u32); 6] = [
+                (std::net::Ipv6Addr::UNSPECIFIED, 128),
+                (std::net::Ipv6Addr::LOCALHOST, 128),
+                (std::net::Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0, 0), 96),
+                (std::net::Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0), 7),
+                (std::net::Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 0), 10),
+                (std::net::Ipv6Addr::new(0xff00, 0, 0, 0, 0, 0, 0, 0), 8),
+            ];
+            len >= 19 && !bad.iter().any(|(b, bl)| overlap(u128::from(v), len, u128::from(*b), *bl, 128))
         }
     }
 }

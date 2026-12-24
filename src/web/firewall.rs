@@ -136,50 +136,179 @@ pub(super) fn admin_lan_line() -> crate::presets::DiffLine {
     }
 }
 
-pub(super) fn telemetry_view(app: &App, range: Option<&str>) -> Value {
-    let (range, span) = match range {
+pub(super) fn telemetry_view(app: &App, req: &Req) -> Value {
+    let (range, span) = match req.query.get("range").map(|s| s.as_str()) {
         Some("24h") => ("24h", 86400),
         Some("7d") => ("7d", 7 * 86400),
         _ => ("1h", 3600),
     };
-    let rows = app.log.telemetry_since(crate::caplog::now() - span, 500);
+    let dev_filter = qs(req, "device").to_lowercase();
+    let q = qs(req, "q").to_lowercase();
+    let offset = qn(req, "offset", 0, i64::MAX) as usize;
+    let limit = qn(req, "limit", 200, 1000) as usize;
+    let now_ts = crate::caplog::now();
+    let since = now_ts - span;
+    let rows = app.log.telemetry_since(since, 2000);
+    let dns_rows = app.dns.qlog.blocked_telemetry_since(since, 500);
     let feeds = read_lock(&app.feeds);
     let pol = read_lock(&app.policy);
-    let list_of = |name: &str| {
+    let mut pdns = mutex(&app.pdns);
+    let feed_of = |name: &str| -> (String, String) {
         let mut n = name.trim_end_matches('.');
         loop {
             if let Some(id) = feeds.host_feed.get(n) {
-                return feeds.status.get(*id).map(|f| f.name.clone()).unwrap_or_else(|| id.to_string());
+                let title = feeds.status.get(*id).map(|f| f.name.clone()).unwrap_or_else(|| id.to_string());
+                return ((*id).to_string(), title);
             }
             match n.split_once('.') {
                 Some((_, rest)) if rest.contains('.') => n = rest,
-                _ => return String::new(),
+                _ => return (String::new(), String::new()),
             }
         }
     };
     let mut devices = std::collections::BTreeSet::new();
     let mut names = std::collections::BTreeSet::new();
     let mut attempts = 0i64;
-    let out: Vec<Value> = rows
-        .iter()
-        .map(|r| {
-            let dev = pol.devices.get(&r.device);
-            let label = dev.map(|d| App::device_label(d, &r.device)).unwrap_or_else(|| if r.device.is_empty() { "Unknown device".into() } else { r.device.clone() });
-            let why = match dev {
-                Some(d) if d.telemetry => "Always block is set for this device",
-                _ if pol.telemetry_all => "Telemetry blocking is on for all devices (this device follows the firewall setting)",
-                _ => "On a telemetry list",
-            };
-            attempts += r.count;
-            devices.insert(r.device.clone());
-            if !r.domain.is_empty() {
-                names.insert(r.domain.clone());
+    let mut svc_map: std::collections::BTreeMap<String, (i64, std::collections::BTreeSet<String>, std::collections::BTreeSet<String>)> = std::collections::BTreeMap::new();
+    let mut dev_map: std::collections::BTreeMap<String, (String, i64, &'static str)> = std::collections::BTreeMap::new();
+    let mut filtered: Vec<Value> = Vec::new();
+    let mut cat_events: Vec<crate::telemetry_view::EventInput> = Vec::new();
+    for r in &rows {
+        let dev = pol.devices.get(&r.device);
+        let label = dev.map(|d| App::device_label(d, &r.device)).unwrap_or_else(|| if r.device.is_empty() { "Unknown device".into() } else { r.device.clone() });
+        let host = if !r.domain.is_empty() {
+            r.domain.clone()
+        } else if let Ok(ip) = r.remote.parse::<std::net::IpAddr>() {
+            pdns.name_for(crate::pdns::parse_mac(&r.device), ip, now_ts).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let (feed_id, list) = feed_of(&host);
+        let cat = crate::telemetry_view::classify(&host, &feed_id);
+        let target = crate::telemetry_view::format_target(&host, &r.remote, &r.ports);
+        let why = match dev {
+            Some(d) if d.telemetry && !d.telemetry_off => "Always block is set for this device",
+            _ if pol.telemetry_all => "Telemetry blocking is on for all devices (this device follows the firewall setting)",
+            _ => "On a telemetry list",
+        };
+        if !dev_filter.is_empty() && !r.device.to_lowercase().contains(&dev_filter) && !label.to_lowercase().contains(&dev_filter) {
+            continue;
+        }
+        if !q.is_empty() {
+            let hay = format!("{} {} {} {} {} {} {} {}", r.device, label, host, r.remote, list, why, cat.title, cat.why).to_lowercase();
+            if !hay.contains(&q) {
+                continue;
             }
-            json!({ "last": r.last, "first": r.first, "count": r.count, "mac": r.device, "device": label, "host": r.domain, "ip": r.remote, "ports": r.ports, "list": list_of(&r.domain), "why": why })
-        })
+        }
+        attempts += r.count;
+        devices.insert(r.device.clone());
+        if !host.is_empty() {
+            names.insert(host.clone());
+        }
+        let svc_key = if !list.is_empty() { list.clone() } else if !host.is_empty() { host.clone() } else { "Direct IP telemetry".into() };
+        let se = svc_map.entry(svc_key).or_insert_with(|| (0, std::collections::BTreeSet::new(), std::collections::BTreeSet::new()));
+        se.0 += r.count;
+        se.1.insert(r.device.clone());
+        if !host.is_empty() {
+            se.2.insert(host.clone());
+        }
+        let mode = match dev {
+            Some(d) if d.telemetry_off => "off",
+            Some(d) if d.telemetry => "on",
+            _ => "follow",
+        };
+        let de = dev_map.entry(r.device.clone()).or_insert_with(|| (label.clone(), 0, mode));
+        de.1 += r.count;
+        cat_events.push(crate::telemetry_view::EventInput {
+            device: label.clone(),
+            mac: r.device.clone(),
+            host: host.clone(),
+            ip: r.remote.clone(),
+            ports: r.ports.clone(),
+            count: r.count,
+            last: r.last,
+            feed_id,
+            list: list.clone(),
+            source: "firewall",
+        });
+        filtered.push(json!({ "last": r.last, "first": r.first, "count": r.count, "mac": r.device, "device": label, "host": host, "ip": r.remote, "ports": r.ports, "target": target, "list": list, "why": why, "category": cat.title, "category_id": cat.id, "category_why": cat.why, "mode": mode, "source": "firewall" }));
+    }
+    drop(pdns);
+    let fw_seen = crate::telemetry_view::seen_firewall_keys(&cat_events);
+    for dr in &dns_rows {
+        let (feed_id, list) = feed_of(&dr.domain);
+        let is_tel = !feed_id.is_empty() || dr.why.to_ascii_lowercase().contains("telemetry") || crate::telemetry_view::is_known_telemetry_domain(&dr.domain);
+        if !is_tel {
+            continue;
+        }
+        let mac = if !dr.mac.is_empty() {
+            dr.mac.clone()
+        } else {
+            pol.devices.iter().find(|(_, d)| d.ip == dr.ip).map(|(m, _)| m.clone()).unwrap_or_default()
+        };
+        let dev = if !mac.is_empty() { pol.devices.get(&mac) } else { None };
+        let label = dev.map(|d| App::device_label(d, &mac)).unwrap_or_else(|| if !mac.is_empty() { mac.clone() } else if !dr.ip.is_empty() { dr.ip.clone() } else { "Unknown device".into() });
+        let dk = if !mac.is_empty() { &mac } else { &label };
+        if fw_seen.contains(&crate::telemetry_view::dedup_key(dk, &dr.domain)) {
+            continue;
+        }
+        let cat = crate::telemetry_view::classify(&dr.domain, &feed_id);
+        let target = crate::telemetry_view::format_target(&dr.domain, &dr.ip, "");
+        let why = if !dr.why.is_empty() { dr.why.clone() } else { "Blocked by DNS telemetry filter".into() };
+        if !dev_filter.is_empty() && !mac.to_lowercase().contains(&dev_filter) && !label.to_lowercase().contains(&dev_filter) {
+            continue;
+        }
+        if !q.is_empty() {
+            let hay = format!("{} {} {} {} {} {} {} {}", mac, label, dr.domain, dr.ip, list, why, cat.title, cat.why).to_lowercase();
+            if !hay.contains(&q) {
+                continue;
+            }
+        }
+        attempts += dr.count;
+        devices.insert(dk.clone());
+        names.insert(dr.domain.clone());
+        let svc_key = if !list.is_empty() { list.clone() } else { cat.title.to_string() };
+        let se = svc_map.entry(svc_key).or_insert_with(|| (0, std::collections::BTreeSet::new(), std::collections::BTreeSet::new()));
+        se.0 += dr.count;
+        se.1.insert(dk.clone());
+        se.2.insert(dr.domain.clone());
+        let mode = match dev {
+            Some(d) if d.telemetry_off => "off",
+            Some(d) if d.telemetry => "on",
+            _ => "follow",
+        };
+        let de = dev_map.entry(dk.clone()).or_insert_with(|| (label.clone(), 0, mode));
+        de.1 += dr.count;
+        cat_events.push(crate::telemetry_view::EventInput {
+            device: label.clone(),
+            mac: mac.clone(),
+            host: dr.domain.clone(),
+            ip: dr.ip.clone(),
+            ports: String::new(),
+            count: dr.count,
+            last: dr.last,
+            feed_id,
+            list: list.clone(),
+            source: "dns",
+        });
+        filtered.push(json!({ "last": dr.last, "first": dr.first, "count": dr.count, "mac": mac, "device": label, "host": dr.domain, "ip": dr.ip, "ports": "", "target": target, "list": list, "why": why, "category": cat.title, "category_id": cat.id, "category_why": cat.why, "mode": mode, "source": "dns" }));
+    }
+    filtered.sort_by(|a, b| b["last"].as_i64().cmp(&a["last"].as_i64()));
+    let categories = crate::telemetry_view::build_categories(&cat_events, 8);
+    let total = filtered.len();
+    let out: Vec<Value> = filtered.into_iter().skip(offset).take(limit).collect();
+    let mut by_service: Vec<Value> = svc_map
+        .into_iter()
+        .map(|(service, (cnt, devs, hosts))| json!({ "service": service, "attempts": cnt, "devices": devs.len(), "hosts": hosts.into_iter().take(5).collect::<Vec<_>>() }))
         .collect();
+    by_service.sort_by(|a, b| b["attempts"].as_i64().cmp(&a["attempts"].as_i64()));
+    let mut by_device: Vec<Value> = dev_map
+        .into_iter()
+        .map(|(mac, (device, cnt, mode))| json!({ "mac": mac, "device": device, "attempts": cnt, "mode": mode }))
+        .collect();
+    by_device.sort_by(|a, b| b["attempts"].as_i64().cmp(&a["attempts"].as_i64()));
     let ips: Vec<String> = rows.iter().map(|r| r.remote.clone()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
-    let week: std::collections::HashSet<String> = app.log.telemetry_since(crate::caplog::now() - 7 * 86400, 2000).into_iter().map(|r| r.remote).collect();
+    let week: std::collections::HashSet<String> = app.log.telemetry_since(now_ts - 7 * 86400, 2000).into_iter().map(|r| r.remote).collect();
     let exceptions: Vec<Value> = app
         .telemetry_exceptions(&week)
         .into_iter()
@@ -189,5 +318,5 @@ pub(super) fn telemetry_view(app: &App, range: Option<&str>) -> Value {
             json!({ "mac": mac, "device": label, "entry": entry, "scope": if mac.is_empty() { "all" } else { "device" }, "allow_rest": rest })
         })
         .collect();
-    json!({ "range": range, "attempts": attempts, "devices": devices.len(), "names": names.len(), "shared_blocked": app.telemetry_shared_count(&ips), "rows": out, "exceptions": exceptions })
+    json!({ "range": range, "attempts": attempts, "devices": devices.len(), "names": names.len(), "shared_blocked": app.telemetry_shared_count(&ips), "total": total, "offset": offset, "limit": limit, "rows": out, "categories": categories, "by_service": by_service, "by_device": by_device, "exceptions": exceptions })
 }

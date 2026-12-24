@@ -16,6 +16,10 @@ pub(super) fn guarded(app: &Arc<App>, req: &Req, who: crate::auth::Who, token: &
     let p = req.path.as_str();
     match (req.method.as_str(), p) {
         ("GET", "/api/me") => ok(json!({"name": who.name, "admin": who.admin, "perms": who.perms})),
+        ("GET", "/api/bootstrap") => ok(health::bootstrap_view(app, &who)),
+        ("GET", "/api/health-report") => ok(health::health_report(app)),
+        ("POST", "/api/health-report/heal") => health::heal_post(app, &user),
+        ("GET", "/api/events") => health::events_stream(app, &user),
         ("POST", "/api/me/password") => {
             if who.via_key {
                 return resp(403, "application/json", json!({"error": "An API key can't change a password. Sign in on the web."}).to_string());
@@ -148,7 +152,7 @@ pub(super) fn guarded(app: &Arc<App>, req: &Req, who: crate::auth::Who, token: &
             ok(json!({ "ok": true, "cleared": n }))
         }
         ("GET", "/api/firewall") => ok(firewall(app, &user, req.query.contains_key("rules"))),
-        ("GET", "/api/firewall/telemetry") => ok(telemetry_view(app, req.query.get("range").map(|s| s.as_str()))),
+        ("GET", "/api/firewall/telemetry") => ok(telemetry_view(app, req)),
         ("POST", "/api/firewall") => firewall_change(app, req),
         ("GET", "/api/coach") => ok(coach_get(app, &user)),
         ("POST", "/api/coach") => coach_post(app, req),
@@ -210,6 +214,8 @@ pub(super) fn guarded(app: &Arc<App>, req: &Req, who: crate::auth::Who, token: &
         ("POST", "/api/router/vpn") => routerapi::vpn_post(app, req),
         ("POST", "/api/router/dhcp") => routerapi::dhcp_post(app, req),
         ("POST", "/api/router/qos") => routerapi::qos_post(app, req),
+        ("POST", "/api/router/multiwan") => routerapi::multiwan_post(app, req, &user),
+        ("POST", "/api/router/multiwan/switch") => routerapi::multiwan_switch_post(app, req, &user),
         ("POST", "/api/modules") => dnsapi::module_post(app, req),
         ("GET", p) if p == "/api/router" || p.starts_with("/api/router/") => routerapi::get(app, req, &user),
         ("GET", "/api/dns") => dnsapi::overview(app, req, &user),
@@ -229,9 +235,30 @@ pub(super) fn guarded(app: &Arc<App>, req: &Req, who: crate::auth::Who, token: &
             r.extra.push("Content-Disposition: attachment; filename=\"foilgateway-settings.json\"".into());
             r
         }
+        ("POST", "/api/backup") => {
+            let b = body(req);
+            let pass = b["passphrase"].as_str().unwrap_or("");
+            let plain = app.backup_json();
+            if pass.is_empty() {
+                let mut r = resp(200, "application/json", plain);
+                r.extra.push("Content-Disposition: attachment; filename=\"foilgateway-settings.json\"".into());
+                r
+            } else {
+                match encrypt_backup(&plain, pass) {
+                    Ok(env) => {
+                        let mut r = resp(200, "application/json", env.to_string());
+                        r.extra.push("Content-Disposition: attachment; filename=\"foilgateway-settings.enc.json\"".into());
+                        r
+                    }
+                    Err(e) => bad(e),
+                }
+            }
+        }
         ("GET", "/api/storage") => ok(storage_view(app)),
         ("POST", "/api/storage") => storage_action(app, body(req), &user),
         ("POST", "/api/restore") => restore_value(app, body(req), &user),
+        ("GET", "/api/snapshots") => ok(json!({ "snapshots": crate::snapshots::list(&app.dir) })),
+        ("POST", "/api/snapshots/restore") => snapshots_restore_post(app, body(req), &user),
         _ => resp(404, "text/plain", "Not found"),
     }
 }

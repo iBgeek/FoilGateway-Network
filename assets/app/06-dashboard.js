@@ -33,10 +33,48 @@
     const startAlert = Number(qp0.get("alert")) || 0;
     if (startAlert) openAlert(startAlert).catch(() => {});
     new ResizeObserver(() => layCards($(".cards.stats"))).observe(mainEl);
-    let aq = "", ak = "";
-    every(3000, async () => {
+    let aq = "", ak = "", healthOpen = false, healthData = null, healthAt = 0;
+    let healBusy = false, healResult = null, healError = "";
+    const healNames = { capture_db: "Capture Log database", queries_db: "DNS query database", temp_files: "Temporary files", dns_readiness: "DNS resolver", firewall_resync: "Firewall rules", watchdog_ping: "Watchdog heartbeat" };
+    const healPill = (x) => x === "ok" ? "ok" : x === "healed" ? "ok" : x === "warning" ? "warn" : "bad";
+    const healLabel = (x) => x === "ok" ? "OK" : x === "healed" ? "Healed" : x === "warning" ? "Check" : "Problem";
+    const runHeal = async () => {
+      healBusy = true; healError = ""; refresh();
+      try {
+        const r = await api("/api/health-report/heal", {});
+        healResult = r;
+        if (r && r.health) { healthData = r.health; healthAt = Date.now(); LAST_HEALTH = r.health; }
+        announce(r && r.healed ? "Self-Heal finished and fixed what it could." : "Self-Heal finished. Nothing needed fixing.");
+      } catch (e) {
+        healError = e.message === "Still applying…" ? "" : (e.message || String(e));
+      }
+      healBusy = false;
+      refresh();
+    };
+    const healButton = (cls) => h("button.small" + (cls || ""), { id: "self-heal-btn", perm: "admin", type: "button", disabled: healBusy, onclick: runHeal }, healBusy ? "Running Self-Heal…" : "Run Self-Heal");
+    const healReport = () => {
+      if (healError) return h("div.v3-heal-result", { id: "self-heal-result", role: "alert" }, h("p.err", "Self-Heal didn't run: " + healError));
+      if (!healResult) return null;
+      const acts = healResult.actions || [];
+      return h("div.v3-heal-result", { id: "self-heal-result", role: "status" },
+        h("p.v3-heal-sum", h("b", healResult.healed ? "Self-Heal fixed what it could." : "Self-Heal finished. Nothing needed fixing."), " " + acts.length + " checks ran."),
+        h("div.v3-health-checks", acts.map((a) => h("div.v3-hcheck",
+          h("span.pill." + healPill(a.status), healLabel(a.status)),
+          h("div", h("b", healNames[a.name] || a.name), h("span", a.detail || ""))))));
+    };
+    const mwPill = (d) => {
+      const m = (d && d.multiwan) || (healthData && healthData.multiwan);
+      if (!m || !m.enabled) return null;
+      const backup = m.active === "backup";
+      return h("a.v3-mw-pill" + (backup ? ".warn" : ""), { id: "dash-multiwan", href: "/router/dualwan", title: "Open Dual-WAN Failover" },
+        h("span.v3-live-dot" + (backup ? ".warn" : "")), "Dual-WAN: " + (backup ? "On backup WAN" : "On primary WAN") + (m.manual_override ? " (manual)" : ""));
+    };
+    every(4000, async () => {
       const requestedView = mapView;
       const d = await api("/api/dashboard?map_view=" + requestedView);
+      if (!healthData || Date.now() - healthAt > 15000) {
+        try { healthData = await api("/api/health-report"); healthAt = Date.now(); LAST_HEALTH = healthData; } catch (e) {}
+      }
       if (requestedView !== mapView) return;
       const st = d.status;
       statusBox(st);
@@ -48,9 +86,51 @@
       const q = aq.toLowerCase();
       const alerts = stable("alerts", ak + "|" + q, d.alerts, alertKey).filter((a) => (!ak || alertKind(a) === ak) && (!q || (a.text + " " + (a.device || "")).toLowerCase().includes(q)));
       const chip = (k, label) => h("button.chip" + (ak === k ? ".on" : ""), { onclick: () => { ak = k; refresh(); } }, label);
+      const hCard = getLayout() === "v3" ? (() => {
+        const hd = healthData;
+        const ok = hd ? !!hd.healthy : !st.hold;
+        const score = hd && hd.score != null ? hd.score : (st.hold ? 40 : 100);
+        const stateCls = st.hold || !ok ? "bad" : st.mode === "audit" ? "warn" : "ok";
+        const stateTitle = st.hold ? "Needs Attention" : !ok ? "Check System Health" : st.mode === "audit" ? "Audit Mode (Logging Only)" : "Network Protected";
+        const stateSub = hd ? ("Health score " + score + "% · " + (hd.checks || []).filter((c) => c.ok).length + " of " + (hd.checks || []).length + " checks passing" + (hd.kernel && hd.kernel.qos_tier ? " · QoS: " + hd.kernel.qos_tier : "")) : ("Mode: " + (MODE[st.mode] || st.mode) + " · " + d.online + " devices online");
+        return h("section.v3-health-card", { "data-k": "v3-health" },
+          h("div.v3-health-top",
+            h("div.v3-health-state",
+              h("div.v3-health-orb." + stateCls, score + "%"),
+              h("div", h("h2.v3-health-title", stateTitle), h("p.v3-health-sub", stateSub))),
+            h("div.row",
+              h("a.btn.small.quiet", { href: "/firewall/telemetry" }, st.telemetry_all ? "Telemetry: Blocking All" : "Telemetry: Per-Device"),
+              h("a.btn.small.quiet", { href: "/updates" }, st.update_available ? "Update " + st.update_available : "Updates"),
+              hd && hd.checks && hd.checks.length ? h("button.small.quiet", { type: "button", onclick: () => { healthOpen = !healthOpen; refresh(); } }, healthOpen ? "Hide Checks" : "Health Checks") : null,
+              healButton(".quiet"),
+              mwPill(d))),
+          healthOpen && hd && hd.checks ? h("div.v3-health-checks", hd.checks.map((ck) =>
+            h("div.v3-hcheck",
+              h("span.pill." + (ck.ok ? "ok" : "bad"), ck.ok ? "OK" : "Fix"),
+              h("div", h("b", ck.label), h("span", ck.detail))))) : null,
+          healReport());
+      })() : null;
+      const classicHealth = getLayout() === "v2" ? h("section.panel.classic-health", { "data-k": "classic-health" },
+        h("div.panel-head", h("h2", "System Health"),
+          h("span.pill." + (healthData ? (healthData.healthy ? "ok" : "bad") : ""), healthData ? "Health score " + healthData.score + "%" : ""),
+          mwPill(d),
+          ROUTER_MOD && !(d.multiwan && d.multiwan.enabled) ? h("a.btn.small.quiet", { href: "/router/dualwan" }, "Dual-WAN") : null,
+          h("span.push"),
+          h("a.btn.small.quiet", { href: "/firewall/telemetry" }, st.telemetry_all ? "Telemetry: Blocking All" : "Telemetry: Per-Device"),
+          h("a.btn.small.quiet", { href: "/settings/storage" }, "Snapshots"),
+          h("a.btn.small.quiet", { href: "/settings/setup" }, "Encrypted Backup"),
+          h("a.btn.small.quiet", { href: "/settings/view" }, "Layout"),
+          healthData && healthData.checks && healthData.checks.length ? h("button.small.quiet", { type: "button", onclick: () => { healthOpen = !healthOpen; refresh(); } }, healthOpen ? "Hide Checks" : "Health Checks") : null,
+          healButton(".quiet")),
+        healthOpen && healthData && healthData.checks ? h("div.v3-health-checks", healthData.checks.map((ck) => h("div.v3-hcheck",
+          h("span.pill." + (ck.ok ? "ok" : "bad"), ck.ok ? "OK" : "Fix"),
+          h("div", h("b", ck.label), h("span", ck.detail))))) : null,
+        healReport()) : null;
       render(
         header("Dashboard", st),
         pendingNote(st), pathNote(st), adminNudge(st),
+        hCard,
+        classicHealth,
         (() => {
           const make = {
             mode: () => card("Mode", MODE[st.mode], "", st.telemetry_all ? "telemetry blocked" : "telemetry allowed"),

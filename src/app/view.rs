@@ -10,13 +10,16 @@ impl App {
                 return l.tz_offset;
             }
         }
-        let out = std::process::Command::new("date").env("TZ", &tz).arg("+%z").output();
-        let z = out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
-        let sign = if z.starts_with('-') { -1 } else { 1 };
-        let digits: String = z.chars().filter(|c| c.is_ascii_digit()).collect();
-        let (h, m) = (digits.get(..2).and_then(|x| x.parse::<i64>().ok()).unwrap_or(0), digits.get(2..4).and_then(|x| x.parse::<i64>().ok()).unwrap_or(0));
+        let off = tzif_offset_at(&tz, now()).unwrap_or_else(|| {
+            let out = std::process::Command::new("date").env("TZ", &tz).arg("+%z").output();
+            let z = out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+            let sign = if z.starts_with('-') { -1 } else { 1 };
+            let digits: String = z.chars().filter(|c| c.is_ascii_digit()).collect();
+            let (h, m) = (digits.get(..2).and_then(|x| x.parse::<i64>().ok()).unwrap_or(0), digits.get(2..4).and_then(|x| x.parse::<i64>().ok()).unwrap_or(0));
+            sign * (h * 3600 + m * 60)
+        });
         let mut l = mutex(&self.live);
-        l.tz_offset = sign * (h * 3600 + m * 60);
+        l.tz_offset = off;
         l.tz_checked = Some(Instant::now());
         l.tz_for = tz;
         l.tz_offset
@@ -223,4 +226,72 @@ impl App {
         *mutex(&self.home) = (place.clone(), t);
         place
     }
+}
+
+
+pub(crate) fn tzif_offset_at(tz: &str, now_secs: i64) -> Option<i64> {
+    let tz = tz.trim();
+    if tz.is_empty() || tz.eq_ignore_ascii_case("UTC") || tz.eq_ignore_ascii_case("GMT") {
+        return Some(0);
+    }
+    if tz.contains("..") || tz.starts_with('/') {
+        return None;
+    }
+    let bytes = std::fs::read(format!("/usr/share/zoneinfo/{tz}")).ok()?;
+    parse_tzif_offset(&bytes, now_secs)
+}
+
+fn parse_tzif_offset(b: &[u8], now_secs: i64) -> Option<i64> {
+    if b.len() < 44 || &b[0..4] != b"TZif" {
+        return None;
+    }
+    let ver = b[4];
+    let u32_be = |off: usize| -> Option<usize> {
+        let s = b.get(off..off + 4)?;
+        Some(u32::from_be_bytes([s[0], s[1], s[2], s[3]]) as usize)
+    };
+    let i32_be = |off: usize| -> Option<i32> {
+        let s = b.get(off..off + 4)?;
+        Some(i32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+    };
+    let i64_be = |off: usize| -> Option<i64> {
+        let s = b.get(off..off + 8)?;
+        Some(i64::from_be_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
+    };
+    let (hdr, time_sz) = if ver == b'2' || ver == b'3' {
+        let isut1 = u32_be(20)?;
+        let isstd1 = u32_be(24)?;
+        let leap1 = u32_be(28)?;
+        let time1 = u32_be(32)?;
+        let type1 = u32_be(36)?;
+        let char1 = u32_be(40)?;
+        let off2 = 44 + time1 * 5 + type1 * 6 + char1 + leap1 * 8 + isstd1 + isut1;
+        if b.get(off2..off2 + 4) == Some(b"TZif") { (off2, 8usize) } else { (0usize, 4usize) }
+    } else {
+        (0usize, 4usize)
+    };
+    let time_cnt = u32_be(hdr + 32)?;
+    let type_cnt = u32_be(hdr + 36)?;
+    if type_cnt == 0 {
+        return None;
+    }
+    let times_off = hdr + 44;
+    let idxs_off = times_off + time_cnt * time_sz;
+    let types_off = idxs_off + time_cnt;
+    if types_off + type_cnt * 6 > b.len() {
+        return None;
+    }
+    let mut chosen = 0usize;
+    for i in 0..time_cnt {
+        let t = if time_sz == 8 { i64_be(times_off + i * 8)? } else { i32_be(times_off + i * 4)? as i64 };
+        if t <= now_secs {
+            chosen = *b.get(idxs_off + i)? as usize;
+        } else {
+            break;
+        }
+    }
+    if chosen >= type_cnt {
+        chosen = 0;
+    }
+    Some(i32_be(types_off + chosen * 6)? as i64)
 }

@@ -206,7 +206,7 @@ fn get_row(db: &Connection, id: i64) -> Option<Row> {
 
 impl Log {
     pub fn switch_to(&self, path: &str, copy: bool) -> Result<(), String> {
-        let mut g = self.db();
+        let g = self.db();
         if copy && !std::path::Path::new(path).exists() {
             g.execute("VACUUM INTO ?1", [path]).map_err(|e| format!("copying the log: {e}"))?;
         }
@@ -248,6 +248,22 @@ impl Log {
         let _ = g.execute("DETACH DATABASE other", []);
         r
     }
+    pub fn checkpoint(&self) {
+        let g = self.db();
+        let _ = g.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    }
+
+    pub fn latest_id(&self) -> i64 {
+        let g = self.db();
+        g.query_row("SELECT COALESCE(MAX(id), 0) FROM events", [], |r| r.get(0)).unwrap_or(0)
+    }
+
+    pub fn quick_check(&self) -> Result<String, String> {
+        let g = self.db();
+        g.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))
+            .map_err(|e| format!("capture.db quick_check failed: {e}"))
+    }
+
     pub fn open(path: &str) -> Result<Log, String> {
         let db = Connection::open(path).map_err(|e| format!("can't open the log: {e}"))?;
         db.execute_batch(
@@ -314,7 +330,7 @@ impl Log {
 
     pub fn telemetry_since(&self, since: i64, limit: i64) -> Vec<TelemetryRow> {
         let conn = self.db();
-        let Ok(mut q) = conn.prepare("SELECT last, first, device, COALESCE(domain,''), COALESCE(remote,''), COALESCE(ports,''), count, COALESCE(dir,'') FROM events WHERE kind = 'block' AND reason = 'telemetry' AND last >= ?1 ORDER BY last DESC LIMIT ?2") else { return vec![] };
+        let Ok(mut q) = conn.prepare("SELECT last, first, device, COALESCE(domain,''), COALESCE(remote,''), COALESCE(ports,''), count, COALESCE(dir,'') FROM events WHERE kind = 'block' AND reason IN ('telemetry', 'fgw:telemetry') AND last >= ?1 ORDER BY last DESC LIMIT ?2") else { return vec![] };
         q.query_map(params![since, limit], |r| Ok(TelemetryRow { last: r.get(0)?, first: r.get(1)?, device: r.get(2)?, domain: r.get(3)?, remote: r.get(4)?, ports: r.get(5)?, count: r.get(6)?, dir: r.get(7)? }))
             .map(|rows| rows.flatten().collect())
             .unwrap_or_default()
@@ -377,9 +393,8 @@ impl Log {
 
     pub fn audit_list(&self, since: i64, limit: i64) -> (Vec<AuditRow>, i64) {
         let db = self.db();
-        let base = "FROM events WHERE kind = 'audit' AND handled = 0 AND last >= ?1 GROUP BY device, reason, remote";
-        let total: i64 = db.query_row(&format!("SELECT COUNT(*) FROM (SELECT 1 {base})"), params![since], |r| r.get(0)).unwrap_or(0);
-        let Ok(mut st) = db.prepare(&format!("SELECT device, reason, remote, MAX(dir), SUM(count), MIN(first), MAX(last), MAX(text), GROUP_CONCAT(CASE WHEN COALESCE(ports,'') != '' THEN ports ELSE CASE WHEN port > 0 THEN proto || ' ' || port ELSE proto END END, ','), MAX(COALESCE(domain,'')) {base} ORDER BY MAX(last) DESC LIMIT ?2")) else { return (vec![], 0) };
+        let total: i64 = db.query_row("SELECT COUNT(*) FROM (SELECT 1 FROM events WHERE kind = 'audit' AND handled = 0 AND last >= ?1 GROUP BY device, reason, remote)", params![since], |r| r.get(0)).unwrap_or(0);
+        let Ok(mut st) = db.prepare("SELECT device, reason, remote, MAX(dir), SUM(count), MIN(first), MAX(last), MAX(text), GROUP_CONCAT(CASE WHEN COALESCE(ports,'') != '' THEN ports ELSE CASE WHEN port > 0 THEN proto || ' ' || port ELSE proto END END, ','), MAX(COALESCE(domain,'')) FROM events WHERE kind = 'audit' AND handled = 0 AND last >= ?1 GROUP BY device, reason, remote ORDER BY MAX(last) DESC LIMIT ?2") else { return (vec![], 0) };
         let rows = st.query_map(params![since, limit], |r| {
             let mut ports = String::new();
             for p in r.get::<_, Option<String>>(8)?.unwrap_or_default().split(',') {
@@ -415,7 +430,8 @@ impl Log {
         let db=self.db();
         let _=db.execute("UPDATE events SET handled=1 WHERE kind='alert' AND reason NOT IN ('port_sweep','tcp_failure') AND device=?1 AND remote=?2 AND ?2!='' AND proto=?3 AND port=?4 AND dir=?5",params![device,m.remote,m.proto,m.port,m.dir]);
         if m.proto=="tcp" {
-            for table in ["pattern_support","pattern_flows"] {let _=db.execute(&format!("UPDATE {table} SET handled=1 WHERE port=?1 AND dir=?2 AND alert_id IN (SELECT id FROM events WHERE device=?3 AND remote=?4)"),params![m.port,m.dir,device,m.remote]);}
+            let _ = db.execute("UPDATE pattern_support SET handled=1 WHERE port=?1 AND dir=?2 AND alert_id IN (SELECT id FROM events WHERE device=?3 AND remote=?4)", params![m.port, m.dir, device, m.remote]);
+            let _ = db.execute("UPDATE pattern_flows SET handled=1 WHERE port=?1 AND dir=?2 AND alert_id IN (SELECT id FROM events WHERE device=?3 AND remote=?4)", params![m.port, m.dir, device, m.remote]);
             let _=db.execute("UPDATE events SET handled=1 WHERE device=?1 AND remote=?2 AND reason IN ('port_sweep','tcp_failure') AND EXISTS(SELECT 1 FROM pattern_support WHERE alert_id=events.id) AND NOT EXISTS(SELECT 1 FROM pattern_support WHERE alert_id=events.id AND handled=0)",params![device,m.remote]);
         }
     }
@@ -699,16 +715,17 @@ impl Log {
     pub fn page(&self, kind: &str, search: &str, since: i64, until: i64, sort: &str, offset: i64, limit: i64) -> (Vec<Row>, i64) {
         let db = self.db();
         let like = format!("%{search}%");
-        let order = match sort {
-            "old" => "last ASC, id ASC",
-            "count" => "count DESC, last DESC",
-            _ => "last DESC",
+        const COUNT_SQL: &str = "SELECT COUNT(*) FROM events WHERE ((?1 = 'look' AND kind IN ('alert','device') AND handled = 0 AND COALESCE(reason,'') NOT IN ('surge', 'refused') AND COALESCE(outcome,'unknown') != 'dropped' AND NOT (kind = 'device' AND COALESCE(reason,'') = 'port_observed')) OR (?1 = 'alert' AND kind = 'alert' AND handled = 0 AND COALESCE(reason,'') != 'surge' AND COALESCE(outcome,'unknown') != 'dropped' AND NOT (kind = 'device' AND COALESCE(reason,'') = 'port_observed')) OR (?1 NOT IN ('look','alert') AND (?1 = '' OR kind = ?1))) AND (?2 = '%%' OR text LIKE ?2 OR device LIKE ?2 OR remote LIKE ?2 OR domain LIKE ?2) AND last >= ?3 AND last <= ?4";
+        const PAGE_NEW: &str = "SELECT id, first, last, kind, device, text, count, handled, COALESCE(reason, ''), COALESCE(remote, ''), COALESCE(dir, ''), CASE WHEN COALESCE(ports,'') != '' THEN ports WHEN port > 0 THEN proto || ' ' || port ELSE COALESCE(proto, '') END, COALESCE(domain, ''), COALESCE(outcome,'unknown') FROM events WHERE ((?1 = 'look' AND kind IN ('alert','device') AND handled = 0 AND COALESCE(reason,'') NOT IN ('surge', 'refused') AND COALESCE(outcome,'unknown') != 'dropped' AND NOT (kind = 'device' AND COALESCE(reason,'') = 'port_observed')) OR (?1 = 'alert' AND kind = 'alert' AND handled = 0 AND COALESCE(reason,'') != 'surge' AND COALESCE(outcome,'unknown') != 'dropped' AND NOT (kind = 'device' AND COALESCE(reason,'') = 'port_observed')) OR (?1 NOT IN ('look','alert') AND (?1 = '' OR kind = ?1))) AND (?2 = '%%' OR text LIKE ?2 OR device LIKE ?2 OR remote LIKE ?2 OR domain LIKE ?2) AND last >= ?3 AND last <= ?4 ORDER BY last DESC LIMIT ?5 OFFSET ?6";
+        const PAGE_OLD: &str = "SELECT id, first, last, kind, device, text, count, handled, COALESCE(reason, ''), COALESCE(remote, ''), COALESCE(dir, ''), CASE WHEN COALESCE(ports,'') != '' THEN ports WHEN port > 0 THEN proto || ' ' || port ELSE COALESCE(proto, '') END, COALESCE(domain, ''), COALESCE(outcome,'unknown') FROM events WHERE ((?1 = 'look' AND kind IN ('alert','device') AND handled = 0 AND COALESCE(reason,'') NOT IN ('surge', 'refused') AND COALESCE(outcome,'unknown') != 'dropped' AND NOT (kind = 'device' AND COALESCE(reason,'') = 'port_observed')) OR (?1 = 'alert' AND kind = 'alert' AND handled = 0 AND COALESCE(reason,'') != 'surge' AND COALESCE(outcome,'unknown') != 'dropped' AND NOT (kind = 'device' AND COALESCE(reason,'') = 'port_observed')) OR (?1 NOT IN ('look','alert') AND (?1 = '' OR kind = ?1))) AND (?2 = '%%' OR text LIKE ?2 OR device LIKE ?2 OR remote LIKE ?2 OR domain LIKE ?2) AND last >= ?3 AND last <= ?4 ORDER BY last ASC, id ASC LIMIT ?5 OFFSET ?6";
+        const PAGE_COUNT: &str = "SELECT id, first, last, kind, device, text, count, handled, COALESCE(reason, ''), COALESCE(remote, ''), COALESCE(dir, ''), CASE WHEN COALESCE(ports,'') != '' THEN ports WHEN port > 0 THEN proto || ' ' || port ELSE COALESCE(proto, '') END, COALESCE(domain, ''), COALESCE(outcome,'unknown') FROM events WHERE ((?1 = 'look' AND kind IN ('alert','device') AND handled = 0 AND COALESCE(reason,'') NOT IN ('surge', 'refused') AND COALESCE(outcome,'unknown') != 'dropped' AND NOT (kind = 'device' AND COALESCE(reason,'') = 'port_observed')) OR (?1 = 'alert' AND kind = 'alert' AND handled = 0 AND COALESCE(reason,'') != 'surge' AND COALESCE(outcome,'unknown') != 'dropped' AND NOT (kind = 'device' AND COALESCE(reason,'') = 'port_observed')) OR (?1 NOT IN ('look','alert') AND (?1 = '' OR kind = ?1))) AND (?2 = '%%' OR text LIKE ?2 OR device LIKE ?2 OR remote LIKE ?2 OR domain LIKE ?2) AND last >= ?3 AND last <= ?4 ORDER BY count DESC, last DESC LIMIT ?5 OFFSET ?6";
+        let page_sql = match sort {
+            "old" => PAGE_OLD,
+            "count" => PAGE_COUNT,
+            _ => PAGE_NEW,
         };
-        let actionable = "handled = 0 AND COALESCE(reason,'') NOT IN ('surge', 'refused') AND COALESCE(outcome,'unknown') != 'dropped' AND NOT (kind = 'device' AND COALESCE(reason,'') = 'port_observed')";
-        let alert_rows = actionable.replace("NOT IN ('surge', 'refused')", "!= 'surge'");
-        let filter = format!("WHERE ((?1 = 'look' AND kind IN ('alert','device') AND {actionable}) OR (?1 = 'alert' AND kind = 'alert' AND {alert_rows}) OR (?1 NOT IN ('look','alert') AND (?1 = '' OR kind = ?1))) AND (?2 = '%%' OR text LIKE ?2 OR device LIKE ?2) AND last >= ?3 AND last <= ?4");
-        let total: i64 = db.query_row(&format!("SELECT COUNT(*) FROM events {filter}"), params![kind, like, since, until], |r| r.get(0)).unwrap_or(0);
-        let mut st = match db.prepare(&format!("SELECT {ROW_COLS} FROM events {filter} ORDER BY {order} LIMIT ?5 OFFSET ?6")) {
+        let total: i64 = db.query_row(COUNT_SQL, params![kind, like, since, until], |r| r.get(0)).unwrap_or(0);
+        let mut st = match db.prepare(page_sql) {
             Ok(s) => s,
             Err(_) => return (vec![], 0),
         };
@@ -718,8 +735,8 @@ impl Log {
             for row in &mut rows {
                 if row.reason!="port_sweep"&&row.reason!="tcp_failure"{continue;}
                 let flow_count:i64=db.query_row("SELECT COUNT(*) FROM pattern_flows WHERE alert_id=?1",params![row.id],|r|r.get(0)).unwrap_or(0);
-                let table=if flow_count>0{"pattern_flows"}else{"pattern_support"};
-                if let Ok(mut st)=db.prepare(&format!("SELECT port FROM {table} WHERE alert_id=?1 AND handled=0 ORDER BY port")) {
+                let port_sql = if flow_count > 0 { "SELECT port FROM pattern_flows WHERE alert_id=?1 AND handled=0 ORDER BY port" } else { "SELECT port FROM pattern_support WHERE alert_id=?1 AND handled=0 ORDER BY port" };
+                if let Ok(mut st) = db.prepare(port_sql) {
                     if let Ok(ports)=st.query_map(params![row.id],|r|r.get::<_,u16>(0)) {
                         let mut active:Vec<_>=ports.flatten().collect();if active.is_empty(){continue;}
                         let attempts=active.len();active.dedup();let count=if row.reason=="port_sweep"{active.len()}else{attempts};let ports=active.iter().map(|p|format!("tcp {p}")).collect::<Vec<_>>().join(",");

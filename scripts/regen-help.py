@@ -326,7 +326,6 @@ mark.help-hit {{ background:#5a4214; color:var(--warn-strong); padding:0 2px; bo
 }})();
 </script></body></html>
 """
-    help_dir.joinpath("manual.html").write_text(manual)
     (ROOT / "assets/manual.html").write_text(manual)
     print(f"regen-help: {note}")
 

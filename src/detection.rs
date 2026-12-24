@@ -27,12 +27,12 @@ pub struct Signal {
 struct Flow(String, IpAddr, IpAddr, u16, u16, u32);
 impl Signal {
     pub fn key(&self) -> String {
-        serde_json::to_string(&self.flow()).unwrap()
+        serde_json::to_string(&self.flow()).unwrap_or_default()
     }
     fn response_key(&self) -> String {
         let mut f = self.flow();
         f.5 = f.5.wrapping_sub(1);
-        serde_json::to_string(&f).unwrap()
+        serde_json::to_string(&f).unwrap_or_default()
     }
     fn flow(&self) -> Flow {
         Flow(
@@ -447,20 +447,22 @@ pub fn decode(name: &str, b: &[u8]) -> Result<Signal, String> {
         .join(":");
     let ip = |a: usize| -> IpAddr {
         if v6 {
-            std::net::Ipv6Addr::from(<[u8; 16]>::try_from(&b[a..a + 16]).unwrap()).into()
+            let mut oct = [0u8; 16];
+            oct.copy_from_slice(&b[a..a + 16]);
+            std::net::Ipv6Addr::from(oct).into()
         } else {
-            std::net::Ipv4Addr::from(<[u8; 4]>::try_from(&b[a..a + 4]).unwrap()).into()
+            std::net::Ipv4Addr::new(b[a], b[a + 1], b[a + 2], b[a + 3]).into()
         }
     };
     let a = 8 + 2 * iplen;
     let u16at = |n| u16::from_be_bytes([b[n], b[n + 1]]);
-    let u32at = |n| u32::from_be_bytes(b[n..n + 4].try_into().unwrap());
+    let u32at = |n| u32::from_be_bytes([b[n], b[n + 1], b[n + 2], b[n + 3]]);
     let (sport, dport, seq, tag) = if syn {
         (
             u16at(a),
             u16at(a + 2),
             u32at(a + 4),
-            u32::from_ne_bytes(b[a + 8..a + 12].try_into().unwrap()),
+            u32::from_ne_bytes([b[a + 8], b[a + 9], b[a + 10], b[a + 11]]),
         )
     } else {
         (u16at(a + 2), u16at(a), u32at(a + 4), 0)
@@ -623,10 +625,10 @@ impl Reader {
                     return Err("Truncated observation header".into());
                 }
                 let h = &buf[off..];
-                let length = u32::from_ne_bytes(h[..4].try_into().unwrap()) as usize;
-                let ty = u16::from_ne_bytes(h[4..6].try_into().unwrap());
-                let flags = u16::from_ne_bytes(h[6..8].try_into().unwrap());
-                let got = u32::from_ne_bytes(h[8..12].try_into().unwrap());
+                let length = u32::from_ne_bytes([h[0], h[1], h[2], h[3]]) as usize;
+                let ty = u16::from_ne_bytes([h[4], h[5]]);
+                let flags = u16::from_ne_bytes([h[6], h[7]]);
+                let got = u32::from_ne_bytes([h[8], h[9], h[10], h[11]]);
                 if length < 16 || off + length > n as usize || got != self.seq || flags & 0x10 != 0
                 {
                     return Err("Interrupted or invalid observation dump".into());
@@ -634,7 +636,7 @@ impl Reader {
                 let b = &buf[off + 16..off + length];
                 off += (length + 3) & !3;
                 if ty == 3 {
-                    if b.len() >= 4 && i32::from_ne_bytes(b[..4].try_into().unwrap()) != 0 {
+                    if b.len() >= 4 && i32::from_ne_bytes([b[0], b[1], b[2], b[3]]) != 0 {
                         return Err("Kernel interrupted observation dump".into());
                     }
                     done = true;
@@ -665,7 +667,7 @@ impl Reader {
         for b in parts {
             for (ty, value) in attrs(&b[4..])? {
                 if ty == 1 && value.len() == 4 {
-                    return Ok(u32::from_be_bytes(value.try_into().unwrap()));
+                    return Ok(u32::from_be_bytes([value[0], value[1], value[2], value[3]]));
                 }
             }
         }

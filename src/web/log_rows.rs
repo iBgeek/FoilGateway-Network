@@ -40,6 +40,20 @@ pub(super) fn log_rows(app: &App, rows: Vec<crate::caplog::Row>) -> Vec<Value> {
     rows.into_iter()
         .map(|r| {
             let mut v = json!(r);
+            let action = if !r.outcome.is_empty() {
+                r.outcome.as_str()
+            } else {
+                match r.kind.as_str() {
+                    "blocked" | "block" => "blocked",
+                    "audit" => "audit",
+                    "alert" => "alert",
+                    "setting" => "setting",
+                    "device" => "device",
+                    _ => "allowed",
+                }
+            };
+            v["ip"] = json!(r.remote);
+            v["action"] = json!(action);
             if let Some((label, policy)) = labels.get(r.device.as_str()) {
                 v["label"] = json!(label);
                 v["policy"] = policy.clone();

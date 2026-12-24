@@ -63,9 +63,12 @@
   function geoCard(g, conns, home) {
     if (!g.on || !g.loaded) {
       if (g.on && (g.phase === 1 || g.phase === 2)) return h("div.map-off", geoProgress(g));
-      return h("div.map-off",
-        h("div", g.on ? (g.error ? geoFailed(g) : "Location database is on but not downloaded yet.") : "The map needs the free DB-IP location database. It's off until you turn it on, and it is " + g.size_note + " to download."),
-        g.on && g.error ? geoRetry() : h("a.btn", { perm: "admin", href: "/settings/general#geo" }, "Location settings"));
+      map.set({ flows: [] }, home);
+      return h("div.mapwrap",
+        h("div.map-stage", map.cv),
+        h("div.v3-map-note",
+          h("span", g.on ? (g.error ? geoFailed(g) : "Location database is on but not downloaded yet.") : "Enable the free DB-IP location database (" + g.size_note + ") to plot live connection flows."),
+          g.on && g.error ? geoRetry() : h("a.btn.small", { perm: "admin", href: "/settings/general#geo" }, "Location settings")));
     }
     map.set(conns, home);
     return h("div", h("div.map-stage", map.cv), h("div.legend", h("span", h("i.sw.out"), "Outbound from your network"), h("span", h("i.sw.in"), "Inbound to your network"), home ? h("span", h("i.sw.home"), "This gateway") : null, h("span.hint", "Hover a dot to see devices and destination · " + (conns && conns.blocked ? "stopped attempts in the last 1-2 minutes (log rate-limited)" : "fresh forwarded activity"))),
@@ -87,13 +90,15 @@
       }).filter((f) => f.lat != null && f.lon != null);
       if (!raf) raf = requestAnimationFrame(frame);
     }
+    const redMot = () => window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     function frame(ms) {
       raf = 0;
       if (!cv.isConnected) return;
-      const dt = anim && last ? Math.min(0.1, (ms - last) / 1000) : 0;
-      last = ms; if (anim) clock += dt;
-      draw(anim ? dt : 0);
-      raf = requestAnimationFrame(frame);
+      const active = anim && !document.hidden && !redMot();
+      const dt = active && last ? Math.min(0.1, (ms - last) / 1000) : 0;
+      last = ms; if (active) clock += dt;
+      draw(active ? dt : 0);
+      if (active && (flows.length || home)) raf = requestAnimationFrame(frame);
     }
     function draw(dt) {
       const w = cv.clientWidth, ht = cv.clientHeight, sc = window.devicePixelRatio || 1;
@@ -104,7 +109,16 @@
       const worldW = Math.min(w, ht * 2), worldH = worldW / 2;
       const ox = (w - worldW) / 2, oy = (ht - worldH) / 2;
       const P = (lon, lat) => [ox + (lon + 180) / 360 * worldW, oy + (90 - lat) / 180 * worldH];
-      o.fillStyle = "#071018"; o.fillRect(0, 0, w, ht);
+      o.fillStyle = "#07111e"; o.fillRect(0, 0, w, ht);
+      o.strokeStyle = "rgba(56, 189, 248, 0.06)"; o.lineWidth = 0.6;
+      for (let g = 1; g < 6; g++) {
+        const gy = oy + (worldH * g) / 6;
+        o.beginPath(); o.moveTo(ox, gy); o.lineTo(ox + worldW, gy); o.stroke();
+      }
+      for (let g = 1; g < 12; g++) {
+        const gx = ox + (worldW * g) / 12;
+        o.beginPath(); o.moveTo(gx, oy); o.lineTo(gx, oy + worldH); o.stroke();
+      }
       if (typeof LAND !== "undefined") {
         if (!land) {
           land = new Path2D();
@@ -113,8 +127,8 @@
             land.closePath();
           }
         }
-        o.fillStyle = "#13304a"; o.fill(land);
-        o.strokeStyle = "rgba(125, 211, 252, 0.5)"; o.lineWidth = 0.6; o.stroke(land);
+        o.fillStyle = "#163552"; o.fill(land);
+        o.strokeStyle = "rgba(56, 189, 248, 0.55)"; o.lineWidth = 0.7; o.stroke(land);
       }
       const maxB = Math.max(1, ...flows.map((f) => f.bytes));
       const hx = home ? P(home.lon, home.lat) : null;

@@ -25,6 +25,10 @@ pub(super) fn dashboard_view(app: &App, user: &str, blocked: bool) -> Value {
         }
     }
     let (conn_list, conn_map) = conns(app, None);
+    let tel_rows = app.log.telemetry_since(now() - 86400, 500);
+    let tel_attempts: i64 = tel_rows.iter().map(|r| r.count).sum();
+    let tel_devs: std::collections::HashSet<&str> = tel_rows.iter().map(|r| r.device.as_str()).collect();
+    let tel_all = read_lock(&app.policy).telemetry_all;
     json!({
         "status": status(app, user),
         "online": online,
@@ -36,6 +40,8 @@ pub(super) fn dashboard_view(app: &App, user: &str, blocked: bool) -> Value {
         "alerts": all,
         "summary": app.summary(),
         "geo": geo_state(app),
+        "telemetry": { "enabled_all": tel_all, "attempts_24h": tel_attempts, "devices_24h": tel_devs.len() },
+        "multiwan": health::multiwan_summary(app),
     })
 }
 

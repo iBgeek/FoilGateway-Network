@@ -55,7 +55,7 @@ pub(super) fn ports_change(app: &Arc<App>, req: &Req, user: &str) -> Resp {
             if !pol.inbound.iter().any(|i| i.same(&proto, port, &mac)) {
                 pol.inbound.push(crate::policy::InPort { proto: proto.clone(), port, mac: mac.clone(), custom: true, ..Default::default() });
             }
-            let i = pol.inbound.iter_mut().find(|i| i.same(&proto, port, &mac)).unwrap();
+            let Some(i) = pol.inbound.iter_mut().find(|i| i.same(&proto, port, &mac)) else { return bad("Port entry missing."); };
             i.new = false;
             if choice == "global" {
                 i.own = false;
@@ -198,7 +198,7 @@ pub(super) fn device_change(app: &App, req: &Req) -> Resp {
     if b["dns_lists"].is_array() {
         let label = App::device_label(d, &mac);
         let known: Vec<String> = pol.dns.lists.iter().filter(|l| l.on).map(|l| l.id.clone()).collect();
-        let mut want: Vec<String> = b["dns_lists"].as_array().unwrap().iter().filter_map(|x| x.as_str()).filter(|x| known.iter().any(|k| k == x)).map(String::from).collect();
+        let mut want: Vec<String> = b["dns_lists"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).filter(|x| known.iter().any(|k| k == x)).map(String::from).collect()).unwrap_or_default();
         want.sort();
         want.dedup();
         what.push(format!("{label} uses {} of {} DNS blocklists", want.len(), known.len()));

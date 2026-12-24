@@ -2,6 +2,13 @@
 
 Copyright (C) 2026 iBGeek
 
+## Quick First Steps: Self-Heal & Auto-Snapshots
+
+Before digging into cables or settings, try these two built-in recovery tools:
+
+- **Run Self-Heal** - Open the **Dashboard** and click **Run Self-Heal** in the System Health card. FoilGateway checks firewall rules, DNS, network links, and services, repairs common issues automatically, and reports what it found.
+- **Restore an Automatic Snapshot** - If a recent setting change caused trouble, open **Settings → Storage & Backups** and click **Restore** on a recent entry under **Automatic Snapshots** to return to a working configuration in one click.
+
 ## If You Can't Reach This Page
 
 1. **Use a Safety computer.** Open the settings URL from a computer listed under **Management Safety** and sign in.

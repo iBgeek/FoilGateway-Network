@@ -36,7 +36,7 @@
     shell("Settings");
     if (PATH === "/settings/help") return helpPage();
     if (PATH === "/settings/about") return aboutPage();
-    if (PATH === "/settings/updates") return updatesPage();
+    if (PATH === "/settings/updates" || PATH === "/updates") return updatesPage();
     if (PATH === "/settings/users" || PATH === "/settings/account") return usersPage();
     if (PATH === "/settings/notify") return notifyPage();
     if (PATH === "/settings/storage" && ME.admin) return storagePage();

@@ -11,7 +11,7 @@ pub(super) fn need(req: &Req) -> Need {
     use Need::*;
     let one = |p: &'static str| All(vec![p]);
     match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/api/status") | ("GET", "/api/me") | ("GET", "/api/reference") | ("POST", "/api/logout") | ("POST", "/api/confirm") | ("POST", "/api/me/password") => Anyone,
+        ("GET", "/api/status") | ("GET", "/api/me") | ("GET", "/api/bootstrap") | ("GET", "/api/events") | ("GET", "/api/health-report") | ("GET", "/api/reference") | ("POST", "/api/logout") | ("POST", "/api/confirm") | ("POST", "/api/me/password") => Anyone,
         ("GET", "/api/dashboard") => one("status"),
         ("GET", "/api/devices") => one("devices"),
         ("GET", "/api/troubleshoot") | ("GET", "/api/audit") => one("alerts"),
@@ -68,7 +68,14 @@ pub(super) const REFUSAL_WINDOW: i64 = 600;
 
 pub(super) fn refused_alert(app: &App, user: &str, t: i64) {
     let mut m = REFUSALS.lock().unwrap_or_else(|e| e.into_inner());
-    let e = m.get_or_insert_with(HashMap::new).entry(user.to_string()).or_insert((0, 0, 0));
+    let map = m.get_or_insert_with(HashMap::new);
+    if map.len() >= 1024 && !map.contains_key(user) {
+        map.retain(|_, v| t - v.0 < REFUSAL_WINDOW);
+        if map.len() >= 1024 {
+            map.clear();
+        }
+    }
+    let e = map.entry(user.to_string()).or_insert((0, 0, 0));
     if t - e.0 >= REFUSAL_WINDOW {
         *e = (t, 0, 0);
     }

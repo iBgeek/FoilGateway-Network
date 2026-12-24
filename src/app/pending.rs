@@ -70,7 +70,9 @@ impl App {
         if !late {
             return;
         }
-        let p = slot.take().unwrap();
+        let Some(p) = slot.take() else {
+            return;
+        };
         drop(slot);
         match &p.old_cfg {
             Some(t) => {

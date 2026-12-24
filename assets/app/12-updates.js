@@ -11,8 +11,13 @@
       if (u.pending) { try { await api("/api/updates/ack", {}); u.pending = null; } catch (e) {} }
       const prog = u.progress || {};
       const whenChecked = u.last_checked ? when(u.last_checked) : "Never";
-      const pub = u.published_at ? u.published_at.replace("T", " ").replace("Z", " UTC") : "—";
-      const err = u.error || prog.error || "";
+      const fmtLocalDate = (iso) => {
+        if (!iso) return "—";
+        const dt = new Date(iso);
+        return isNaN(dt.getTime()) ? String(iso).slice(0, 10) : dt.toLocaleString(undefined, { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+      };
+      const pub = fmtLocalDate(u.published_at);
+      const err = u.error || (prog.phase === "Failed" ? prog.error : "") || "";
       const busy = !!prog.busy;
       const canInstall = u.newer && !busy && u.latest;
       const checkBtn = h("button", {
@@ -25,21 +30,27 @@
           } catch (e) { showBox(h("h3", "Check Failed"), h("p", e.message || String(e)), h("div.acts", h("button", { onclick: hideBox }, "Close"))); }
         }
       }, "Check Now");
-      const installBtn = h("button", {
+      const installBtn = (getLayout() === "v3" && (!u.newer || !u.latest)) ? null : h("button", {
         perm: "admin",
         disabled: !canInstall,
         onclick: () => updateInstallAsk(u)
       }, "Install Update");
-      const rollBtn = h("button.quiet", {
+      const rollBtn = (getLayout() === "v3" && !u.previous) ? null : h("button.quiet", {
         perm: "admin",
         disabled: !u.previous || busy,
         title: u.previous ? "" : "No earlier version kept",
         onclick: () => rollbackAsk({ previous: u.previous, current: u.current, lost: (d.release && d.release.lost) || [], schema_differs: !!(d.release && d.release.schema_differs) })
       }, "Roll Back To Previous Version");
       const notes = (u.notes || "").trim();
-      const recentRaw = Array.isArray(u.recent_notes) && u.recent_notes.length
+      let cachedNotes = [];
+      try { cachedNotes = JSON.parse(localStorage.getItem("foilgw_recent_notes") || "[]"); } catch (e) { cachedNotes = []; }
+      const freshNotes = Array.isArray(u.recent_notes) && u.recent_notes.length
         ? u.recent_notes.slice(0, 3)
         : (notes || u.latest ? [{ version: u.latest || "", published_at: u.published_at || "", notes }] : []);
+      if (freshNotes.length) {
+        try { localStorage.setItem("foilgw_recent_notes", JSON.stringify(freshNotes.slice(0, 3))); } catch (e) {}
+      }
+      const recentRaw = freshNotes.length ? freshNotes : (Array.isArray(cachedNotes) ? cachedNotes.slice(0, 3) : []);
       const recent = recentRaw.filter((r) => r && (r.version || (r.notes || "").trim()));
       const notesPill = recent.length > 1
         ? h("span.mute", "Last " + recent.length + " builds")
@@ -47,7 +58,7 @@
       const notesBody = recent.length
         ? h("div", { "data-k": "rn-list" }, recent.map((r, i) => {
             const body = (r.notes || "").trim();
-            const dt = r.published_at ? r.published_at.slice(0, 10) : "";
+            const dt = r.published_at ? fmtLocalDate(r.published_at) : "";
             const ver = r.version ? (String(r.version).startsWith("v") ? r.version : "v" + r.version) : "Release";
             return h("div", {
               "data-k": "rn-" + (r.version || i),
@@ -62,14 +73,19 @@
         header("Settings · Updates", st),
         h("div.body.two",
           h("div.col", { "data-k": "upd-main" },
-            panel("Updates", h("span.pill", u.newer ? "Update Available" : "Up To Date"),
+            panel("Updates", (() => {
+              const failed = !!err || u.check_ok === false;
+              const never = !u.last_checked && !err;
+              const label = failed ? (never ? "Not Checked Yet" : "Check Failed") : u.newer ? "Update Available" : "Up To Date";
+              return h("span.pill." + (failed ? (never ? "warn" : "bad") : u.newer ? "ok" : ""), { id: "updates-status-pill" }, label);
+            })(),
               h("div.stat-grid",
                 h("div.kv-row", h("span.mute", "Current Version"), h("span", u.current || "—")),
                 h("div.kv-row", h("span.mute", "Latest Version"), h("span", u.latest || "—")),
                 h("div.kv-row", h("span.mute", "Release Date"), h("span", pub)),
                 h("div.kv-row", h("span.mute", "Last Checked"), h("span", whenChecked)),
                 u.previous ? h("div.kv-row", h("span.mute", "Previous Version"), h("span", u.previous)) : null),
-              err ? h("p.notice", err) : null,
+              err ? h("div.v3-err-box", h("span", "Update check failed: " + err), h("button.small", { perm: "updates_check", type: "button", onclick: () => api("/api/updates/check", {}).then(() => refresh()).catch(() => refresh()) }, "Retry")) : null,
               prog.phase && prog.phase !== "Idle" ? h("p.hint", h("b", prog.phase + (prog.detail ? " — " : "")), prog.detail || "") : null,
               u.pending ? h("p.notice", "This update is waiting to be kept. Stay on this page so FoilGateway knows it came back; if nobody signs in within 10 minutes of the update, the previous version comes back.") : null,
               h("div.row.same", { style: "margin-top:12px;gap:8px;flex-wrap:wrap" }, checkBtn, installBtn, rollBtn))),

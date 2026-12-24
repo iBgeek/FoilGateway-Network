@@ -29,6 +29,7 @@ pub(super) fn device_json(app: &App, mac: &str, d: &crate::policy::Device) -> Va
     let live = mutex(&app.live);
     let rate = live.rates.get(mac).copied().unwrap_or((0.0, 0.0));
     let tot = live.totals.get(mac).copied().unwrap_or((0, 0));
+    let tel_count: i64 = app.log.telemetry_since(now() - 86400, 500).into_iter().filter(|r| r.device == mac).map(|r| r.count).sum();
     json!({
         "mac": mac, "label": App::device_label(d, mac), "sub": device_sub(d, mac), "name": d.name, "hostname": d.hostname, "ip": d.ip, "vendor": d.vendor,
         "policy": d.policy, "telemetry": d.telemetry && !d.telemetry_off, "telemetry_off": d.telemetry_off, "telemetry_mode": if d.telemetry_off { "off" } else if d.telemetry { "on" } else { "follow" }, "allow": d.allow, "deny": d.deny,
@@ -36,6 +37,7 @@ pub(super) fn device_json(app: &App, mac: &str, d: &crate::policy::Device) -> Va
         "up_rate": rate.0, "down_rate": rate.1, "up": tot.0, "down": tot.1,
         "online": now() - d.last_seen < 120,
         "audit_until": d.audit_until, "auditing": d.auditing(now()),
+        "telemetry_blocked_count": tel_count,
     })
 }
 

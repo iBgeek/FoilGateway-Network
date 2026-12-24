@@ -20,7 +20,7 @@ pub(super) fn allow_change(app: &Arc<App>, req: &Req, who: &crate::auth::Who) ->
     let what = if ip_reasons.contains(&reason.as_str()) {
         let Some(net) = remote.parse::<std::net::IpAddr>().ok().map(|ip| ip.to_string()) else { return bad("That isn't an address.") };
         let until = if permanent || !pol.white_expiry { 0 } else { now() + crate::policy::WHITE_AUTO_SECS };
-        let d = pol.devices.get_mut(&mac).unwrap();
+        let Some(d) = pol.devices.get_mut(&mac) else { return bad("Device not found.") };
         if !d.allow.contains(&net) {
             d.allow.push(net.clone());
         }
@@ -50,7 +50,7 @@ pub(super) fn allow_change(app: &Arc<App>, req: &Req, who: &crate::auth::Who) ->
     } else if reason == "devdeny" {
         let ip: Option<std::net::IpAddr> = remote.parse().ok();
         let seen = mutex(&app.seen);
-        let d = pol.devices.get_mut(&mac).unwrap();
+        let Some(d) = pol.devices.get_mut(&mac) else { return bad("Device not found.") };
         let before = d.deny.len();
         d.deny.retain(|e| match crate::policy::parse_entry(e) {
             Ok(crate::policy::Entry::Port(p, n)) => !(p == proto && n == port),
@@ -74,7 +74,10 @@ pub(super) fn allow_change(app: &Arc<App>, req: &Req, who: &crate::auth::Who) ->
             Some(e) => e,
             None => {
                 pol.inbound.push(crate::policy::InPort { proto: proto.clone(), port, mac: mac.clone(), ..Default::default() });
-                pol.inbound.last_mut().unwrap()
+                match pol.inbound.last_mut() {
+                    Some(e) => e,
+                    None => return bad("Couldn't add port rule."),
+                }
             }
         };
         if reason == "wan" {

@@ -36,6 +36,15 @@ Go to **Router → WAN**:
   - **Failover** - Uses WAN 1 normally and switches to WAN 2 automatically if WAN 1 drops.
   - **Load Balance** - Splits traffic across WAN 1 and WAN 2 using the weights you set.
 
+## Automatic Dual-WAN Failover
+
+Go to **Router → Dual-WAN** (available in both the New v3 and Classic v2 layouts) to keep your internet running automatically if your main connection goes down:
+
+1. **Assign a Backup WAN Port** - Pick your primary internet port and a second backup port (such as a second ISP modem or cellular router).
+2. **Health Checks** - Set which addresses FoilGateway checks, how often it checks them, and how many failed checks trigger a switch.
+3. **Automatic Failover & Failback** - When the primary line drops, FoilGateway switches traffic to the backup line automatically. Once the primary line stays healthy again for the failback wait time, it switches back on its own.
+4. **Manual Switch** - Use the **Switch to Backup** or **Return to Primary** buttons anytime to test your backup line or switch by hand. When Dual-WAN is turned on, a live status pill also appears at the top of the Dashboard.
+
 ### WAN Notices
 
 - **Double NAT** - Another router is still ahead of FoilGateway. Put your ISP modem/router in Bridge Mode if you need port forwards or VPN to work from outside.

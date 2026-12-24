@@ -263,6 +263,10 @@ The **Dashboard** gives a live overview of your gateway:
 - **System & Traffic Cards** - Shows uptime, WAN/LAN link state, live throughput, and blocked counts.
 - **Alerts** - Lists active warnings (such as blocked port scans, failed updates, link drops, or high resource use). Click an alert to inspect or dismiss it.
 - **Connections** - Shows currently open network connections with **Device**, **Remote**, **Proto**, **Country**, and **Bytes**.
+- **Live Streaming Updates** - Status, device counts, DNS activity, and the Capture Log update automatically in real time as events happen, with no manual refresh needed.
+- **Health Report & One-Click Self-Heal** - The System Health card at the top of the Dashboard shows a live health score and individual checks (firewall rules, DNS, network links, and system services). Click **Health Checks** to inspect each check, or click **Run Self-Heal** to automatically fix common snags (such as reloading firewall rules, restarting a stalled service, or refreshing link state) and show a clear summary of what was checked and fixed.
+- **Quick Find (Ctrl+K)** - Press **Ctrl+K** (or click **Find** at the top right of any screen) from either the New v3 or Classic v2 layout to jump straight to any screen, setting, or help topic without hunting through menus.
+- **Quick Help Drawer** - Click **Help** at the top right of any screen to search and read every help chapter right beside your current page, or open the full Help view or standalone offline manual.
 
 ## Devices
 
@@ -339,6 +343,14 @@ Go to **Firewall → Hardening** to turn individual protections on or off:
 - **Stronger Device Identity** - Re-matches phones and devices that rotate their private MAC address using their IP address or hostname. Does not copy the device's policy.
 - **Deeper Detection** - Watches forwarded TCP traffic for port sweeps, repeated failed connections, and network scans, and raises alerts when seen. Check the **Observation** line under the switch to verify it is watching.
 - **New Devices** - Sets the starting policy for newly seen devices: **Normal** or **Local Network Only**.
+
+## Telemetry Blocking
+
+Go to **Firewall → Telemetry** to manage universal telemetry blocking and inspect live blocked tracking traffic:
+
+- **Block All Telemetry (Universal)** - Turns tracking and telemetry blocking on or off across every device while keeping shared sign-in and required services working. You can still override individual devices to **Block** or **Allow** on the same page or under **Devices**.
+- **Live Blocked Telemetry cards** - Groups real blocked telemetry into plain-language categories (**Smart TV Analytics**, **Camera & IoT Telemetry**, **OS Diagnostics**, **GPU & Driver Telemetry**, **App & Ad Beacons**, and **Vendor Telemetry**). Each card shows the total blocked count, the top `Device → domain:port` target, and a plain-language **Why** explanation, with a **Show more** button when a category has multiple devices or domains.
+- **Time range & filters** - Switch between **Last Hour**, **24 Hours**, and **7 Days**, search by device, domain, IP, or category, and click **Allow** on any entry if you want an exception.
 
 ## Other Traffic
 
@@ -462,6 +474,15 @@ Go to **Router → WAN**:
 - **Second WAN (Multi-WAN)** - First assign a **WAN 2** port under **Settings → Network & Access**. Then on **Router → WAN**, choose:
   - **Failover** - Uses WAN 1 normally and switches to WAN 2 automatically if WAN 1 drops.
   - **Load Balance** - Splits traffic across WAN 1 and WAN 2 using the weights you set.
+
+## Automatic Dual-WAN Failover
+
+Go to **Router → Dual-WAN** (available in both the New v3 and Classic v2 layouts) to keep your internet running automatically if your main connection goes down:
+
+1. **Assign a Backup WAN Port** - Pick your primary internet port and a second backup port (such as a second ISP modem or cellular router).
+2. **Health Checks** - Set which addresses FoilGateway checks, how often it checks them, and how many failed checks trigger a switch.
+3. **Automatic Failover & Failback** - When the primary line drops, FoilGateway switches traffic to the backup line automatically. Once the primary line stays healthy again for the failback wait time, it switches back on its own.
+4. **Manual Switch** - Use the **Switch to Backup** or **Return to Primary** buttons anytime to test your backup line or switch by hand. When Dual-WAN is turned on, a live status pill also appears at the top of the Dashboard.
 
 ### WAN Notices
 
@@ -661,6 +682,14 @@ If the drive is unplugged later, FoilGateway falls back to internal storage and 
 2. Pick a schedule (**Daily**, **Weekly**, or **Custom**), time of day, and how many **Backups to Keep**.
 3. Click **Save**.
 
+### Rotating Auto-Snapshots
+
+FoilGateway automatically keeps rotating configuration snapshots whenever settings change, so you can undo a bad change in one click:
+
+- Open **Settings → Security → Storage & Backups** (or **Settings → Storage and Backups** in Classic v2).
+- Under **Automatic Snapshots**, see the timestamp and summary of each saved snapshot.
+- Click **Restore** on any snapshot to roll your settings back cleanly with the usual safety countdown.
+
 ### Manual Backups and Restore
 
 - Click **Back Up Now** to create a backup immediately.
@@ -688,7 +717,10 @@ Use **Edit**, **New Secret**, or **Remove** on any destination. Check **Recent S
 
 ## View
 
-Go to **Settings → View** to turn individual Dashboard status cards on or off.
+Go to **Settings → System → View** (or **Settings → View** in Classic v2) to:
+
+- **Switch Layouts (New v3 vs Classic v2)** - Pick **New v3 Layout** (dark-mode shell, slim top status strip, grouped sub-tabs, and mobile slide-out menu) or **Classic v2 Layout** (original sidebar navigation). Every new v3 feature—including Dual-WAN, Quick Find (Ctrl+K), Quick Help, One-Click Self-Heal, Rotating Auto-Snapshots, Encrypted Backups, and Live Streaming Updates—works in both layouts. Your choice is saved immediately in your browser.
+- **Dashboard Cards** - Turn individual Dashboard status cards on or off (saved on the gateway for every browser).
 
 ## Modules
 
@@ -703,7 +735,7 @@ Go to **Settings → Setup** to:
 
 - **Run Setup Again** - Type `YES` to re-run the initial setup wizard (keeps users and API keys).
 - **Restart FoilGateway** - Restarts the gateway service.
-- **Download Backup / Restore** - Save a settings backup file or restore one from your computer.
+- **Passphrase-Encrypted Backup & Restore** - Save all ports, safety, firewall settings, lists, and device rules in one file. Enter a passphrase of at least 8 characters before clicking **Download Backup** to protect the file with Argon2id + AES-256-GCM encryption (or leave the passphrase blank for a plain backup). When restoring an encrypted backup, FoilGateway asks for the same passphrase before applying your settings. Admin accounts and web passwords are never included in backup files.
 - **Roll Back** - Return to the previous software version when available.
 
 ## Updates
@@ -711,7 +743,7 @@ Go to **Settings → Setup** to:
 Go to **Settings → Updates** to check for and install new releases from GitHub.
 
 - **Check Now** - Checks GitHub immediately for a newer release.
-- **Install Update** - Downloads, verifies the signature, installs, and restarts FoilGateway. Sign in within 10 minutes after restarting; if nobody signs in, FoilGateway rolls back automatically.
+- **Secure Signed Updates & Pre-Install Self-Test** - Clicking **Install Update** downloads the release over HTTPS, verifies its cryptographic signature against FoilGateway's publisher key, and runs an automatic pre-install self-test on the new binary before restarting. Sign in within 10 minutes after restarting; if nobody signs in or the new version cannot start, FoilGateway rolls back to your previous version automatically.
 - **Roll Back To Previous Version** - Restores the previous version and restarts.
 
 If you ever need to update manually over SSH (keeps all settings):
@@ -734,6 +766,13 @@ Go to **Settings → About** to view the version, OS, architecture, board info, 
 # If Something Breaks
 
 Copyright (C) 2026 iBGeek
+
+## Quick First Steps: Self-Heal & Auto-Snapshots
+
+Before digging into cables or settings, try these two built-in recovery tools:
+
+- **Run Self-Heal** - Open the **Dashboard** and click **Run Self-Heal** in the System Health card. FoilGateway checks firewall rules, DNS, network links, and services, repairs common issues automatically, and reports what it found.
+- **Restore an Automatic Snapshot** - If a recent setting change caused trouble, open **Settings → Storage & Backups** and click **Restore** on a recent entry under **Automatic Snapshots** to return to a working configuration in one click.
 
 ## If You Can't Reach This Page
 

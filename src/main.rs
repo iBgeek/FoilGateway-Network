@@ -16,6 +16,8 @@ mod certs;
 mod config;
 mod dhcpwatch;
 mod safefile;
+mod sdnotify;
+mod snapshots;
 mod dhcp;
 mod dnsmod;
 mod geo;
@@ -38,6 +40,7 @@ mod side;
 mod side_probe;
 mod storage;
 mod storagejob;
+mod telemetry_view;
 mod web;
 mod wizard;
 
@@ -51,6 +54,18 @@ const ROLLBACK_UNIT: &str = "foilgw-rollback";
 
 pub fn state_dir() -> String {
     std::env::var("FOILGW_STATE").unwrap_or(STATE.into())
+}
+
+
+pub(crate) fn run_self_test(conf_path: &str) -> Result<(), String> {
+    if !release::verify_embedded_pubkey() {
+        return Err("embedded release public key is missing or invalid".into());
+    }
+    if std::path::Path::new(conf_path).exists() {
+        let _ = Config::load(conf_path)?;
+    }
+    println!("foilgw self-test ok ({})", env!("CARGO_PKG_VERSION"));
+    Ok(())
 }
 
 #[cfg(test)]
@@ -466,6 +481,13 @@ fn sandbox_text() -> String {
          PrivateTmp=yes\n\
          ProtectHome=yes\n\
          ProtectSystem=strict\n\
+         ProtectKernelLogs=no\n\
+         ProtectControlGroups=yes\n\
+         LockPersonality=yes\n\
+         RestrictSUIDSGID=yes\n\
+         SystemCallArchitectures=native\n\
+         LimitNOFILE=65536\n\
+         OOMScoreAdjust=-500\n\
          ReadWritePaths={}\n\
          # Bug 29: /run is read-only under ProtectSystem=strict; this dir keeps the warm-restart marker across restarts (gone at reboot).\n\
          RuntimeDirectory=foilgateway\n\
@@ -564,6 +586,10 @@ fn main() {
             ensure_sandbox();
             Ok(())
         }
+        Some("self-test") => {
+            let cfg_arg = args.windows(2).find(|w| w[0] == "--config").map(|w| w[1].as_str()).unwrap_or(&conf);
+            run_self_test(cfg_arg)
+        }
         Some("serve") => {
             startup("begin");
             refresh_unit(std::path::Path::new(UNIT_PATH));
@@ -652,6 +678,10 @@ mod unit_tests {
         let all: Vec<&str> = rw.split(' ').collect();
         assert_eq!(all.len(), all.iter().collect::<std::collections::HashSet<_>>().len(), "no repeats: {rw}");
         assert!(!s.contains("CAP_SYS_ADMIN") && !s.contains("CAP_SYS_BOOT"));
+        assert!(!s.contains("ProtectKernelLogs=yes"));
+        assert!(s.contains("ProtectKernelLogs=no"));
+        assert!(s.contains("CAP_SYSLOG"));
+        assert!(!s.contains("PrivateDevices=yes"));
     }
 
     #[test]

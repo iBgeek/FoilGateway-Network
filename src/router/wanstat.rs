@@ -46,7 +46,11 @@ pub fn view(dir: &str, port: &str, r: &RouterCfg) -> Value {
 
 fn view_now(dir: &str, port: &str, r: &RouterCfg) -> Value {
     let up = super::net::uplink(port, r);
-    let mut w = json!({ "port": port, "active_port": port });
+    let mut w = json!({ "port": port, "active_port": port, "operstate": crate::net::iface_operstate(port) });
+    if let Some((rx, tx)) = crate::net::iface_stats_bytes(&up) {
+        w["rx_bytes"] = json!(rx);
+        w["tx_bytes"] = json!(tx);
+    }
     if !has_link(port) {
         w["state"] = json!("down");
         w["why"] = json!(format!("{port} has no link. Check the cable to the modem or upstream router, and that it is powered on."));
@@ -83,12 +87,7 @@ fn view_now(dir: &str, port: &str, r: &RouterCfg) -> Value {
 }
 
 fn has_link(port: &str) -> bool {
-    let rd = |f: &str| std::fs::read_to_string(format!("/sys/class/net/{port}/{f}")).map(|t| t.trim().to_string());
-    match (rd("operstate"), rd("carrier")) {
-        (Ok(o), _) if o == "down" || o == "lowerlayerdown" => false,
-        (_, Ok(c)) => c != "0",
-        (_, Err(_)) => !matches!(rd("flags").ok().and_then(|f| i64::from_str_radix(f.trim_start_matches("0x"), 16).ok()), Some(f) if f & 1 == 0),
-    }
+    crate::net::iface_carrier_up(port)
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]

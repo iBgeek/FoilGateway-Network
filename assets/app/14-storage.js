@@ -6,8 +6,10 @@
     const facts = (x) => [size(x.size), x.fs || "not formatted", x.conn].filter(Boolean).flatMap((t, i) => i ? [" · ", h("span.nowrap", t)] : [h("span.nowrap", t)]);
     const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
     let draft = null;
+    let snaps = [], snapErr = "", snapMsg = "";
     every(5000, async () => {
       const [st, d] = await Promise.all([api("/api/status"), api("/api/storage")]);
+      try { snaps = (await api("/api/snapshots")).snapshots || []; snapErr = ""; } catch (e) { snapErr = e.message || String(e); }
       statusBox(st);
       const post = async (body) => { errText = ""; try { await api("/api/storage", body); } catch (e) { errText = e.message; } refresh(); };
       const D = d.drive || {}, dest = d.dest || {};
@@ -109,10 +111,36 @@
             h("span", h("button.small.quiet", { disabled: busy, onclick: () => restoreAsk(b) }, "Restore")))))
             : h("p.empty", "No backups kept yet."));
       };
+      const snapAsk = (sn) => {
+        const go = h("button.danger", { id: "snap-restore-go", onclick: async () => {
+          hideBox();
+          snapMsg = ""; errText = "";
+          try {
+            const res = await change("/api/snapshots/restore", { id: sn.id });
+            if (res) snapMsg = "Settings restored from the snapshot taken " + when(sn.timestamp) + ".";
+          } catch (e) { if (e.message !== "redirect") errText = e.message; }
+          refresh();
+        } }, "Restore Snapshot");
+        showBox(h("h3", "Restore This Snapshot?"),
+          h("p", "Settings go back to the automatic snapshot from ", h("b", when(sn.timestamp)), " (" + (sn.reason || "settings change") + "). Anything changed since then is lost."),
+          h("ul.warn",
+            h("li", "Ports, safety, firewall, lists and device policies are replaced."),
+            h("li", "Admin accounts and passwords stay as they are."),
+            h("li", "A snapshot of the current settings is saved first, so you can undo this.")),
+          h("div.acts", h("button.quiet", { onclick: hideBox }, "Cancel"), go));
+      };
+      const snapPanel = panel("Automatic Config Snapshots", h("span.mute", snaps.length + " of 10 kept"),
+        h("p.hint", { style: "margin-top:0" }, "The gateway saves a snapshot of your settings by itself before important changes. The newest 10 are kept."),
+        snapErr ? h("p.err", snapErr) : null,
+        snapMsg ? h("p.notice.ok", { role: "status" }, snapMsg) : null,
+        snaps.length ? h("div", { id: "snap-list" }, snaps.map((sn) => h("div.kv-row", { "data-key": sn.id },
+          h("span", h("span.nowrap", when(sn.timestamp)), h("br"), h("span.mute", sn.reason || "settings change", " · ", h("span.nowrap", size(sn.size_bytes)))),
+          h("span", h("button.small.quiet", { perm: "admin", onclick: () => snapAsk(sn) }, "Restore")))))
+          : h("p.empty", "No automatic snapshots yet."));
       render(header("Settings · Storage and Backups", st), errText ? h("p.err", errText) : null,
         h("div.body.two",
           h("div.col", { "data-k": "stor-l" }, panel("External Storage", null, sw, body)),
-          h("div.col", { "data-k": "stor-r" }, schedPanel(d.schedule || {}), keptPanel(d.backups || {}), panel("About External Storage", null,
+          h("div.col", { "data-k": "stor-r" }, snapPanel, schedPanel(d.schedule || {}), keptPanel(d.backups || {}), panel("About External Storage", null,
             h("p.hint", "The gateway finds the drive by its ID, so it's the same drive after a restart, even on another port."),
             h("p.hint", "If the drive is unplugged or fails, the gateway keeps working and uses built-in storage until it's back.")))));
     });

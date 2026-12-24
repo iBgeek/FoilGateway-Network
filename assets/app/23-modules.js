@@ -108,18 +108,101 @@
   }
 
   const pages = { dashboard, devices, firewall, router, dns, ports, log, settings, login, setup };
+  function pageForPath(p) {
+    if (p === "/") return "dashboard";
+    if (p.startsWith("/devices")) return "devices";
+    if (p.startsWith("/firewall")) return "firewall";
+    if (p.startsWith("/router")) return "router";
+    if (p.startsWith("/dns")) return "dns";
+    if (p.startsWith("/ports")) return "ports";
+    if (p.startsWith("/log")) return "log";
+    if (p === "/updates" || p.startsWith("/settings")) return "settings";
+    if (p === "/login") return "login";
+    if (p === "/setup") return "setup";
+    return null;
+  }
+  function ensureLandLoaded(cb) {
+    if (typeof LAND !== "undefined") { cb(); return; }
+    let sc = document.querySelector('script[data-land="1"]');
+    if (!sc) {
+      sc = document.createElement("script");
+      sc.src = "/s/land.js";
+      sc.dataset.land = "1";
+      sc.onload = () => cb();
+      document.head.append(sc);
+    } else {
+      sc.addEventListener("load", cb, { once: true });
+    }
+  }
+  function runCurrentPage() {
+    clearInterval(timer);
+    timer = null;
+    closeCal();
+    closeDrawer();
+    navPath = getNavPath();
+    document.body.dataset.page = PAGE;
+    if (PAGE === "login" || PAGE === "setup") { pages[PAGE](); return; }
+    if (PATH === "/" && !pageOk("dashboard")) {
+      navigate(firstPage(), false);
+      return;
+    }
+    const sub = SUBS[PAGE] && SUBS[PAGE].some(([u]) => u === navPath);
+    if (pageOk(PAGE) && (!sub || subOk(navPath))) {
+      if (PAGE === "dashboard") ensureLandLoaded(() => pages.dashboard());
+      else pages[PAGE]();
+      return;
+    }
+    shell("Not Available");
+    if (LAST_STATUS) statusBox(LAST_STATUS);
+    render(header("Not Available", LAST_STATUS || { now: Date.now() / 1000 }), h("div.body.one", panel("Not Available", null, h("p", "This user can't open this page. An admin can change what this user may do in Settings, Users."))));
+  }
+  function navigate(url, push) {
+    try {
+      const u = new URL(url, location.origin);
+      if (u.origin !== location.origin) { location.href = url; return; }
+      const nextP = u.pathname.replace(/\/+$/, "") || "/";
+      const nextPage = pageForPath(nextP);
+      if (!nextPage || nextPage === "login" || nextPage === "setup") { location.href = u.pathname + u.search + u.hash; return; }
+      if (push !== false) history.pushState({}, "", u.pathname + u.search + u.hash);
+      PATH = nextP;
+      PAGE = nextPage;
+      runCurrentPage();
+    } catch (e) {
+      location.href = url;
+    }
+  }
+  window.__fgNavigate = navigate;
+  window.addEventListener("popstate", () => {
+    const nextP = location.pathname.replace(/\/+$/, "") || "/";
+    const nextPage = pageForPath(nextP);
+    if (!nextPage || nextPage === "login" || nextPage === "setup") { location.reload(); return; }
+    PATH = nextP;
+    PAGE = nextPage;
+    runCurrentPage();
+  });
+  document.addEventListener("click", (e) => {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const a = e.target && e.target.closest ? e.target.closest("a[href]") : null;
+    if (!a || a.target === "_blank" || a.hasAttribute("download")) return;
+    const href = a.getAttribute("href") || "";
+    if (!href.startsWith("/") || href.startsWith("//") || href.startsWith("/s/") || href.startsWith("/api/") || href === "/login" || href === "/setup") return;
+    const p = href.split("?")[0].split("#")[0].replace(/\/+$/, "") || "/";
+    if (!pageForPath(p)) return;
+    e.preventDefault();
+    navigate(href, true);
+  });
+
   if (PAGE === "login" || PAGE === "setup") pages[PAGE]();
   else {
-    api("/api/status").then((st) => {
+    api("/api/bootstrap").catch(() => null).then((boot) => {
+      if (boot && boot.status) return boot.status;
+      return api("/api/status");
+    }).then((st) => {
+      LAST_STATUS = st;
       ME = { admin: !!st.admin, perms: st.perms || [] };
       DNS_MOD = dnsOn(st);
       ROUTER_MOD = routerOn(st);
-      if (PATH === "/" && !pageOk("dashboard")) return location.replace(firstPage());
-      const sub = SUBS[PAGE] && SUBS[PAGE].some(([u]) => u === navPath);
-      if (pageOk(PAGE) && (!sub || subOk(navPath))) return pages[PAGE]();
-      shell("Not Available");
-      statusBox(st);
-      render(header("Not Available", st), h("div.body.one", panel("Not Available", null, h("p", "This user can't open this page. An admin can change what this user may do in Settings, Users."))));
-    }).catch(() => pages[PAGE]());
+      runCurrentPage();
+    }).catch(() => runCurrentPage());
   }
 })();

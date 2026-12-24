@@ -23,6 +23,7 @@ mod server;
 mod route;
 mod need;
 mod guarded;
+mod health;
 mod storage;
 mod build_cfg;
 mod setup;
@@ -196,12 +197,41 @@ fn ok(v: Value) -> Resp {
     resp(200, "application/json", v.to_string())
 }
 
+pub(crate) fn sanitize_error(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "Something went wrong. Try again.".into();
+    }
+    let low = trimmed.to_ascii_lowercase();
+    if low.contains("failed to lookup address information") || low.contains("dns error:") || low.contains("hickory_proto::") {
+        return "Could not reach the remote server. Check your internet connection and DNS settings.".into();
+    }
+    if low.contains("transport error:") && (low.contains("http://") || low.contains("https://")) {
+        return "Could not connect to the remote service right now. Try again in a moment.".into();
+    }
+    let mut out = String::with_capacity(trimmed.len());
+    for word in trimmed.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        if word.starts_with("http://127.") || word.starts_with("http://localhost") || word.starts_with("https://127.") {
+            out.push_str("the local service");
+        } else {
+            out.push_str(word);
+        }
+    }
+    out
+}
+
 fn bad(msg: impl std::fmt::Display) -> Resp {
-    resp(400, "application/json", json!({ "error": msg.to_string() }).to_string())
+    let clean = sanitize_error(&msg.to_string());
+    resp(400, "application/json", json!({ "error": clean }).to_string())
 }
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod v3_tests;
 
 #[cfg(test)]
 mod handled_alert_regressions {

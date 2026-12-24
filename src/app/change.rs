@@ -28,6 +28,7 @@ impl App {
             return Err(e);
         }
         self.keep_pending("Kept by starting a new change");
+        let _ = crate::snapshots::save(&self.dir, what, &self.backup_json());
         let mut last = mutex(&self.applying);
         let old_cfg_text = std::fs::read_to_string(&self.conf_path).ok();
         let old_policy = read_lock(&self.policy).clone();
@@ -167,7 +168,10 @@ impl App {
                         let _ = std::fs::copy(resolv, &saved);
                     }
                     let text: String = f.dns.iter().map(|d| format!("nameserver {d}\n")).collect();
-                    let _ = std::fs::write(resolv, format!("# Set by FoilGateway (fixed address).\n{text}"));
+                    let body = format!("# Set by FoilGateway (fixed address).\n{text}");
+                    if let Err(e) = crate::safefile::write(resolv, body.as_bytes(), false, false) {
+                        eprintln!("foilgw: couldn't update {resolv}: {e}");
+                    }
                 }
             }
             None => {

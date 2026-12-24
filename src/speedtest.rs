@@ -188,14 +188,15 @@ impl SpeedTest {
             .min(end.saturating_duration_since(Instant::now()) / 3);
         let down = self.transfer(endpoint, limits.download, false, "Download", 10, 60, Some(window), began, end)?;
         let reply_wait = latency[1] / 1000.0;
-        let up_pilot = limits.upload.min(64 * 1024).min(limits.upload / 8);
-        let pilot = self.transfer_up(endpoint, up_pilot, 70, 5, reply_wait, began, end)?;
+        let up_pilot = limits.upload.min(256 * 1024).min(limits.upload / 4).max(1);
+        let pilot = self.transfer(endpoint, up_pilot, true, "Upload", 70, 5, None, began, end)?;
         let up_window = limits
             .window
-            .min(end.saturating_duration_since(Instant::now()) / 2);
+            .min(Duration::from_secs(4))
+            .min(end.saturating_duration_since(Instant::now()) / 3);
         let up_bytes = (pilot.speed_up * up_window.as_secs_f64())
             .max(up_pilot as f64)
-            .min((limits.upload - up_pilot) as f64) as u64;
+            .min(limits.upload.saturating_sub(up_pilot).max(up_pilot) as f64) as u64;
         let up = self.transfer_up(endpoint, up_bytes, 75, 24, reply_wait, began, end)?;
         Ok(ResultData {
             download_mbps: down.speed_down * 8.0 / 1_000_000.0,
@@ -232,7 +233,7 @@ impl SpeedTest {
         }
         let left = end
             .saturating_duration_since(Instant::now())
-            .min(Duration::from_secs(15));
+            .min(Duration::from_secs(20));
         if left.is_zero() {
             return Err("Speed test timed out.".into());
         }
@@ -282,7 +283,7 @@ impl SpeedTest {
         );
         let progress = Arc::new(AtomicU64::new(0));
         let read_progress = progress.clone();
-        let mut stdout = child.stdout.take().unwrap();
+        let Some(mut stdout) = child.stdout.take() else { return Err("Speed test stdout unavailable".into()); };
         let cap = if upload { 4096 } else { bytes };
         let opened = Instant::now();
         let first_at = Arc::new(AtomicU64::new(0));
@@ -319,7 +320,7 @@ impl SpeedTest {
             })
             .map_err(|e| format!("Could not start measurement reader: {e}"))?;
         let writer = if upload {
-            let mut stdin = child.stdin.take().unwrap();
+            let Some(mut stdin) = child.stdin.take() else { child.stop(); let _ = reader.join(); return Err("Speed test stdin unavailable".into()); };
             let pr = progress.clone();
             match std::thread::Builder::new()
                 .name("speed-write".into())
@@ -346,7 +347,7 @@ impl SpeedTest {
         } else {
             None
         };
-        let mut stderr = child.stderr.take().unwrap();
+        let Some(mut stderr) = child.stderr.take() else { child.stop(); let _ = reader.join(); if let Some(w) = writer { let _ = w.join(); } return Err("Speed test stderr unavailable".into()); };
         let errors = match std::thread::Builder::new()
             .name("speed-errors".into())
             .spawn(move || {

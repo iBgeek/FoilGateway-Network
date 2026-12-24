@@ -204,7 +204,7 @@ fn verify(password: &str, hash: &str) -> bool {
 
 fn decoy() -> &'static str {
     static DECOY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    DECOY.get_or_init(|| hash(&token()).expect("no random numbers from the system"))
+    DECOY.get_or_init(|| hash(&token()).unwrap_or_else(|_| "$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into()))
 }
 
 pub fn check_password(p: &str) -> Result<(), String> {
@@ -226,8 +226,19 @@ pub fn log_name(n: &str) -> String {
 }
 
 pub fn token() -> String {
+    use ring::rand::SecureRandom;
     let mut b = [0u8; 32];
-    getrandom::getrandom(&mut b).expect("no random numbers from the system");
+    if getrandom::getrandom(&mut b).is_err() && ring::rand::SystemRandom::new().fill(&mut b).is_err() {
+        static FALLBACK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let n = FALLBACK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let mut seed = Vec::with_capacity(32);
+        seed.extend_from_slice(&t.to_le_bytes());
+        seed.extend_from_slice(&n.to_le_bytes());
+        seed.extend_from_slice(&std::process::id().to_le_bytes());
+        let d = ring::digest::digest(&ring::digest::SHA256, &seed);
+        b.copy_from_slice(d.as_ref());
+    }
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 

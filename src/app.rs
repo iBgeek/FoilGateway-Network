@@ -19,7 +19,7 @@ mod ticks;
 mod change;
 mod pending;
 mod hold;
-mod view;
+pub(crate) mod view;
 mod setup_jobs;
 mod jobs;
 mod poll;

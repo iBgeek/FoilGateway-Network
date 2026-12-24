@@ -57,8 +57,8 @@ pub(super) fn route(app: &Arc<App>, req: &Req) -> Resp {
             }
         };
     }
-    if req.method == "POST" && req.headers.get("x-fg").map(String::as_str) != Some("1") {
-        return resp(403, "text/plain", "missing X-FG header");
+    if let Some(r) = check_csrf(req) {
+        return r;
     }
     let token = cookie(req);
     let user = app.auth.user_for(&token).filter(|n| app.auth.who(n).is_some());
@@ -174,3 +174,66 @@ pub const ROUTES: &[(&str, &str, &str, &str)] = &[
     ("POST", "/api/speed-test", "speed_run", "Run or cancel a speed test. Send action \"run\" or \"cancel\"."),
     ("POST", "/api/updates/check", "updates_check", "Ask GitHub for the latest release now."),
 ];
+
+
+pub(crate) fn check_csrf(req: &Req) -> Option<Resp> {
+    if matches!(req.method.as_str(), "GET" | "HEAD" | "OPTIONS") {
+        return None;
+    }
+    if req.headers.get("x-fg").map(String::as_str) != Some("1") {
+        return Some(resp(403, "text/plain", "missing X-FG header"));
+    }
+    if let Some(sfs) = req.headers.get("sec-fetch-site") {
+        let s = sfs.trim().to_ascii_lowercase();
+        if !s.is_empty() && s != "same-origin" && s != "none" {
+            return Some(resp(403, "text/plain", "cross-site request blocked"));
+        }
+    }
+    if let Some(origin) = req.headers.get("origin") {
+        let o = origin.trim();
+        if !o.is_empty() && !o.eq_ignore_ascii_case("null") {
+            let origin_host = o
+                .strip_prefix("https://")
+                .or_else(|| o.strip_prefix("http://"))
+                .unwrap_or(o)
+                .split('/')
+                .next()
+                .unwrap_or("");
+            if let Some(host) = req.headers.get("host") {
+                if !origin_host.eq_ignore_ascii_case(host.trim()) {
+                    return Some(resp(403, "text/plain", "origin mismatch"));
+                }
+            }
+        }
+    }
+    None
+}
+
+
+pub(super) fn auth_for_sse(app: &Arc<App>, req: &Req) -> Result<String, Resp> {
+    let bearer = req
+        .headers
+        .get("authorization")
+        .map(|v| v.trim().strip_prefix("Bearer ").unwrap_or("").trim().to_string());
+    if let Some(key) = bearer {
+        if setup_open(app) || app.setup_mode() {
+            return Err(resp(503, "application/json", json!({"error": "The gateway is in setup."}).to_string()));
+        }
+        return match app.auth.key_login(&key, &req.ip) {
+            Ok(who) => Ok(who.name),
+            Err(e) if e.starts_with("Too many") => {
+                app.log.auth_locked(&req.ip);
+                Err(resp(429, "application/json", json!({"error": e}).to_string()))
+            }
+            Err(e) => {
+                app.log.auth_alert("", &req.ip, &format!("A wrong API key was used from {}.", req.ip));
+                Err(resp(401, "application/json", json!({"error": e}).to_string()))
+            }
+        };
+    }
+    let token = cookie(req);
+    if let Some(user) = app.auth.user_for(&token).filter(|n| app.auth.who(n).is_some()) {
+        return Ok(user);
+    }
+    Err(resp(401, "application/json", json!({"error": "sign in first"}).to_string()))
+}

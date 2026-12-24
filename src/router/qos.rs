@@ -345,7 +345,7 @@ fn class(level: &str) -> Option<(&'static str, u32)> {
 }
 
 fn set(level: &str) -> String {
-    let (d, m) = class(level).unwrap();
+    let (d, m) = class(level).unwrap_or(("cs0", 0));
     format!("meta nfproto ipv4 ip dscp set {d} ct mark set ct mark and 0x00ffffff or 0x{m:08x}
     meta nfproto ipv6 ip6 dscp set {d} ct mark set ct mark and 0x00ffffff or 0x{m:08x}")
 }
@@ -391,7 +391,8 @@ table inet {TABLE} {{
 
 fn nft_load(text: &str) -> Result<(), String> {
     let mut c = Command::new("nft").args(["-f", "-"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| format!("nft: {e}"))?;
-    c.stdin.take().unwrap().write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+    let Some(mut stdin) = c.stdin.take() else { return Err("nft: missing stdin".into()); };
+    stdin.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
     let o = c.wait_with_output().map_err(|e| e.to_string())?;
     if o.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&o.stderr).trim().to_string()) }
 }
@@ -596,7 +597,7 @@ fn load(upload: bool, secs: u64, tick: &dyn Fn(f64)) -> Result<f64, String> {
                 };
                 let mut moved = 0u64;
                 if upload {
-                    let mut w = child.stdin.take().unwrap();
+                    let Some(mut w) = child.stdin.take() else { continue; };
                     let buf = [0u8; 65536];
                     while moved < bytes && Instant::now() < end {
                         let n = (bytes - moved).min(buf.len() as u64) as usize;
@@ -627,7 +628,7 @@ fn load(upload: bool, secs: u64, tick: &dyn Fn(f64)) -> Result<f64, String> {
                     }
                     continue;
                 } else {
-                    let mut r = child.stdout.take().unwrap();
+                    let Some(mut r) = child.stdout.take() else { continue; };
                     let mut buf = [0u8; 65536];
                     while Instant::now() < end {
                         match r.read(&mut buf) {

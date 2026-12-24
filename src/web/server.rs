@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::atomic::AtomicBool;
 
 pub fn serve(app: App) -> Result<(), String> {
     let acct = "/proc/sys/net/netfilter/nf_conntrack_acct";
@@ -57,15 +58,32 @@ pub fn serve(app: App) -> Result<(), String> {
     }
     let rollback = read_lock(&app.cfg).as_ref().map(|c| c.rollback_secs).unwrap_or(180);
     crate::updater::start_background(app.dir.clone(), rollback);
+    install_signal_handlers();
+    let stop_wd = Arc::new(AtomicBool::new(false));
+    crate::sdnotify::start_watchdog(stop_wd.clone());
+    crate::router::multiwan::start_monitor(app.clone(), stop_wd.clone());
     let a = app.clone();
+    let stop_wd_clone = stop_wd.clone();
     std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_millis(500));
-        if a.restart.load(Ordering::Relaxed) {
-            std::thread::sleep(Duration::from_millis(1500));
+        std::thread::sleep(Duration::from_millis(250));
+        if a.restart.load(Ordering::Relaxed) || SHUTDOWN_SIGNAL.load(Ordering::Relaxed) {
+            let is_restart = a.restart.load(Ordering::Relaxed);
+            stop_wd_clone.store(true, Ordering::Relaxed);
+            crate::sdnotify::stopping();
+            if is_restart {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            let deadline = std::time::Instant::now() + Duration::from_millis(1500);
+            while OPEN.load(Ordering::Relaxed) > 0 && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            a.log.checkpoint();
+            a.dns.qlog.checkpoint();
             std::process::exit(0);
         }
     });
     crate::startup("settings page accepting");
+    crate::sdnotify::ready();
     listen_on(app, tls, conns, port)
 }
 
@@ -195,4 +213,22 @@ pub(super) fn admin_reachable(app: &App, ip: &str) -> bool {
     let Ok(a) = ip.parse::<IpAddr>() else { return false };
     let cfg = read_lock(&app.cfg);
     cfg.as_ref().is_none_or(|c| crate::side_probe::admin_allowed(a, c, &app.dir))
+}
+
+
+static SHUTDOWN_SIGNAL: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn shutdown_requested() -> bool {
+    SHUTDOWN_SIGNAL.load(Ordering::Relaxed)
+}
+
+extern "C" fn handle_term_signal(_: libc::c_int) {
+    SHUTDOWN_SIGNAL.store(true, Ordering::Relaxed);
+}
+
+fn install_signal_handlers() {
+    unsafe {
+        libc::signal(libc::SIGTERM, handle_term_signal as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGINT, handle_term_signal as *const () as libc::sighandler_t);
+    }
 }

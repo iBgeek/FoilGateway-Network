@@ -59,7 +59,8 @@
     const web = h("input", { type: "checkbox", checked: u.web });
     const apiOn = h("input", { type: "checkbox", checked: u.api });
     const pw = h("input", { id: "ue-pw", type: "password", autocomplete: "new-password", placeholder: u.has_password ? "Leave empty to keep the current one" : "10 or more characters", disabled: !u.web });
-    web.addEventListener("change", () => { pw.disabled = !web.checked; });
+    const pwWrap = h("div", { hidden: getLayout() === "v3" && !u.web }, h("label", { for: "ue-pw" }, "Password (for signing in on this page)"), pw);
+    web.addEventListener("change", () => { pw.disabled = !web.checked; if (getLayout() === "v3") pwWrap.hidden = !web.checked; });
     const segBtn = (k, t) => h("button" + (role === k ? ".on.isOn" : ""), { type: "button", "data-role": k, onclick: (e) => {
       role = k;
       seg.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b === e.currentTarget));
@@ -72,6 +73,7 @@
     const permBox = h("div", group("Monitoring"), group("Actions"));
     const lockViews = () => {
       const box = (id) => permBox.querySelector('input[value="' + id + '"]');
+      if (getLayout() === "v3") permBox.hidden = role === "admin";
       permBox.querySelectorAll("input").forEach((i) => { i.disabled = role === "admin"; i.parentNode.title = ""; });
       if (role === "admin") return;
       (d.implies || []).forEach(([a, v]) => {
@@ -111,7 +113,7 @@
           h("label", "Type"), seg,
           h("h4", "How This User Gets In"),
           h("label.check", web, " Sign in on this page"), h("label.check", apiOn, " Use the API with a key"),
-          h("label", { for: "ue-pw" }, "Password (for signing in on this page)"), pw,
+          pwWrap,
           h("label", "API key"), keyLine, keyBtns),
         permBox),
       h("p.hint", "Firewall mode, ports, settings, updates, backup, certificates and users stay with admins."),
@@ -148,3 +150,41 @@
     const today = local(Math.floor(Date.now() / 1000)).toISOString().slice(0, 10);
     return local(t).toISOString().slice(0, 10) === today ? fmtTime(local(t)) : when(t);
   };
+
+  const hostOf = (u) => { try { return new URL(u).host; } catch (e) { return u; } };
+  function sendResult(r) {
+    const cell = (cls, word) => h("span.s-res." + cls, word);
+    if (r.result === "delivered") return r.tries > 1 ? cell("warn", "Retried, delivered " + shortWhen(r.done_at)) : cell("ok", "Delivered");
+    if (r.result === "retrying") return cell("warn", "Retrying", r.error);
+    if (r.result === "failed") return cell("bad", "Not delivered", r.error);
+    return cell("bad", "Dropped", r.error);
+  }
+  function sendLines(what, events) {
+    const full = shortIp6(what);
+    const ev = (events || []).find((e) => full.startsWith(e.title + ": ")) || null;
+    if (!ev) return [full, "", full];
+    let rest = full.slice(ev.title.length + 2), sum = ev.title, more = "";
+    const grouped = rest.match(/^(\d+) more like this in 5 minutes\. Latest: ([\s\S]*)$/);
+    if (grouped) { more = (Number(grouped[1]) + 1) + " in 5 min"; rest = grouped[2]; }
+    let who = "", det = rest;
+    const blocked = ev.id === "blocked" && rest.match(/^(.+?) to (.+): ([^:]+)$/);
+    const look = !blocked && rest.match(/^([^:]+): ([\s\S]+)$/);
+    if (blocked) { who = blocked[1]; det = "To " + blocked[2] + ": " + blocked[3]; }
+    else if (look && (ev.id === "look" || ev.id === "new_device")) { who = look[1]; det = look[2]; }
+    det = det
+      .replace(/^TCP attempts (to|from) (\d+) different addresses on port (\d+) were refused or unanswered within 60 seconds \(.*\)\.?$/, (m, dir, n, port) => dir === "to" ? "Tried port " + port + " on " + n + " addresses in 60 seconds; none answered" : n + " addresses tried port " + port + " in 60 seconds; none answered")
+      .replace(/^too many new connections (to|from) (.+) to check one by one \((\d+) at once, possibly a scan\)\.?$/, (m, dir, remote, n) => n + " new connections " + dir + " " + remote + " at once, possibly a scan")
+      .replace(/^(\d+) distinct TCP destination ports (to|from) (.+) in 60 seconds\.?$/, (m, n, dir, remote) => n + " different TCP ports " + dir + " " + remote + " in 60 seconds")
+      .replace(/^(\d+) TCP attempts (to|from) (.+) were refused or had no SYN-ACK within 10 seconds\.?$/, (m, n, dir, remote) => n + " TCP attempts " + dir + " " + remote + " got no answer in 10 seconds");
+    const nb = (t) => t.replace(/-/g, "\u2011");
+    return [nb(sum + (who ? ": " + who : "")), nb(det), full, more];
+  }
+  function shortIp6(text) {
+    return String(text || "").replace(/\b[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){7}\b/gi, (a) => {
+      const g = a.split(":").map((x) => x.replace(/^0+(?=.)/, "").toLowerCase());
+      let best = -1, len = 0;
+      for (let i = 0; i < 8; i++) { let j = i; while (j < 8 && g[j] === "0") j++; if (j - i > len && j - i > 1) { best = i; len = j - i; } }
+      if (best < 0) return g.join(":");
+      return g.slice(0, best).join(":") + "::" + g.slice(best + len).join(":");
+    });
+  }

@@ -86,7 +86,7 @@ pub fn problem(dir: &str, r: &RouterCfg) -> Option<String> {
 
 fn stop(d: &mut Option<Dialer>) {
     if let Some(mut x) = d.take() {
-        let _ = Command::new("kill").args(["-TERM", &x.child.id().to_string()]).status();
+        unsafe { libc::kill(x.child.id() as libc::pid_t, libc::SIGTERM); }
         for _ in 0..30 {
             if matches!(x.child.try_wait(), Ok(Some(_))) {
                 return;

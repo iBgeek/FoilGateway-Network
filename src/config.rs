@@ -26,10 +26,102 @@ pub struct Config {
     pub admin_from_wan: bool,
     pub ssh_from_wan: Option<bool>,
     pub fixed: Option<Fixed>,
+    pub multiwan: MultiWan,
     pub kept: Vec<String>,
 }
 
-const KNOWN: &[&str] = &["mode", "placement", "lan", "wan", "wan2", "safety", "safety_hosts", "safety_ports", "rollback_secs", "admin_port", "admin_from", "ssh_from", "address", "gateway", "dns"];
+const KNOWN: &[&str] = &["mode", "placement", "lan", "wan", "wan2", "safety", "safety_hosts", "safety_ports", "rollback_secs", "admin_port", "admin_from", "ssh_from", "address", "gateway", "dns", "multiwan_enabled", "multiwan_backup_iface", "multiwan_backup_mode", "multiwan_backup_ip", "multiwan_backup_prefix", "multiwan_backup_gateway", "multiwan_probe_targets", "multiwan_probe_interval_secs", "multiwan_fail_threshold", "multiwan_recover_threshold", "multiwan_auto_failback"];
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct MultiWan {
+    pub enabled: bool,
+    pub backup_iface: String,
+    pub backup_mode: String,
+    pub backup_ip: String,
+    pub backup_prefix: u8,
+    pub backup_gateway: String,
+    pub probe_targets: Vec<String>,
+    pub probe_interval_secs: u64,
+    pub fail_threshold: u32,
+    pub recover_threshold: u32,
+    pub auto_failback: bool,
+}
+
+impl Default for MultiWan {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            backup_iface: String::new(),
+            backup_mode: "dhcp".into(),
+            backup_ip: String::new(),
+            backup_prefix: 24,
+            backup_gateway: String::new(),
+            probe_targets: vec!["1.1.1.1:53".into(), "9.9.9.9:53".into()],
+            probe_interval_secs: 5,
+            fail_threshold: 3,
+            recover_threshold: 5,
+            auto_failback: true,
+        }
+    }
+}
+
+impl MultiWan {
+    pub fn normalized(mut self) -> Self {
+        self.backup_iface = self.backup_iface.trim().to_string();
+        self.backup_mode = if self.backup_mode.trim().eq_ignore_ascii_case("static") { "static".into() } else { "dhcp".into() };
+        self.backup_ip = self.backup_ip.trim().to_string();
+        self.backup_prefix = self.backup_prefix.clamp(1, 32);
+        self.backup_gateway = self.backup_gateway.trim().to_string();
+        self.probe_targets.retain(|t| !t.trim().is_empty());
+        if self.probe_targets.is_empty() {
+            self.probe_targets = vec!["1.1.1.1:53".into(), "9.9.9.9:53".into()];
+        } else if self.probe_targets.len() > 8 {
+            self.probe_targets.truncate(8);
+        }
+        self.probe_interval_secs = self.probe_interval_secs.clamp(2, 60);
+        self.fail_threshold = self.fail_threshold.clamp(1, 20);
+        self.recover_threshold = self.recover_threshold.clamp(1, 30);
+        self
+    }
+
+    pub fn validate(&self, primary_wan: &str, lan: &[String]) -> Result<(), String> {
+        if !self.backup_iface.is_empty() {
+            if self.backup_iface.len() > 15
+                || !self.backup_iface.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_')
+            {
+                return Err("Backup WAN interface name is not valid.".into());
+            }
+            if self.backup_iface == primary_wan || lan.iter().any(|l| l == &self.backup_iface) {
+                return Err(format!("{} can't be backup WAN and also primary WAN or LAN.", self.backup_iface));
+            }
+        }
+        if self.enabled && self.backup_iface.is_empty() {
+            return Err("Pick a backup WAN interface before enabling Dual-WAN failover.".into());
+        }
+        if self.backup_mode != "dhcp" && self.backup_mode != "static" {
+            return Err("Backup WAN mode must be dhcp or static.".into());
+        }
+        if self.enabled && self.backup_mode == "static" {
+            if self.backup_ip.parse::<Ipv4Addr>().is_err() {
+                return Err("Backup WAN static IP must be a valid IPv4 address.".into());
+            }
+            if !(1..=32).contains(&self.backup_prefix) {
+                return Err("Backup WAN prefix must be between 1 and 32.".into());
+            }
+            if self.backup_gateway.parse::<Ipv4Addr>().is_err() {
+                return Err("Backup WAN gateway must be a valid IPv4 address.".into());
+            }
+        }
+        for t in &self.probe_targets {
+            if t.trim().parse::<std::net::SocketAddr>().is_err() {
+                return Err(format!("Probe target {t} must be host:port (like 1.1.1.1:53)."));
+            }
+        }
+        Ok(())
+    }
+}
+
 const KEPT_HEAD: &str = "# Kept as written: this version doesn't use these lines.";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -72,7 +164,7 @@ impl Config {
         let mut notes: Vec<String> = Vec::new();
         let mut kept: Vec<String> = Vec::new();
         for (n, raw) in text.lines().enumerate() {
-            let line = raw.split('#').next().unwrap().trim();
+            let line = raw.split('#').next().unwrap_or("").trim();
             if line.is_empty() {
                 if raw.trim().starts_with('#') {
                     notes.push(raw.trim_end().to_string());
@@ -197,7 +289,59 @@ impl Config {
                 Some(Fixed { ip, prefix, gateway, dns })
             }
         };
-        let mut c = Config { mode, placement, lan, wan, wan2, safety, safety_hosts, safety_ports, rollback_secs, admin_port, admin_from_wan, ssh_from_wan, fixed, kept: Vec::new() };
+        let mut multiwan = MultiWan::default();
+        if let Some(v) = kv.get("multiwan_enabled") {
+            multiwan.enabled = matches!(v.as_str(), "on" | "true" | "1");
+        }
+        if let Some(v) = kv.get("multiwan_backup_iface") {
+            if !v.is_empty() {
+                multiwan.backup_iface = iface("multiwan_backup_iface", v.clone())?;
+            }
+        }
+        if multiwan.backup_iface.is_empty() && !wan2.is_empty() {
+            multiwan.backup_iface = wan2.clone();
+        }
+        if let Some(v) = kv.get("multiwan_backup_mode") {
+            multiwan.backup_mode = v.clone();
+        }
+        if let Some(v) = kv.get("multiwan_backup_ip") {
+            multiwan.backup_ip = v.clone();
+        }
+        if let Some(v) = kv.get("multiwan_backup_prefix") {
+            if let Ok(p) = v.parse::<u8>() {
+                multiwan.backup_prefix = p;
+            }
+        }
+        if let Some(v) = kv.get("multiwan_backup_gateway") {
+            multiwan.backup_gateway = v.clone();
+        }
+        if kv.contains_key("multiwan_probe_targets") {
+            let targets = list("multiwan_probe_targets");
+            if !targets.is_empty() {
+                multiwan.probe_targets = targets;
+            }
+        }
+        if let Some(v) = kv.get("multiwan_probe_interval_secs") {
+            if let Ok(n) = v.parse::<u64>() {
+                multiwan.probe_interval_secs = n;
+            }
+        }
+        if let Some(v) = kv.get("multiwan_fail_threshold") {
+            if let Ok(n) = v.parse::<u32>() {
+                multiwan.fail_threshold = n;
+            }
+        }
+        if let Some(v) = kv.get("multiwan_recover_threshold") {
+            if let Ok(n) = v.parse::<u32>() {
+                multiwan.recover_threshold = n;
+            }
+        }
+        if let Some(v) = kv.get("multiwan_auto_failback") {
+            multiwan.auto_failback = !matches!(v.as_str(), "off" | "false" | "0");
+        }
+        let multiwan = multiwan.normalized();
+        multiwan.validate(&wan, &lan)?;
+        let mut c = Config { mode, placement, lan, wan, wan2, safety, safety_hosts, safety_ports, rollback_secs, admin_port, admin_from_wan, ssh_from_wan, fixed, multiwan, kept: Vec::new() };
         let ours: std::collections::HashSet<String> = c.to_text().lines().chain(include_str!("../gateway.conf.example").lines()).chain([KEPT_HEAD]).map(|l| l.trim().to_string()).collect();
         kept.retain(|l| !(l.trim_start().starts_with('#') && ours.contains(l.trim())));
         while kept.first().is_some_and(|l| l.trim().is_empty()) {
@@ -223,7 +367,7 @@ impl Config {
             match self.ssh_from_wan { Some(true) => "both", Some(false) => "lan", None => "auto" },
             self.rollback_secs,
             self.fixed.as_ref().map(|f| f.cidr()).unwrap_or("dhcp".into()),
-            self.fixed.as_ref().map(|f| format!("gateway = {}\ndns = {}\n", f.gateway.map(|g| g.to_string()).unwrap_or_default(), join(f.dns.iter().map(|d| d.to_string()).collect()))).unwrap_or_default()
+            format!("{}{}", self.fixed.as_ref().map(|f| format!("gateway = {}\ndns = {}\n", f.gateway.map(|g| g.to_string()).unwrap_or_default(), join(f.dns.iter().map(|d| d.to_string()).collect()))).unwrap_or_default(), if self.multiwan == MultiWan::default() || (!self.multiwan.enabled && self.multiwan.backup_iface == self.wan2 && self.multiwan.backup_mode == "dhcp" && self.multiwan.backup_ip.is_empty() && self.multiwan.backup_gateway.is_empty() && self.multiwan.probe_targets == MultiWan::default().probe_targets && self.multiwan.probe_interval_secs == 5 && self.multiwan.fail_threshold == 3 && self.multiwan.recover_threshold == 5 && self.multiwan.auto_failback) { String::new() } else { format!("\nmultiwan_enabled = {}\nmultiwan_backup_iface = {}\nmultiwan_backup_mode = {}\nmultiwan_backup_ip = {}\nmultiwan_backup_prefix = {}\nmultiwan_backup_gateway = {}\nmultiwan_probe_targets = {}\nmultiwan_probe_interval_secs = {}\nmultiwan_fail_threshold = {}\nmultiwan_recover_threshold = {}\nmultiwan_auto_failback = {}\n", if self.multiwan.enabled { "on" } else { "off" }, self.multiwan.backup_iface, self.multiwan.backup_mode, self.multiwan.backup_ip, self.multiwan.backup_prefix, self.multiwan.backup_gateway, self.multiwan.probe_targets.join(", "), self.multiwan.probe_interval_secs, self.multiwan.fail_threshold, self.multiwan.recover_threshold, if self.multiwan.auto_failback { "on" } else { "off" }) })
         ) + &if self.kept.is_empty() { String::new() } else { format!("\n{KEPT_HEAD}\n{}\n", self.kept.join("\n")) }
     }
 

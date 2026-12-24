@@ -398,8 +398,8 @@ fn inbound_rules(plan: &Plan) -> Vec<String> {
     let new = format!("{FROM_WAN} ct state new");
     let lan = format!("{FROM_LAN} ct state new");
     let mut r = Vec::new();
-    for i in plan.inbound.iter().filter(|i| i.mac.is_some()) {
-        let mac = i.mac.as_deref().unwrap();
+    for i in &plan.inbound {
+        let Some(mac) = i.mac.as_deref() else { continue; };
         if i.lan_off {
             r.push(format!("{lan} ether saddr {mac} {} dport {} jump drop_lanport", i.proto, i.port));
             r.push(format!("{lan} ether daddr {mac} {} dport {} jump drop_lanport", i.proto, i.port));
@@ -819,7 +819,7 @@ pub fn policy_ruleset(cfg: &Config, plan: &Plan) -> String {
     let (addr_sets, learn) = device_addr_sets(&groups, &plan.known);
     let learn: String = learn.iter().map(|l| format!("    {l}\n")).collect();
     let mut forward=fast_forward(audited(fwd,plan));
-    if plan.deep_detect {*forward.last_mut().unwrap()="goto dd_unhandled".into();}
+    if plan.deep_detect { if let Some(last) = forward.last_mut() { *last = "goto dd_unhandled".into(); } }
     let blocks = vec![("input", input_rules(cfg, plan)), ("forward", forward), ("output", vec![])];
     let mut out = ruleset(cfg, &blocks);
     out.truncate(out.len() - 2);

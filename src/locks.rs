@@ -70,7 +70,7 @@ pub fn holds_read<T>(m: &RwLock<T>) -> bool {
 }
 
 pub fn write_lock<T>(m: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
-    debug_assert!(!holds_read(m), "write_lock on a lock this thread is reading: that waits forever");
+    assert!(!holds_read(m), "write_lock on a lock this thread is reading: refusing to deadlock");
     m.write().unwrap_or_else(|e| e.into_inner())
 }
 

@@ -599,7 +599,7 @@ pub fn normal_mac(text: &str) -> Option<String> {
     if hex.len() != 12 || text.chars().any(|c| !(c.is_ascii_hexdigit() || c == ':' || c == '-')) {
         return None;
     }
-    Some(hex.as_bytes().chunks(2).map(|c| std::str::from_utf8(c).unwrap()).collect::<Vec<_>>().join(":"))
+    Some(hex.as_bytes().chunks(2).filter_map(|c| std::str::from_utf8(c).ok()).collect::<Vec<_>>().join(":"))
 }
 
 pub fn port_key(k: &str) -> Option<(&str, u16)> {

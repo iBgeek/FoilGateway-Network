@@ -130,10 +130,11 @@ pub fn overview(app: &Arc<App>, req: &Req, user: &str) -> Resp {
 
 pub fn log(app: &Arc<App>, req: &Req, user: &str) -> Resp {
     let q = &app.dns.qlog;
-    let limit = qs(req, "limit").parse::<i64>().unwrap_or(200);
+    let offset = qs(req, "offset").parse::<i64>().unwrap_or(0).max(0);
+    let limit = qs(req, "limit").parse::<i64>().unwrap_or(200).clamp(1, 5000);
     let result = qs(req, "result");
     let result = if ["allowed", "blocked", "cached", "failed", "limited"].contains(&result.as_str()) { result } else { String::new() };
-    let (rows, total) = q.rows(&qs(req, "q"), &qs(req, "device"), &result, limit);
+    let (rows, total) = q.rows_paged(&qs(req, "q"), &qs(req, "device"), &result, offset, limit);
     let rows: Vec<Value> = rows
         .into_iter()
         .map(|r| json!({ "t": r.t, "device": label_for(app, &r.ip, &r.mac), "domain": r.domain, "type": r.qtype, "result": r.result, "why": r.why, "ms": r.ms }))
@@ -143,7 +144,7 @@ pub fn log(app: &Arc<App>, req: &Req, user: &str) -> Resp {
     let off = app.tz_offset();
     let midnight = (t + off).div_euclid(86400) * 86400 - off;
     let keep = read_lock(&app.policy).dns.keep_days;
-    ok(json!({ "status": status(app, user), "rows": rows, "devices": devices, "total": total, "total_today": q.totals(midnight).queries, "keep_days": keep }))
+    ok(json!({ "status": status(app, user), "rows": rows, "devices": devices, "total": total, "offset": offset, "limit": limit, "total_today": q.totals(midnight).queries, "keep_days": keep }))
 }
 
 pub(crate) fn change(app: &App, what: &str, f: impl FnOnce(&mut crate::policy::Policy) -> Result<(), String>) -> Result<u64, String> {

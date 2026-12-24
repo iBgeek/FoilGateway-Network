@@ -56,10 +56,11 @@
       st.draw = () => {
         const d = st.d, P = d.peers || [];
         const p = "w-";
+        const hideVpn = getLayout() === "v3" && !d.on;
         const s = qs(swBtn(!!d.on, () => { keepIn(st.draft, p); post({ action: "settings", on: !d.on, port: Number(vOf(p + "port") || d.port), subnet: vOf(p + "subnet") || d.subnet }); }),
           "WireGuard", "Reach your home network from anywhere, and use your home internet on the go.",
-          h("div.grid2", { style: "margin-top:6px" }, inp(st.draft, st.err, p + "port", "Listen port", d.port, { inputmode: "numeric" }), inp(st.draft, st.err, p + "subnet", "Tunnel subnet", d.subnet)));
-        const left = panel("VPN", null, s, h("div.row", { style: "margin-top:4px" },
+          hideVpn ? null : h("div.grid2", { style: "margin-top:6px" }, inp(st.draft, st.err, p + "port", "Listen port", d.port, { inputmode: "numeric" }), inp(st.draft, st.err, p + "subnet", "Tunnel subnet", d.subnet)));
+        const left = panel("VPN", null, s, hideVpn ? null : h("div.row", { style: "margin-top:4px" },
           h("button", { perm: "admin", onclick: () => { keepIn(st.draft, p); post({ action: "settings", on: !!d.on, port: Number(vOf(p + "port")), subnet: vOf(p + "subnet") }); } }, "Save")));
         const showQr = async (id) => { try { const r = await api("/api/router/vpn", { action: "qr", id }); st.qr = { id, png: r.qr_png }; } catch (e) { st.err = { msg: e.message }; } st.draw(); };
         const peers = P.length ? h("table.rtab", h("thead", h("tr", ["Peer", "Tunnel IP", "Allowed IPs", "Last Handshake", ""].map((c) => h("th", c)))),
@@ -80,7 +81,7 @@
             h("button.quiet", { onclick: () => { st.adding = false; st.err = null; st.draw(); } }, "Cancel"))) : null;
         const right = panel("WireGuard Peers", null, peers, qrBox, addForm || (st.qr ? null : h("div.row", { style: "margin-top:8px" }, h("button", { perm: "admin", disabled: !d.on, title: d.on ? "" : "Turn WireGuard on first", onclick: () => { st.adding = true; st.draw(); } }, "Add Peer"))),
           h("p.hint", "UDP " + (d.port || "") + " opens on WAN only while this is on. It shows on Firewall as a gateway rule."));
-        page(d, failNote(st.err), h("div.body.two", h("div.col", left), h("div.col", right)));
+        page(d, failNote(st.err), h("div.body.two", h("div.col", left), h("div.col", hideVpn ? null : right)));
       };
     }
 
@@ -126,11 +127,12 @@
         if (body) return page(d, failNote(st.err), h("div.body.two", h("div.col", panel("SQM", null, body)), h("div.col", pr())));
         const p = "q-";
         const save = (over) => { keepIn(st.draft, p); post(Object.assign({ action: "save", on: !!d.on, down_mbps: Number(vOf(p + "down_mbps")), up_mbps: Number(vOf(p + "up_mbps")), auto_tune: !!d.auto_tune }, over)); };
+        const hideSqm = getLayout() === "v3" && !d.on;
         const s = panel("SQM", null,
           qs(swBtn(!!d.on, () => save({ on: !d.on })), "SQM", "Smart queue management keeps calls and games smooth while something big downloads (fixes bufferbloat).",
-            h("div.grid2", { style: "margin-top:6px" }, inp(st.draft, st.err, p + "down_mbps", "Download limit (Mb/s)", d.down_mbps, { inputmode: "numeric" }), inp(st.draft, st.err, p + "up_mbps", "Upload limit (Mb/s)", d.up_mbps, { inputmode: "numeric" }))),
-          qs(swBtn(!!d.auto_tune, () => save({ auto_tune: !d.auto_tune })), "Auto-Tune", "Re-measures every night at 3 AM and adjusts the limits if your speed changed."),
-          h("div.row", h("button.small", { perm: "admin", onclick: () => save({}) }, "Save"), h("button.small.quiet", { perm: "admin", onclick: () => post({ action: "test" }) }, "Run Speed Test")), capNote);
+            hideSqm ? null : h("div.grid2", { style: "margin-top:6px" }, inp(st.draft, st.err, p + "down_mbps", "Download limit (Mb/s)", d.down_mbps, { inputmode: "numeric" }), inp(st.draft, st.err, p + "up_mbps", "Upload limit (Mb/s)", d.up_mbps, { inputmode: "numeric" }))),
+          hideSqm ? null : qs(swBtn(!!d.auto_tune, () => save({ auto_tune: !d.auto_tune })), "Auto-Tune", "Re-measures every night at 3 AM and adjusts the limits if your speed changed."),
+          hideSqm ? null : h("div.row", h("button.small", { perm: "admin", onclick: () => save({}) }, "Save"), h("button.small.quiet", { perm: "admin", onclick: () => post({ action: "test" }) }, "Run Speed Test")), capNote);
         const L = d.latency;
         const ms = (n, cls) => n == null ? h("b.mute", "Not measured") : h("b" + (cls ? "." + cls : ""), n + " ms");
         const lat = panel("Latency Under Load", null, L
