@@ -374,7 +374,25 @@
     if (p === "/api/bootstrap") return { status: statusObj(), alerts: S.alerts };
 
     // --- Setup Wizard ---
+    function defaultWizard() {
+      return {
+        step: "Welcome",
+        first: true,
+        user: "admin",
+        has_password: true,
+        placement: "router_switch",
+        wan: "eth0",
+        lan: ["eth1"],
+        admin_port: 8443,
+        safety: true,
+        safety_hosts: "192.168.10.10",
+        new_devices: "normal",
+        note: "",
+        applied: null,
+      };
+    }
     if (p === "/api/setup/info") {
+      if (!S._wizard) S._wizard = defaultWizard();
       return {
         ports: [
           { name: "eth0", mac: "00:e0:4c:68:01:a0", speed: 2500, link: true, carrier: true, ips: ["98.142.64.21/22"], leased: ["98.142.64.21"], default_route: true, here: false, blinking: S.blinking === "eth0", no_blink: false, driver: "igc", kind: "eth" },
@@ -390,54 +408,43 @@
         name: "foilgateway.local",
         hostname: S.hostname,
         port: S.admin_port,
-        wizard: S._wizard || (S._wizard = {
-          step: "Welcome",
-          first: true,
-          user: "tony",
-          has_password: true,
-          placement: "router",
-          wan: "eth0",
-          lan: ["eth1"],
-          admin_port: 8443,
-          safety: "on",
-          safety_hosts: "192.168.10.10",
-          new_devices: "normal",
-          applied: null,
-        }),
+        wizard: Object.assign({}, S._wizard),
       };
     }
     if (p === "/api/setup/state") {
-      if (!S._wizard) S._wizard = { step: "Welcome", first: true, user: "tony", has_password: true, placement: "router", wan: "eth0", lan: ["eth1"], admin_port: 8443, safety: "on", safety_hosts: "192.168.10.10", new_devices: "normal", applied: null };
+      if (!S._wizard) S._wizard = defaultWizard();
       if (body.step) S._wizard.step = body.step;
-      if (body.user) S._wizard.user = body.user;
+      if (body.user !== undefined && String(body.user).trim()) S._wizard.user = String(body.user).trim();
       if (body.password) S._wizard.has_password = true;
       if (body.placement) S._wizard.placement = body.placement;
-      if (body.wan) S._wizard.wan = body.wan;
+      if (body.wan !== undefined) S._wizard.wan = body.wan;
       if (body.lan) S._wizard.lan = Array.isArray(body.lan) ? body.lan : [body.lan];
       if (body.admin_port) S._wizard.admin_port = Number(body.admin_port) || 8443;
-      if (body.safety !== undefined) S._wizard.safety = body.safety ? "on" : "off";
+      if (body.safety !== undefined) S._wizard.safety = !!body.safety;
       if (body.safety_hosts !== undefined) S._wizard.safety_hosts = body.safety_hosts;
       if (body.new_devices) S._wizard.new_devices = body.new_devices;
-      return { ok: true, wizard: S._wizard };
+      return Object.assign({}, S._wizard);
     }
     if (p === "/api/setup/blink") {
       S.blinking = body.port || body.iface || "eth0";
       setTimeout(() => { S.blinking = null; }, 4000);
       return { ok: true, port: S.blinking };
     }
-    if (p === "/api/setup/apply") {
+    if (p === "/api/setup" || p === "/api/setup/apply") {
+      if (!S._wizard) S._wizard = defaultWizard();
       S.configured = true;
-      if (S._wizard) {
-        S.hostname = S._wizard.hostname || S.hostname;
-        S.admin_port = S._wizard.admin_port || 8443;
-        S.modules.router.on = S._wizard.placement === "router" || S._wizard.placement === "internet";
-        S.router.on = S.modules.router.on;
-        S._wizard.step = "Done";
-      }
-      return { ok: true, applied: true, kept: true, port: S.admin_port, name: "foilgateway.local", confirm_url: "/" };
+      S.user = S._wizard.user || S.user;
+      S.admin_port = S._wizard.admin_port || 8443;
+      S.modules.router.on = S._wizard.placement === "internet_switch";
+      S.router.on = S.modules.router.on;
+      S._wizard.step = "Apply";
+      S._wizard.applied = { left: 180 };
+      return { ok: true, secs: 180 };
     }
     if (p === "/api/confirm" || p === "/api/setup/confirm") {
-      return { ok: true, kept: true, here: "eth1", port: S.admin_port, ip_mode: "dhcp" };
+      S.configured = true;
+      if (S._wizard) S._wizard.applied = null;
+      return { ok: true, kept: true, here: "eth1", kept_setup_addr: false, port: S.admin_port, ip_mode: "fixed" };
     }
 
     // --- Auth ---
@@ -996,6 +1003,18 @@
     document.body.prepend(bar);
     updateDemoBar();
   }
+
+  // Keep /login and /setup links inside the demo SPA instead of triggering 404 on GitHub Pages
+  document.addEventListener("click", (e) => {
+    const a = e.target && e.target.closest ? e.target.closest("a[href]") : null;
+    if (!a || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const href = a.getAttribute("href");
+    if (href === "/login" || href === "/setup") {
+      e.preventDefault();
+      const dest = href === "/login" ? "/" : "/setup";
+      if (typeof window.__fgNavigate === "function") window.__fgNavigate(dest, true);
+    }
+  }, true);
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", mountDemoBar);
