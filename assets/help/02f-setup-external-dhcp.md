@@ -1,11 +1,11 @@
 # Setup: External DHCP
 
-Use this setup when another device on your network (such as Windows Server, an existing DHCP appliance, or a managed switch) hands out IP addresses, and you want FoilGateway to filter traffic (and optionally serve DNS) without conflicting DHCP servers.
+Use this setup when another device on your network provides DHCP (automatically gives devices IP addresses), such as Windows Server, a dedicated address server, or a managed switch, and you want FoilGateway to filter traffic (and optionally serve DNS) without conflicting DHCP servers.
 
 ## Wiring
 
-- **Bridge mode (keeping existing router):** `Router` → `FoilGateway WAN` → `FoilGateway LAN` → `Switch / External DHCP Server / Devices`
-- **Router mode (FoilGateway is the gateway/NAT router, external server does DHCP):** `Modem / ONT` → `FoilGateway WAN` → `FoilGateway LAN` → `Switch / External DHCP Server / Devices`
+- **Bridge mode (keeping existing router; a transparent connection that filters traffic without changing IP addresses):** `Router` → `FoilGateway WAN` → `FoilGateway LAN` → `Switch / External DHCP Server / Devices`
+- **Router mode (FoilGateway is the gateway and provides NAT, which shares one internet connection among your devices; external server does DHCP):** `Modem / Fiber Box (ONT)` → `FoilGateway WAN` → `FoilGateway LAN` → `Switch / External DHCP Server / Devices`
 
 ## Step-by-Step
 

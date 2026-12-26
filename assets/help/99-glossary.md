@@ -21,17 +21,18 @@ Plain-English definitions of networking and security terms used in FoilGateway, 
 - **FortNox** — FoilGateway's strictest built-in Protection Level, enabling **Strict Outbound** alongside strong hardening toggles.
 - **LAN (Local Area Network)** — Your home or office side of the gateway (your switch, Wi-Fi access points, computers, phones, and smart devices).
 - **MAC Address** — Hardware identifier burned into a network adapter (some phones rotate a "Private MAC address" on Wi-Fi for privacy).
-- **Management Safety** — List of trusted computer IP addresses that can always reach FoilGateway's web UI and SSH, even during a strict firewall lockdown.
+- **Management Safety** — List of trusted computer IP addresses that can always reach FoilGateway's web UI and SSH (secure remote command-line access), even during a strict firewall lockdown.
+- **Modem / Fiber Box (ONT, Optical Network Terminal)** — The fiber-optic "modem" box provided by a fiber ISP that converts the fiber line into an Ethernet port.
 - **NAT (Network Address Translation)** — Lets many devices on your private LAN share one public internet IP address on your WAN port.
 - **NAT Loopback (Hairpin NAT)** — Lets devices on your LAN reach your own port-forwarded servers using your public WAN IP address.
-- **ONT (Optical Network Terminal)** — The fiber-optic "modem" box provided by a fiber ISP that converts the fiber line into an Ethernet port.
 - **PPPoE (Point-to-Point Protocol over Ethernet)** — Internet sign-in method (username + password) used by DSL and some fiber providers on the WAN port.
 - **Safe-Apply** — Automatic rollback countdown (60 seconds, or 3 minutes for Router switch-over) that undoes a risky change if your browser cannot confirm it in time.
 - **Self-Heal** — One-click check and automatic repair tool on the Dashboard System Health card.
 - **SQM / QoS (Smart Queue Management / Quality of Service)** — Shapes upload and download queues (using Linux `CAKE` or `fq_codel`) so video calls and games stay low-latency during heavy downloads.
+- **SSH (Secure Shell)** — Encrypted remote command-line access to the gateway, which requires signing in.
 - **Strict Outbound** — Hardening mode that blocks devices from opening new outbound connections except DNS, ports already in use when turned on, explicit Allows, Whitelist, and Trusted devices.
 - **Telemetry** — Background analytics, diagnostics, and usage tracking sent by smart TVs, cameras, operating systems, GPU drivers, and apps.
 - **UPnP (Universal Plug and Play)** — Lets apps and game consoles automatically request inbound port forwards from your router. Off by default for security.
 - **VLAN (Virtual LAN)** — A separate isolated network (with its own subnet and DHCP range) sharing the same physical cables as your main LAN.
-- **WAN (Wide Area Network)** — The upstream side of FoilGateway: the cable going to your modem, fiber box (ONT), or existing router.
+- **WAN (Wide Area Network)** — The upstream side of FoilGateway: the cable going to your modem / fiber box (ONT) or existing router.
 - **WireGuard** — Fast, modern encrypted VPN built into FoilGateway's Router module for reaching your home network remotely.

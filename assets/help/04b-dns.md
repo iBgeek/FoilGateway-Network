@@ -41,7 +41,7 @@ Open **DNS → Local Records** to give devices on your home network easy-to-reme
 
 Open **DNS → DNS Settings** to tune how FoilGateway DNS operates:
 
-- **How Devices Use FoilGateway DNS** — When **Router** is off, FoilGateway automatically runs in **Caught** mode (intercepting port 53 DNS lookups crossing the bridge). When **Router** is on, you can choose **Handed out by DHCP** or **Caught**.
+- **How Devices Use FoilGateway DNS** — When **Router** is off, FoilGateway works as a bridge (a transparent connection that filters traffic without changing IP addresses) and automatically runs in **Caught** mode (intercepting port 53 DNS lookups crossing it). When **Router** is on, you can choose **Handed out by DHCP** (automatically gives devices IP addresses) or **Caught**.
 - **Cache** — Remembers recent DNS answers for instant repeat lookups. Adjust cache size (`100` to `1,000,000`) or click **Flush Cache** on the right.
 - **Rate Limit** — Slows down and flags any device making more than the configured queries per minute (`10` to `100,000`).
 - **Keep Query Log** — Choose **1 Day**, **7 Days**, or **30 Days**.

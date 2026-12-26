@@ -381,20 +381,20 @@ data: "));
 fn updater_recent_notes_always_has_three_builds_offline() {
     let notes = crate::updater::ensure_three_notes(Vec::new());
     assert_eq!(notes.len(), 3);
-    assert_eq!(notes[0].version, "3.0.1");
-    assert_eq!(notes[1].version, "3.0.0");
-    assert_eq!(notes[2].version, "2.0.2");
-    assert_eq!(notes[0].notes, "Fix: Updated help documents");
+    assert_eq!(notes[0].version, "3.0.2");
+    assert_eq!(notes[1].version, "3.0.1");
+    assert_eq!(notes[2].version, "3.0.0");
+    assert_eq!(notes[0].notes, "Change: Updated documentation");
 
     let one = crate::updater::ensure_three_notes(vec![crate::updater::ReleaseNote {
-        version: "3.0.1".into(),
-        published_at: "2026-12-24T00:00:00Z".into(),
-        notes: "v3.0.1 patch".into(),
+        version: "3.0.2".into(),
+        published_at: "2026-12-26T00:00:00Z".into(),
+        notes: "v3.0.2 patch".into(),
     }]);
     assert_eq!(one.len(), 3);
-    assert_eq!(one[0].version, "3.0.1");
-    assert_eq!(one[1].version, "3.0.0");
-    assert_eq!(one[2].version, "2.0.2");
+    assert_eq!(one[0].version, "3.0.2");
+    assert_eq!(one[1].version, "3.0.1");
+    assert_eq!(one[2].version, "3.0.0");
 }
 
 #[test]

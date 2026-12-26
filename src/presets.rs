@@ -232,8 +232,8 @@ impl Placement {
 
     pub fn plain(self) -> &'static str {
         match self {
-            Placement::InternetSwitch => "Modem / ONT → FoilGateway → switch (and Wi-Fi access points).",
-            Placement::RouterSwitch => "Modem / ONT → existing router → FoilGateway → switch / Wi-Fi.",
+            Placement::InternetSwitch => "Modem / fiber box (ONT) → FoilGateway → switch (and Wi-Fi access points).",
+            Placement::RouterSwitch => "Modem / fiber box (ONT) → existing router → FoilGateway → switch / Wi-Fi.",
         }
     }
 

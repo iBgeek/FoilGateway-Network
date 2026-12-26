@@ -15,10 +15,10 @@ In **Classic v2**, all Settings pages (including **Updates**) appear in one list
 Open **Settings → Network → Network & Access** (Classic v2: **Settings → Network & Access**):
 
 - **Ports** — Assign which physical Ethernet port is **WAN** and which is **LAN**.
-- **Gateway address** — Set FoilGateway's own management IP (DHCP or static) when running in bridge mode. (Automatically hidden in New v3 when the **Router** module is on, since your LAN IP is managed under **Router → DHCP**.)
+- **Gateway address** — Set FoilGateway's own management IP, using DHCP (automatically gives devices IP addresses) or a static address, when running in bridge mode (a transparent connection that filters traffic without changing IP addresses). (Automatically hidden in New v3 when the **Router** module is on, since your LAN IP is managed under **Router → DHCP**.)
 - **Speed Test** — Run a quick internet speed check from the gateway.
 - **Who Can Open This Page** — Choose whether the web interface answers **Anyone on the Home Network or the Router Side** (or **Anyone on the Internet Side or Behind the Gateway** when WAN faces the internet) or **Only Devices Behind the Gateway (Safer)**. Safety computers always have access.
-- **SSH** — LAN devices and safety computers can always use SSH (with sign-in). Toggle **SSH From The Internet Side** (or **The Home Network (Router Side)**) Off unless you specifically need remote SSH.
+- **SSH** (secure remote command-line access) — LAN devices and safety computers can always use SSH (with sign-in). Toggle **SSH From The Internet Side** (or **The Home Network (Router Side)**) Off unless you specifically need remote SSH.
 - **Settings port** — Change the HTTPS management port (default `8443`). Uses Safe-Apply countdown.
 - **Management safety** — List one or more trusted computer IP addresses that are never locked out of the management interface or SSH.
 
@@ -81,5 +81,5 @@ Open **Updates** in the left sidebar (Classic v2: **Settings → Updates**):
 - You can also install or upgrade manually from the Linux shell on the gateway:
 
 ```
-curl -fsSL https://raw.githubusercontent.com/codemonkey2k5/FoilGateway-Network/main/install.sh | sudo sh
+curl -fsSL https://github.com/iBgeek/FoilGateway-Network/releases/latest/download/install.sh | sudo sh
 ```

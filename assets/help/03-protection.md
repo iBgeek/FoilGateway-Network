@@ -1,6 +1,6 @@
 # Firewall & Protection
 
-In the default **New v3** layout, **Firewall** is organized into six tabs across the top: **Overview**, **Protection** (Mode, Levels, Hardening, Other Traffic, Best Practices), **Telemetry**, **Lists** (Whitelist, Blacklist), **Countries**, and **Advanced** (Audit, Rules as loaded). In **Classic v2**, all sub-pages appear directly in the left sidebar under **Firewall**.
+In the default **New v3** layout, **Firewall** is organized into six tabs across the top: **Overview**, **Protection** (Mode, Levels, Hardening, Other Traffic, Best Practices), **Telemetry**, **Lists** (Whitelist, Blacklist), **Countries**, and **Advanced** (Audit: logs what would be blocked without blocking it; Rules as loaded). In **Classic v2**, all sub-pages appear directly in the left sidebar under **Firewall**.
 
 ## Protection Modes
 
@@ -16,7 +16,7 @@ Open **Firewall → Protection → Mode** (Classic v2: **Firewall → Protection
 Open **Firewall → Protection → Levels** (Classic v2: **Firewall → Protection Levels**) to apply a tested bundle of settings in one step:
 
 - **Normal** — Balanced daily protection with Threat Lists, Whitelist Expiry for auto-allows, and standard safety defaults.
-- **FortNox** — High-security lockdown: enables **Strict Outbound** (devices can only open new connections on DNS, ports they were already using, explicit Allows, Whitelist, or Trusted devices) alongside strong hardening.
+- **FortNox** (the strictest protection level) — Enables **Strict Outbound** (devices can only open new connections on DNS, ports they were already using, explicit Allows, Whitelist, or Trusted devices) alongside strong hardening.
 - **Custom** — Shown automatically whenever you change an individual toggle under **Hardening**.
 
 Click **Review And Apply** to see every setting that will change before anything is applied.

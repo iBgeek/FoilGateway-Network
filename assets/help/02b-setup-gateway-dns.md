@@ -1,6 +1,6 @@
 # Setup: Gateway + DNS
 
-Use this setup when you want to keep your existing router (handling internet NAT and DHCP) while FoilGateway filters traffic AND acts as your network's DNS server for ad, tracker, and domain blocking.
+Use this setup when you want to keep your existing router to handle NAT (shares one internet connection among your devices) and DHCP (automatically gives devices IP addresses) while FoilGateway filters traffic AND acts as your network's DNS server for ad, tracker, and domain blocking.
 
 ## Wiring
 
@@ -15,7 +15,7 @@ Use this setup when you want to keep your existing router (handling internet NAT
 5. Open **DNS → Blocklists** and enable the blocklists you want (or click **Add Starter Set (StevenBlack, OISD Small)** if no lists are added yet). Click **Update All** to download them.
 6. Open **DNS → Local Records** if you want local hostnames (for example `nas.home` pointing to `192.168.1.50`).
 7. Check how devices reach FoilGateway DNS:
-   - While **Router** is **Off**, FoilGateway automatically catches plain DNS lookups on port 53 as they cross the bridge (**Caught** mode on **DNS → DNS Settings**), even for devices with hard-coded DNS. You do not have to change your router's DHCP settings.
+   - While **Router** is **Off**, FoilGateway automatically catches plain DNS lookups on port 53 as they cross the bridge (a transparent connection that filters traffic without changing IP addresses). This is **Caught** mode on **DNS → DNS Settings**, and it works even for devices with hard-coded DNS. You do not have to change your router's DHCP settings.
    - To prevent browsers and phones from bypassing FoilGateway with encrypted DNS, leave **Block Encrypted DNS (Port 853)** **On** under **DNS → DNS Settings**, and disable browser DNS-over-HTTPS if desired (steps are listed on the right side of **DNS → DNS Settings**).
 8. Open **DNS → Overview** and confirm **DNS Service** shows **Running** and queries are appearing.
-9. Check **Firewall → Advanced → Audit** (Classic v2: **Firewall → Audit**) or **DNS → Query Log** if anything you use stops loading, and click **Allow** next to any domain you want to permit.
+9. If anything you use stops loading, check **Firewall → Advanced → Audit** (Classic v2: **Firewall → Audit**), which lists traffic from **Audit** (logs what would be blocked without blocking it), or check **DNS → Query Log**, and click **Allow** next to any domain you want to permit.

@@ -29,7 +29,7 @@ To add a port not shown in the list, click **Add a Port by Hand**, enter the pro
 ## Remote Desktop (TCP 3389)
 
 - **Normal** blocks Remote Desktop from outside and allows it behind the LAN port.
-- **FortNox** also blocks Remote Desktop from your devices toward the WAN side and between devices on different gateway ports.
+- **FortNox** (the strictest protection level) also blocks Remote Desktop from your devices toward the WAN side and between devices on different gateway ports.
 - To allow Remote Desktop for one device, open **Ports → Per Device**, select the device, and set **TCP 3389**.
 
 ## Risky Ports and Alerts

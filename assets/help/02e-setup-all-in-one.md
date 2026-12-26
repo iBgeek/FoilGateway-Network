@@ -1,6 +1,6 @@
 # Setup: All-in-One
 
-Use this setup when you want FoilGateway to do everything on one box: router (NAT), DHCP server, firewall, and built-in DNS ad/tracker blocker.
+Use this setup when you want FoilGateway to do everything on one box: router with NAT (shares one internet connection among your devices), DHCP (automatically gives devices IP addresses), firewall, and built-in DNS ad/tracker blocker.
 
 ## Wiring
 
@@ -22,4 +22,4 @@ Use this setup when you want FoilGateway to do everything on one box: router (NA
 7. Open **DNS → Local Records** to add any local hostnames (like `printer.home` or `nas.home`).
 8. Open **DNS → DNS Settings** and confirm **How Devices Use FoilGateway DNS** is set to **Handed out by DHCP** (or **Caught** if you also want FoilGateway to intercept hard-coded port 53 lookups).
 9. Open **Router → Overview** and **DNS → Overview** to confirm WAN is **Up**, DHCP leases are active, and DNS is **Running**.
-10. Open **Firewall → Protection → Mode** (Classic v2: **Firewall → Protection Mode**) and select **Normal** (or **Audit** first, reviewing **Firewall → Advanced → Audit** before switching to **Normal**).
+10. Open **Firewall → Protection → Mode** (Classic v2: **Firewall → Protection Mode**) and select **Normal**, or start with **Audit** (logs what would be blocked without blocking it) and review **Firewall → Advanced → Audit** before switching to **Normal**.

@@ -227,7 +227,7 @@ footer {
             <a href="./demo/?mode=setup">First Setup Wizard</a>
             <a href="./demo/?mode=bridge">1. Gateway Only</a>
             <a href="./demo/?mode=bridge-dns">2. Gateway + DNS</a>
-            <a href="./demo/?mode=router">3. Router + DHCP</a>
+            <a href="./demo/?mode=router">3. Router + DHCP (automatic IP addresses)</a>
             <a href="./demo/?mode=allinone">4. All-in-One</a>
           </div>
         </div>
@@ -262,12 +262,12 @@ footer {
         <div class="card">
           <div class="badge">Mode 3</div>
           <h3>Router + DHCP</h3>
-          <p>Plug into your internet box (modem or fiber ONT) and replace your consumer router with DHCP (automatic IP assignment), static leases, VLANs, Multi-WAN failover, WireGuard VPN, and CAKE SQM while keeping your preferred DNS.</p>
+          <p>Plug into your internet box (modem or fiber ONT) and replace your consumer router with DHCP (automatic IP assignment), static leases, VLANs, Multi-WAN failover (backup internet connection), WireGuard VPN, and CAKE SQM while keeping your preferred DNS.</p>
         </div>
         <div class="card">
           <div class="badge">Mode 4</div>
           <h3>All-in-One</h3>
-          <p>One box handles routing, firewalling, VLAN isolation, WireGuard, SQM, and encrypted DNS over TLS / DNS over HTTPS (DoT/DoH) ad-blocking with DNSSEC (verified DNS answers).</p>
+          <p>One box handles routing, firewalling, VLAN isolation, WireGuard, SQM, and ad-blocking with encrypted DNS over TLS / DNS over HTTPS (DoT/DoH, which keep website lookups private) and DNSSEC (checks that website lookup answers were not tampered with).</p>
         </div>
       </div>
     </div>
@@ -286,7 +286,7 @@ footer {
         </div>
         <div class="card">
           <h3>Per-Device Control &amp; Telemetry Blocking</h3>
-          <p>Put cameras and NAS boxes in LAN-Only (local network only) so they can never call the cloud. Stop smart TVs, phones, and operating systems from phoning home with one toggle.</p>
+          <p>Put cameras and NAS boxes in LAN-Only (your local network, reached by the cable going to your switch, Wi-Fi, or devices) so they can never call the cloud. Stop smart TVs, phones, and operating systems from phoning home with one toggle.</p>
         </div>
         <div class="card">
           <h3>Full Router, VLANs &amp; Multi-WAN</h3>

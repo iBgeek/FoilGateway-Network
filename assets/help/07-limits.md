@@ -17,7 +17,7 @@ Traffic between two devices on the same switch or Wi-Fi access point stays local
 
 - Country blocking matches public IPv4 and IPv6 addresses using the installed location database. Unlisted IP ranges cannot be matched.
 - A country match reflects the server's registered IP location, not necessarily where a company or person is physically located.
-- **Audit**, **Trusted** devices, device **Allow** entries, **Whitelist** entries, and explicitly opened incoming ports take precedence over country blocks.
+- **Audit** (logs what would be blocked without blocking it), **Trusted** devices, device **Allow** entries, **Whitelist** entries, and explicitly opened incoming ports take precedence over country blocks.
 
 ## IPv6
 

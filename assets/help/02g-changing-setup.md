@@ -13,10 +13,10 @@ You can turn **Router** or **DNS** on or off, swap physical ports, or change you
 Open **Settings → System → Modules** (Classic v2: **Settings → Modules**):
 
 - **Turn Router On** — Click the switch next to **Router** to run the 5-step **Turn On Router** wizard (protected by a 3-minute rollback countdown).
-- **Turn Router Off** — Click the switch next to **Router** to return to inline bridge mode. Reconnect your previous router before switching if you still need routing and DHCP.
+- **Turn Router Off** — Click the switch next to **Router** to return to inline bridge mode (a transparent connection that filters traffic without changing IP addresses). Reconnect your previous router before switching if you still need routing and DHCP (automatically gives devices IP addresses).
 - **Turn DNS On or Off** — Click the switch next to **DNS**. Your blocklists, upstreams, and local records are preserved if you turn it off and back on later. Turning DNS off never changes your firewall rules.
 
 ## Changing Ports or Re-Running the Wizard
 
-- To change which physical Ethernet port is **WAN** or **LAN**, open **Settings → Network → Network & Access** (Classic v2: **Settings → Network & Access**).
+- To change which physical Ethernet port is **WAN** (the cable going out to your internet/router) or **LAN** (the cable going to your switch, Wi-Fi, or devices), open **Settings → Network → Network & Access** (Classic v2: **Settings → Network & Access**).
 - To step through ports, management port, and safety computers again without touching admin accounts, open **Settings → System → Setup** (Classic v2: **Settings → Setup**) and click **Run Setup Again**.

@@ -53,7 +53,7 @@
       }
       if (name === "Mode") {
         const pick = (id) => () => save({ placement: id });
-        const card = (id, label, plain, when, pros, cons, see, no) => {
+        const card = (id, label, plain, when, pros, cons, see, no, caution) => {
           const on = (W.placement || "router_switch") === id;
           return h("div.portrow" + (on ? ".here" : ""), { onclick: pick(id), role: "button", tabindex: 0 },
             h("b", label),
@@ -61,26 +61,28 @@
               h("div", plain),
               h("div.mute", when),
               h("div", { style: "margin-top:6px" }, h("b", "Pros"), h("ul.compact", pros.map((x) => h("li", x)))),
-              h("div", h("b", "Cons"), h("ul.compact", cons.map((x) => h("li", x)))),
+              cons.length ? h("div", h("b", "Cons"), h("ul.compact", cons.map((x) => h("li", x)))) : null,
+              caution ? h("p.hint", h("b", "Caution: "), caution) : null,
               h("p.hint", "Can see: " + see),
               h("p.hint", "Cannot see: " + no)),
             h("div.acts", on ? h("span.pill.handled", "Selected") : h("button.quiet", { onclick: (e) => { e.stopPropagation(); pick(id)(); } }, "Select")));
         };
         return [h("h2", "Where Does FoilGateway Sit?"),
-          h("p", "Both options place FoilGateway as a bridge. Everything downstream of the LAN port (switches, Wi-Fi, all devices behind it) is protected. Anything upstream of the WAN port is not."),
+          h("p", "Both options place FoilGateway as a bridge (a transparent connection that filters traffic without changing IP addresses). Connect WAN (the cable going out to your internet/router) and LAN (the cable going to your switch, Wi-Fi, or devices). Everything behind the LAN port is protected."),
           h("div.ports",
             card("internet_switch", "Between Internet and Switch",
-              "Modem / ONT → FoilGateway → switch (and Wi-Fi access points).",
-              "Plugged straight into your modem or fiber box (ONT), with your switch or Wi-Fi behind FoilGateway. Turn on the Router module after setup so FoilGateway handles internet sharing (NAT) and automatic device IP addresses (DHCP).",
-              ["WAN faces the modem / ONT", "LAN faces your switch and Wi-Fi", "Devices behind the LAN port are protected"],
-              ["Place the cables correctly; a WAN/LAN swap means no path through", "Anything still upstream of the WAN port is not filtered"],
+              "Modem / fiber box (ONT) → FoilGateway → switch (and Wi-Fi access points).",
+              "Plugged straight into your modem / fiber box, with your switch or Wi-Fi behind FoilGateway. Turn on the Router module after setup so FoilGateway handles internet sharing (NAT) and automatic device IP addresses (DHCP).",
+              ["WAN faces your modem / fiber box", "LAN faces your switch and Wi-Fi", "Devices behind the LAN port are protected"],
+              [],
               "Traffic between devices behind FoilGateway and the rest of the network. Not traffic between two devices on the same switch or Wi-Fi.",
-              "Anything upstream of the WAN port."),
+              "Anything upstream of the WAN port.",
+              "Place the cables correctly; a WAN/LAN swap means no path through."),
             card("router_switch", "Between Router and Switch",
-              "Modem / ONT → existing router → FoilGateway → switch / Wi-Fi.",
+              "Modem / fiber box (ONT) → existing router → FoilGateway → switch / Wi-Fi.",
               "Plugged between your existing router and your switch or devices (an invisible inline bridge). Your current router keeps handing out IP addresses (DHCP), and FoilGateway filters traffic without changing any device settings.",
-              ["WAN faces your existing router", "LAN faces your switch and Wi-Fi", "Devices behind the LAN port are protected"],
-              ["Anything upstream of the WAN port (including the router and its upstream) is not filtered", "Devices that stay only on the router's own Wi-Fi never reach the LAN port"],
+              ["WAN faces your existing router", "LAN faces your switch and Wi-Fi", "Devices behind the LAN port are protected", "Simple setup if a router is not needed."],
+              ["Anything upstream of the WAN port (including the router and its upstream) is not filtered", "If your router is your Wi-Fi provider, then Wi-Fi devices are not filtered."],
               "Traffic between devices behind FoilGateway and the rest of the network. Not traffic between two devices on the same switch or Wi-Fi.",
               "Anything upstream of the WAN port (including the router and its own upstream).")),
           h("p.mute", "You can change cables later; re-run Setup if ports move.")];
@@ -89,9 +91,9 @@
         const guess = I.wan_guess ? h("p.hint", I.wan_guess + " got its address from another router, so it's picked as WAN. Change it if that's wrong.") : null;
         return [h("h2", "Which port is which"),
           W.placement === "internet_switch"
-            ? h("p", h("b", "WAN"), " is the cable to your modem or fiber box (ONT). ", h("b", "LAN"), " is the cable to your switch, Wi-Fi access point, or devices. You can pick more than one LAN port. Use Blink to see which socket is which.")
-            : h("p", h("b", "WAN"), " is the cable to your existing router. ", h("b", "LAN"), " is the cable to your switch, Wi-Fi access point, or a single computer. You can pick more than one LAN port. Use Blink to see which socket is which."),
-          h("p.hint", W.placement === "internet_switch" ? "Your WAN port faces the internet, so settings and SSH answer only from your own devices." : "Your devices keep the addresses your router gives them. Settings and SSH answer from both sides."),
+            ? h("p", "Select ", h("b", "WAN"), " (the cable going out to your internet/router) for your modem / fiber box (ONT), and ", h("b", "LAN"), " (the cable going to your switch, Wi-Fi, or devices). You can pick more than one LAN port. Use Blink to see which socket is which.")
+            : h("p", "Select ", h("b", "WAN"), " (the cable going out to your internet/router) for your existing router, and ", h("b", "LAN"), " (the cable going to your switch, Wi-Fi, or devices). You can pick more than one LAN port. Use Blink to see which socket is which."),
+          h("p.hint", W.placement === "internet_switch" ? "Your WAN port faces the internet, so settings and SSH (secure remote command-line access) answer only from your own devices." : "Your devices keep the addresses your router gives them. Settings and SSH (secure remote command-line access) answer from both sides."),
           h("div", { id: "portlist" }, portPicker(I.ports, W.lan, W.wan, (n, r) => { const sel = { lan: W.lan.slice(), wan: W.wan }; pickRole(sel, n, r); save(sel); }, blink)),
           guess,
           W.wan && !(I.ports.find((p) => p.name === W.wan) || {}).link ? h("p.hint", "No cable in " + W.wan + " yet. That's fine; plug it in whenever you like.") : null,
@@ -131,8 +133,8 @@
           done.ip_mode === "fixed"
             ? h("p", "Find the gateway at https://" + I.name + ":" + W.admin_port + " or at the fixed address you gave it." + (W.placement === "internet_switch" ? " This page and SSH answer only from your own devices." : " SSH works from both sides."))
             : h("p", "From now on, open FoilGateway at ", h("b", "https://" + I.name + ":" + W.admin_port + "/"), ". In a few seconds the gateway may move to the address your router keeps for it, and this page would stop answering. If that name doesn't open on this computer, use the address your router lists for FoilGateway." + (W.placement === "internet_switch" ? " This page and SSH answer only from your own devices." : " SSH works from both sides.")),
-          h("p", "Remote Desktop from outside (port 3389) stays blocked by default. Devices on your home network can still use it; FortNox blocks that too. Open it for one device on Ports only if you need it."),
-          h("p", "You start in Audit. When you leave Audit, FoilGateway applies the Normal protection level. ", h("a", { href: "/firewall/coach" }, "Best Practices"), " can walk you through the rest."),
+          h("p", "Remote Desktop from outside (port 3389) stays blocked by default. Devices on your home network can still use it; FortNox (the strictest protection level) blocks that too. Open it for one device on Ports only if you need it."),
+          h("p", "You start in Audit (logs what would be blocked without blocking it). When you leave Audit, FoilGateway applies the Normal protection level. ", h("a", { href: "/firewall/coach" }, "Best Practices"), " can walk you through the rest."),
           done.ip_mode === "fixed" ? h("p", h("a.btn", { href: W.first ? "/login" : "/" }, W.first ? "Sign in" : "Open the dashboard"))
             : h("p", h("a.btn", { href: "https://" + I.name + ":" + W.admin_port + (W.first ? "/login" : "/") }, (W.first ? "Sign In at " : "Open the Dashboard at ") + I.name))];
       }

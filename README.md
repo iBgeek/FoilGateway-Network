@@ -2,7 +2,7 @@
 
 > **Try it in your browser first:** [Open the Live Interactive Demo](https://ibgeek.me/demo/) · [Walk through First Setup](https://ibgeek.me/demo/?mode=setup) · [Website (ibgeek.me)](https://ibgeek.me/)
 
-Modular firewall (built on Linux nftables, Linux's built-in firewall engine), router, DHCP server, and DNS server for home and office networks.
+Modular firewall (built on Linux nftables, Linux's built-in firewall engine), router, DHCP server (automatically gives devices IP addresses), and DNS server (turns website names into IP addresses) for home and office networks.
 
 ![Dashboard with live connection map](docs/images/00-dashboard-map.gif)
 
@@ -19,7 +19,7 @@ Pick the combination that fits your network. You can turn modules on or off at a
 1. **Gateway Only (Firewall Bridge)** — Sits transparently between your existing router and switch/Wi-Fi. Your existing router keeps handling routing, DHCP, and DNS with no settings changed.
 2. **Gateway + DNS Server** — Inline firewall bridge plus built-in DNS filtering. FoilGateway transparently intercepts port 53 name lookups (**Caught** mode) with no changes needed on your existing router.
 3. **Gateway + Router + DHCP (ISP or Custom DNS)** — Plugs into your internet box (modem or fiber ONT) to replace your router and run DHCP (automatic IP assignment and static reservations), VLANs (isolated virtual networks), Port Forwards, WireGuard VPN, and CAKE SQM (lag-preventing traffic shaping) while handing out your ISP's DNS or a custom resolver (such as Pi-hole, AdGuard Home, Active Directory DNS, or Quad9) via DHCP Option 6.
-4. **All-in-One (Firewall + Router + DHCP + DNS)** — Full network edge with per-device and per-VLAN DNS blocklists, encrypted upstream resolvers (DoT/DoH), DNSSEC validation, local DNS records, and conditional forwarding.
+4. **All-in-One (Firewall + Router + DHCP + DNS)** — Full network edge with per-device and per-VLAN DNS blocklists, encrypted upstream resolvers (DoT/DoH, which keep website lookups private), DNSSEC validation (checks that website lookup answers were not tampered with), local DNS records, and conditional forwarding.
 
 ## Features
 
@@ -52,7 +52,7 @@ Pick the combination that fits your network. You can turn modules on or off at a
 
 ## Requirements
 
-- A Linux machine with at least two network ports (NICs: WAN and LAN; extra ports supported for additional LANs or Multi-WAN)
+- A Linux machine with at least two network ports (NICs, the Ethernet connections on the machine: WAN and LAN; extra ports supported for additional LANs or Multi-WAN)
 - Architecture: `x86_64` or `riscv64`
 - `systemd`
 
