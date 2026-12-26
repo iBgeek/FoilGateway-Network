@@ -1,973 +1,376 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>FoilGateway Network</title>
-<meta name="description" content="Modular firewall, router, DHCP server, and DNS server for home and office networks.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FoilGateway Network — Open-Source Firewall, Router &amp; DNS in One Binary</title>
+<meta name="description" content="Turn any Linux machine with two Ethernet ports into a complete network firewall, router, WireGuard VPN, and encrypted DNS blocker. Free, open source, and approachable even if you barely know Linux.">
+<meta property="og:title" content="FoilGateway Network v3.0.1">
+<meta property="og:description" content="Firewall, Router, WireGuard VPN, VLANs, SQM, and DNS Ad-Blocking in one clean web interface. Try the live interactive demo right in your browser.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://ibgeek.me/">
+<link rel="icon" type="image/svg+xml" href="./demo/s/icon.svg">
 <style>
 :root {
-  --bg: #050b14;
-  --card: #0c1826;
-  --line: #1c3348;
-  --text: #d5dde6;
-  --text-2: #c4ced8;
-  --strong: #f3f6f8;
-  --dim: #a7b4c1;
-  --head: #b7c3ce;
-  --blue: #3ec6ff;
-  --nav: #0d4f86;
-  --nav-line: #1a6cb5;
-  --ok: #3dd68c;
-  --link: #7fc4ff;
-  --btn-bg: #123a63;
-  --btn-line: #2f7bd6;
-  --card-bg: #0b1724;
-  --font: "Segoe UI", system-ui, sans-serif;
+  --bg: #070d19;
+  --surface: #0f172a;
+  --surface-2: #162033;
+  --border: #1e293b;
+  --text: #e2e8f0;
+  --muted: #94a3b8;
+  --accent: #3b82f6;
+  --accent-2: #14b8a6;
+  --good: #22c55e;
+  --warn: #f59e0b;
 }
-*, *::before, *::after { box-sizing: border-box; }
+* { box-sizing: border-box; }
 html { scroll-behavior: smooth; }
 body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
-  font: 15px/1.55 var(--font);
+  font: 16px/1.6 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
-a { color: var(--link); text-decoration: none; }
+a { color: #60a5fa; text-decoration: none; }
 a:hover { text-decoration: underline; }
-img { max-width: 100%; height: auto; display: block; }
+.wrap { max-width: 1080px; margin: 0 auto; padding: 0 22px; }
 
-.wrap {
-  width: min(1120px, calc(100% - 40px));
-  margin: 0 auto;
+/* Nav */
+header {
+  position: sticky; top: 0; z-index: 50;
+  background: rgba(7, 13, 25, .86);
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--border);
 }
-
-.top {
-  border-bottom: 1px solid var(--line);
-  background: rgba(5, 11, 20, 0.92);
-  position: sticky;
-  top: 0;
-  z-index: 20;
-  backdrop-filter: blur(8px);
-}
-.top-inner {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  padding: 12px 0;
-  flex-wrap: wrap;
+nav {
+  display: flex; align-items: center; justify-content: space-between;
+  height: 64px; gap: 16px;
 }
 .brand {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  color: var(--strong);
-  text-decoration: none;
-  font-weight: 600;
-  letter-spacing: .02em;
+  display: flex; align-items: center; gap: 10px;
+  font-weight: 700; font-size: 17px; color: #fff; text-decoration: none;
 }
-.brand:hover { text-decoration: none; }
 .brand img { width: 28px; height: 28px; }
-.nav {
-  display: flex;
-  gap: 4px 14px;
-  margin-left: auto;
-  flex-wrap: wrap;
-  align-items: center;
-}
-.nav a {
-  color: var(--dim);
-  font-size: 13px;
-  letter-spacing: .04em;
-  text-transform: uppercase;
-  font-weight: 600;
-  text-decoration: none;
-  padding: 4px 2px;
-}
-.nav a:hover { color: var(--strong); text-decoration: none; }
-.nav .btn {
-  margin-left: 6px;
-}
-
+.nav-links { display: flex; align-items: center; gap: 20px; font-size: 14.5px; }
+.nav-links a { color: var(--muted); }
+.nav-links a:hover { color: #fff; text-decoration: none; }
 .btn {
-  display: inline-block;
-  font: 600 13px var(--font);
-  padding: 9px 16px;
-  border-radius: 6px;
-  border: 1px solid var(--btn-line);
-  background: var(--btn-bg);
-  color: var(--strong);
-  text-decoration: none;
-  cursor: pointer;
-  white-space: nowrap;
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  padding: 11px 18px; border-radius: 9px; font-weight: 600; font-size: 15px;
+  border: 1px solid var(--border); background: var(--surface-2); color: #fff;
+  cursor: pointer; text-decoration: none; transition: transform .12s, background .15s, border-color .15s;
 }
-.btn:hover { border-color: #38bdf8; text-decoration: none; color: var(--strong); }
-.btn.quiet {
-  background: transparent;
-  border-color: #2a3d52;
-  color: var(--dim);
-}
-.btn.quiet:hover { color: var(--strong); border-color: #3a5b7c; }
-.btn.lg { padding: 11px 20px; font-size: 14px; }
+.btn:hover { background: #1e2d47; border-color: #334155; text-decoration: none; transform: translateY(-1px); }
+.btn.primary { background: var(--accent); border-color: #60a5fa; color: #fff; }
+.btn.primary:hover { background: #2563eb; }
+.btn.teal { background: #0f766e; border-color: #14b8a6; color: #f0fdfa; }
+.btn.teal:hover { background: #0d9488; }
+.btn.sm { padding: 7px 13px; font-size: 13.5px; }
 
+/* Hero */
 .hero {
-  padding: 48px 0 28px;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
-  gap: 36px;
-  align-items: center;
+  padding: 72px 0 54px;
+  background: radial-gradient(ellipse 80% 50% at 50% -10%, rgba(59,130,246,.18), transparent 70%);
 }
-.hero h1 {
-  margin: 0 0 10px;
-  font-size: clamp(28px, 4vw, 40px);
-  font-weight: 600;
-  color: var(--strong);
-  letter-spacing: -0.02em;
-  line-height: 1.15;
+.eyebrow {
+  display: inline-flex; align-items: center; gap: 8px;
+  font-size: 13px; font-weight: 600; color: #5eead4;
+  background: rgba(20,184,166,.12); border: 1px solid rgba(20,184,166,.3);
+  padding: 4px 12px; border-radius: 999px; margin-bottom: 18px;
 }
-.hero .tag {
+h1 {
   margin: 0 0 18px;
-  color: var(--blue);
-  font-size: 16px;
-  font-weight: 600;
-  letter-spacing: .02em;
+  font-size: clamp(32px, 5vw, 52px);
+  line-height: 1.12; letter-spacing: -0.025em; color: #fff;
+  max-width: 820px;
 }
-.hero .lede {
-  margin: 0 0 22px;
-  color: var(--text-2);
-  font-size: 15px;
-  line-height: 1.6;
-  max-width: 42ch;
+.lead {
+  font-size: 19px; color: var(--muted); max-width: 720px; margin: 0 0 28px;
 }
-.hero-acts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin-bottom: 18px;
+.cta-row { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 26px; }
+.facts {
+  display: flex; flex-wrap: wrap; gap: 18px;
+  font-size: 13.5px; color: var(--muted);
 }
-.hero-shot {
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  overflow: hidden;
-  background: #071018;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, .45);
+.facts span { display: inline-flex; align-items: center; gap: 6px; }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--good); display: inline-block; }
+
+/* Demo Callout Card */
+.demo-box {
+  margin-top: 38px;
+  background: linear-gradient(180deg, #111c33 0%, #0b1324 100%);
+  border: 1px solid #263550; border-radius: 14px; padding: 24px;
+  display: grid; grid-template-columns: 1.3fr 1fr; gap: 24px; align-items: center;
 }
-.hero-shot img {
-  width: 100%;
-  display: block;
+.demo-box h2 { margin: 0 0 8px; font-size: 22px; color: #fff; }
+.demo-box p { margin: 0 0 16px; color: var(--muted); font-size: 15px; }
+.mode-pills { display: flex; flex-wrap: wrap; gap: 8px; }
+.mode-pills a {
+  font-size: 13px; padding: 6px 11px; border-radius: 7px;
+  background: #17233a; border: 1px solid #2a3b59; color: #cbd5e1;
+}
+.mode-pills a:hover { background: #223456; color: #fff; text-decoration: none; }
+
+/* Sections */
+section { padding: 64px 0; border-top: 1px solid var(--border); }
+h2.sec-title { margin: 0 0 10px; font-size: 29px; letter-spacing: -0.02em; color: #fff; }
+p.sec-sub { margin: 0 0 32px; color: var(--muted); max-width: 720px; font-size: 16.5px; }
+
+.grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px; }
+.grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+.grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+.card {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 12px; padding: 20px;
+}
+.card h3 { margin: 0 0 8px; font-size: 17px; color: #fff; }
+.card p { margin: 0; font-size: 14.5px; color: var(--muted); }
+.badge {
+  display: inline-block; font-size: 11.5px; font-weight: 700; letter-spacing: .04em;
+  text-transform: uppercase; color: #93c5fd; margin-bottom: 8px;
 }
 
-section {
-  padding: 36px 0;
-  border-top: 1px solid var(--line);
+/* Install block */
+.code-box {
+  background: #050912; border: 1px solid #263550; border-radius: 10px;
+  padding: 16px 18px; display: flex; align-items: center; justify-content: space-between;
+  gap: 14px; overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 14px; color: #e2e8f0;
 }
-section h2 {
-  margin: 0 0 6px;
-  font-size: 13px;
-  letter-spacing: .08em;
-  text-transform: uppercase;
-  color: var(--head);
-  font-weight: 600;
+.copy-btn {
+  flex: 0 0 auto; background: #1e293b; color: #e2e8f0; border: 1px solid #334155;
+  border-radius: 7px; padding: 6px 12px; font-size: 13px; font-weight: 600; cursor: pointer;
 }
-section .sec-title {
-  margin: 0 0 18px;
-  font-size: 24px;
-  font-weight: 600;
-  color: var(--strong);
-  letter-spacing: -0.01em;
-}
-section p.lead {
-  margin: -8px 0 20px;
-  color: var(--dim);
-  max-width: 62ch;
-  line-height: 1.55;
-}
+.copy-btn:hover { background: #334155; }
 
-.install-box {
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--card);
-  padding: 18px 18px 16px;
-}
-.install-row {
-  display: flex;
-  gap: 10px;
-  align-items: stretch;
-  flex-wrap: wrap;
-}
-.install-row pre {
-  flex: 1 1 280px;
-  margin: 0;
-  padding: 12px 14px;
-  background: #071018;
-  border: 1px solid #16304a;
-  border-radius: 8px;
-  color: var(--blue);
-  font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  overflow-x: auto;
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-.install-row .btn {
-  align-self: stretch;
-  display: inline-flex;
-  align-items: center;
-}
-.install-notes {
-  margin: 14px 0 0;
-  padding: 0;
-  list-style: none;
-  display: grid;
-  gap: 6px;
-}
-.install-notes li {
-  color: var(--text-2);
-  font-size: 14px;
-  padding-left: 14px;
+.steps { counter-reset: st; display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin-top: 22px; }
+.step {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 20px;
   position: relative;
 }
-.install-notes li::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: .55em;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--blue);
+.step::before {
+  counter-increment: st; content: counter(st);
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 26px; height: 26px; border-radius: 50%;
+  background: rgba(59,130,246,.2); color: #93c5fd; font-weight: 700; font-size: 13px;
+  margin-bottom: 10px;
 }
-.reqs {
-  margin-top: 16px;
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-}
-.req {
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--card-bg);
-  padding: 12px 14px;
-}
-.req b {
-  display: block;
-  color: var(--strong);
-  font-size: 13px;
-  margin-bottom: 4px;
-}
-.req span {
-  color: var(--dim);
-  font-size: 13px;
-  line-height: 1.45;
-}
+.step h3 { margin: 0 0 6px; font-size: 16px; color: #fff; }
+.step p { margin: 0; font-size: 14px; color: var(--muted); }
 
-.features {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
+.why-foil {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+  padding: 24px; max-width: 820px;
 }
-.feat {
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--card);
-  padding: 14px 15px 15px;
-  min-width: 0;
-}
-.feat h3 {
-  margin: 0 0 6px;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--strong);
-}
-.feat p {
-  margin: 0;
-  color: var(--dim);
-  font-size: 13px;
-  line-height: 1.5;
-}
+.why-foil p { margin: 0 0 12px; color: var(--text); font-size: 15.5px; }
+.why-foil p:last-child { margin-bottom: 0; }
 
-.gallery {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
-}
-.gallery .shot:last-child:nth-child(odd) {
-  grid-column: 1 / -1;
-  max-width: 560px;
-  justify-self: start;
-}
-.shot {
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--card);
-  overflow: hidden;
-  min-width: 0;
-}
-.shot img {
-  width: 100%;
-  background: #071018;
-  border-bottom: 1px solid var(--line);
-}
-.shot figcaption {
-  padding: 9px 12px;
-  color: var(--dim);
-  font-size: 12px;
-  letter-spacing: .04em;
-  text-transform: uppercase;
-  font-weight: 600;
-}
-
-.links {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-
-.fine {
-  margin: 28px 0 0;
-  color: var(--dim);
-  font-size: 12px;
-  line-height: 1.5;
-  max-width: 78ch;
-}
 footer {
-  border-top: 1px solid var(--line);
-  padding: 22px 0 36px;
-  color: var(--dim);
-  font-size: 13px;
+  border-top: 1px solid var(--border); padding: 34px 0 54px;
+  color: var(--muted); font-size: 14px;
 }
-.foot-inner {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px 24px;
-  align-items: center;
-  justify-content: space-between;
-}
-.foot-inner a { color: var(--dim); }
-.foot-inner a:hover { color: var(--link); }
+.foot-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 14px; }
 
-@media (max-width: 900px) {
-  .hero { grid-template-columns: 1fr; gap: 24px; padding-top: 32px; }
-  .hero .lede { max-width: none; }
-  .features { grid-template-columns: 1fr 1fr; }
-  .reqs { grid-template-columns: 1fr; }
+@media (max-width: 860px) {
+  .demo-box, .grid-2, .grid-3, .grid-4, .steps { grid-template-columns: 1fr; }
+  .nav-links .hide-sm { display: none; }
 }
-@media (max-width: 640px) {
-  .wrap { width: calc(100% - 28px); }
-  .nav { width: 100%; margin-left: 0; }
-  .features { grid-template-columns: 1fr; }
-  .gallery { grid-template-columns: 1fr; }
-  .hero h1 { font-size: 28px; }
-  .top-inner { padding: 10px 0; }
-  section { padding: 28px 0; }
-}
-
-.shot button.lb-open,
-.hero-shot button.lb-open {
-  display: block;
-  width: 100%;
-  padding: 0;
-  margin: 0;
-  border: 0;
-  background: transparent;
-  cursor: zoom-in;
-  text-align: left;
-  color: inherit;
-  font: inherit;
-}
-.shot button.lb-open:focus-visible,
-.hero-shot button.lb-open:focus-visible {
-  outline: 2px solid var(--blue);
-  outline-offset: 2px;
-}
-.shot button.lb-open img,
-.hero-shot button.lb-open img {
-  width: 100%;
-  display: block;
-  pointer-events: none;
-}
-
-.lb {
-  position: fixed;
-  inset: 0;
-  z-index: 1000;
-  display: none;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-  background: rgba(2, 6, 12, 0.92);
-  backdrop-filter: blur(6px);
-}
-.lb.is-open { display: flex; }
-.lb[hidden] { display: none !important; }
-.lb-dialog {
-  position: relative;
-  max-width: min(1200px, 100%);
-  max-height: 100%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-  outline: none;
-}
-.lb-figure {
-  margin: 0;
-  max-width: 100%;
-  max-height: calc(100vh - 72px);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-}
-.lb-figure img {
-  max-width: 100%;
-  max-height: calc(100vh - 96px);
-  width: auto;
-  height: auto;
-  object-fit: contain;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: #071018;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, .55);
-}
-.lb-caption {
-  margin: 0;
-  color: var(--dim);
-  font-size: 12px;
-  letter-spacing: .04em;
-  text-transform: uppercase;
-  font-weight: 600;
-  text-align: center;
-}
-.lb-close,
-.lb-prev,
-.lb-next {
-  position: absolute;
-  border: 1px solid var(--btn-line);
-  background: var(--btn-bg);
-  color: var(--strong);
-  border-radius: 6px;
-  cursor: pointer;
-  font: 600 14px var(--font);
-  line-height: 1;
-  padding: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 2;
-}
-.lb-close {
-  top: 12px;
-  right: 12px;
-  width: 40px;
-  height: 40px;
-  font-size: 22px;
-  position: fixed;
-}
-.lb-close:hover,
-.lb-prev:hover,
-.lb-next:hover {
-  border-color: #38bdf8;
-}
-.lb-close:focus-visible,
-.lb-prev:focus-visible,
-.lb-next:focus-visible {
-  outline: 2px solid var(--blue);
-  outline-offset: 2px;
-}
-.lb-prev,
-.lb-next {
-  top: 50%;
-  transform: translateY(-50%);
-  width: 44px;
-  height: 44px;
-  font-size: 20px;
-  position: fixed;
-}
-.lb-prev { left: 12px; }
-.lb-next { right: 12px; }
-@media (max-width: 640px) {
-  .lb { padding: 10px; }
-  .lb-prev, .lb-next {
-    width: 40px;
-    height: 40px;
-    top: auto;
-    bottom: 16px;
-    transform: none;
-  }
-  .lb-prev { left: 16px; }
-  .lb-next { right: 16px; }
-  .lb-figure img { max-height: calc(100vh - 120px); }
-}
-
-.gallery-group {
-  margin: 28px 0 12px;
-  font-size: 13px;
-  letter-spacing: .06em;
-  text-transform: uppercase;
-  color: var(--blue);
-  font-weight: 600;
-}
-.gallery-group:first-of-type { margin-top: 8px; }
 </style>
 </head>
 <body>
-<header class="top">
-  <div class="wrap top-inner">
-    <a class="brand" href="#">
-      <img src="images/icon.svg" alt="">
-      FoilGateway Network
-    </a>
-    <nav class="nav" aria-label="Page">
-      <a href="#modes">Modes</a>
-      <a href="#install">Install</a>
-      <a href="#features">Features</a>
-      <a href="#screenshots">Screenshots</a>
-      <a href="#manual">Manual</a>
-      <a class="btn" href="https://github.com/iBgeek/FoilGateway-Network/releases/latest">Download</a>
+<header>
+  <div class="wrap">
+    <nav>
+      <a class="brand" href="./">
+        <img src="./demo/s/icon.svg" alt="FoilGateway">
+        <span>FoilGateway Network</span>
+      </a>
+      <div class="nav-links">
+        <a class="hide-sm" href="#modes">4 Ways to Run It</a>
+        <a class="hide-sm" href="#features">What's Inside</a>
+        <a class="hide-sm" href="#install">Install</a>
+        <a href="https://github.com/iBgeek/FoilGateway-Network" target="_blank" rel="noopener">GitHub</a>
+        <a class="btn primary sm" href="./demo/">Try Live Demo</a>
+      </div>
     </nav>
   </div>
 </header>
 
 <main>
-  <div class="wrap hero">
-    <div>
-      <h1>FoilGateway Network</h1>
-      <p class="tag">Modular firewall, router, DHCP server, and DNS server</p>
-      <p class="lede">Run FoilGateway as a transparent inline firewall bridge behind your existing router, or turn on the optional <b>Router</b> (with built-in <b>DHCP</b>) and <b>DNS</b> modules under Settings → Modules to run your entire network edge from one Linux box.</p>
-      <div class="hero-acts">
-        <a class="btn lg" href="#install">Install</a>
-        <a class="btn lg quiet" href="https://github.com/iBgeek/FoilGateway-Network/releases/latest">Download 2.0.2</a>
-        <a class="btn lg quiet" href="https://github.com/iBgeek/FoilGateway-Network/discussions/1">Contact Support</a>
+  <div class="hero">
+    <div class="wrap">
+      <div class="eyebrow">Release v3.0.1 &middot; Free &amp; Open Source (MIT)</div>
+      <h1>Your firewall, router, VPN, and DNS blocker in one box you actually understand.</h1>
+      <p class="lead">
+        Grab any spare PC or mini PC with two Ethernet ports, run one install command, and turn it into a complete network appliance. Simple enough if you barely know Linux. Deep enough if you have been running networks for twenty years.
+      </p>
+      <div class="cta-row">
+        <a class="btn primary" href="./demo/">Open Interactive Demo</a>
+        <a class="btn teal" href="./demo/?mode=setup">Walk Through First Setup</a>
+        <a class="btn" href="https://github.com/iBgeek/FoilGateway-Network/releases/latest" target="_blank" rel="noopener">Download v3.0.1</a>
+      </div>
+      <div class="facts">
+        <span><i class="dot"></i>Single Rust binary &middot; zero subscriptions</span>
+        <span><i class="dot"></i>Built on Linux nftables</span>
+        <span><i class="dot"></i>x86_64 &amp; riscv64</span>
+        <span><i class="dot"></i>Auto-rollback safety if you lock yourself out</span>
+      </div>
+
+      <div class="demo-box">
+        <div>
+          <h2>Click through the real v3.0.1 interface first</h2>
+          <p>
+            No account, no install, no marketing screenshots. This is FoilGateway's actual web UI running in your browser so you can test the First Setup wizard, flip between all four deployment modes, inspect devices, and see how every screen works before you touch a cable.
+          </p>
+          <div class="mode-pills">
+            <a href="./demo/?mode=setup">First Setup Wizard</a>
+            <a href="./demo/?mode=bridge">1. Gateway Only</a>
+            <a href="./demo/?mode=bridge-dns">2. Gateway + DNS</a>
+            <a href="./demo/?mode=router">3. Router + DHCP</a>
+            <a href="./demo/?mode=allinone">4. All-in-One</a>
+          </div>
+        </div>
+        <div class="card" style="background:#081020;">
+          <div class="badge">Why try it first?</div>
+          <h3>Know exactly what it does before you commit</h3>
+          <p>
+            Switch between Normal and FortNox protection, blink physical ports during setup, toggle VLANs, WireGuard peers, CAKE SQM, and encrypted DNS blocklists—all right here.
+          </p>
+        </div>
       </div>
     </div>
-    <figure class="hero-shot">
-      <button type="button" class="lb-open" data-lb-src="images/00-dashboard-map.gif" data-lb-alt="Dashboard with live connection map" data-lb-caption="Dashboard — Live throughput, system health, alerts, active connections, and world connection map" aria-label="Enlarge dashboard with live connection map">
-        <img src="images/00-dashboard-map.gif" width="960" height="540" alt="Dashboard with live connection map">
-      </button>
-    </figure>
   </div>
 
   <section id="modes">
     <div class="wrap">
-      <h2>Deployment Modes</h2>
-      <p class="sec-title">Run only the modules you want</p>
-      <p class="lead">Everything downstream of the LAN port(s) is protected. Turn Router or DNS on or off at any time without changing your firewall rules.</p>
-      <div class="features">
-        <article class="feat">
-          <h3>1. Gateway Only (Firewall Bridge)</h3>
-          <p>Sits transparently between your existing router and switch/Wi-Fi. Your router, DHCP, and DNS keep working with no settings changed.</p>
-        </article>
-        <article class="feat">
-          <h3>2. Gateway + DNS Server</h3>
-          <p>Inline firewall bridge plus built-in DNS filtering. Transparently intercepts port 53 lookups (Caught mode) with zero router changes.</p>
-        </article>
-        <article class="feat">
-          <h3>3. Gateway + Router + DHCP</h3>
-          <p>Replaces your router and runs DHCP (with VLANs, Port Forwards, WireGuard VPN, and SQM/QoS) while handing out ISP or custom external DNS via Option 6.</p>
-        </article>
-        <article class="feat">
-          <h3>4. All-in-One (Router + DNS + DHCP)</h3>
-          <p>Full network edge with per-device and per-VLAN DNS blocklists, encrypted DoT/DoH upstreams, local DNS records, and conditional forwarding.</p>
-        </article>
+      <h2 class="sec-title">Start small or replace the whole stack</h2>
+      <p class="sec-sub">
+        You do not have to rip out your existing router on day one. Drop FoilGateway inline as an invisible bridge, or turn on the Router and DNS modules later from Settings without reinstalling.
+      </p>
+      <div class="grid-4">
+        <div class="card">
+          <div class="badge">Mode 1</div>
+          <h3>Gateway Only</h3>
+          <p>Keep your current router and IP addresses. FoilGateway sits invisibly on the cable to block threats, stop Smart TV and OS telemetry, and show live traffic.</p>
+        </div>
+        <div class="card">
+          <div class="badge">Mode 2</div>
+          <h3>Gateway + DNS</h3>
+          <p>Still keep your router, and let FoilGateway catch port 53 DNS transparently to block ads and trackers across every device on the network.</p>
+        </div>
+        <div class="card">
+          <div class="badge">Mode 3</div>
+          <h3>Router + DHCP</h3>
+          <p>Replace your consumer router with DHCP, static leases, VLANs, Multi-WAN failover, WireGuard VPN, and CAKE SQM while keeping your preferred DNS.</p>
+        </div>
+        <div class="card">
+          <div class="badge">Mode 4</div>
+          <h3>All-in-One</h3>
+          <p>One box handles routing, firewalling, VLAN isolation, WireGuard, SQM, and encrypted DoT/DoH DNS ad-blocking with DNSSEC.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="features">
+    <div class="wrap">
+      <h2 class="sec-title">Built for casual networks and the ultra-paranoid alike</h2>
+      <p class="sec-sub">
+        Everyday controls stay plain English so you never have to memorize firewall syntax. Under the hood, nothing is watered down.
+      </p>
+      <div class="grid-3">
+        <div class="card">
+          <h3>Protection Levels &amp; Change Preview</h3>
+          <p>Pick Normal for quiet everyday protection or FortNox for strict outbound lockdown. Every risky firewall change shows a preview and rolls back automatically if you lose access.</p>
+        </div>
+        <div class="card">
+          <h3>Per-Device Control &amp; Telemetry Blocking</h3>
+          <p>Put cameras and NAS boxes in LAN-Only so they can never call the cloud. Stop smart TVs, phones, and operating systems from phoning home with one toggle.</p>
+        </div>
+        <div class="card">
+          <h3>Full Router, VLANs &amp; Multi-WAN</h3>
+          <p>DHCP, Static, PPPoE, IPv6 Prefix Delegation, Multi-WAN failover, and up to 16 VLANs with an easy inter-VLAN isolation matrix for IoT and Guest Wi-Fi.</p>
+        </div>
+        <div class="card">
+          <h3>Built-in WireGuard VPN &amp; QR Codes</h3>
+          <p>Add a phone or laptop peer in seconds and scan the generated QR code. See live handshake status and bandwidth without fighting config files.</p>
+        </div>
+        <div class="card">
+          <h3>Encrypted DNS &amp; Ad-Blocking</h3>
+          <p>Auto-updating blocklists, DNS-over-TLS and DNS-over-HTTPS upstreams, DNSSEC validation, local DNS records, rebinding protection, and a searchable query log.</p>
+        </div>
+        <div class="card">
+          <h3>CAKE SQM &amp; Signed Updates</h3>
+          <p>Smart Queue Management kills bufferbloat during heavy downloads. Updates are Ed25519-signed and roll back automatically if nobody signs in after an upgrade.</p>
+        </div>
       </div>
     </div>
   </section>
 
   <section id="install">
     <div class="wrap">
-      <h2>Install</h2>
-      <p class="sec-title">One command on Linux</p>
-      <div class="install-box">
-        <div class="install-row">
-          <pre id="install-cmd">curl -fsSL https://github.com/iBgeek/FoilGateway-Network/releases/latest/download/install.sh | sudo sh</pre>
-          <button type="button" class="btn" id="copy-btn" aria-label="Copy install command">Copy</button>
+      <h2 class="sec-title">Up and running in three steps</h2>
+      <p class="sec-sub">
+        Works on any Debian, Ubuntu, or systemd Linux machine (<code>x86_64</code> or <code>riscv64</code>) with at least two network ports.
+      </p>
+      <div class="code-box">
+        <code id="install-cmd">curl -fsSL https://github.com/iBgeek/FoilGateway-Network/releases/latest/download/install.sh | sudo sh</code>
+        <button class="copy-btn" id="copy-btn" type="button">Copy</button>
+      </div>
+      <div class="steps">
+        <div class="step">
+          <h3>Run the one-line installer</h3>
+          <p>Installs the single FoilGateway binary and systemd service. No Docker stack, no database server, no manual nftables scripts.</p>
         </div>
-        <ul class="install-notes">
-          <li>Detects the architecture and downloads the matching binary, web package, checksums and their signature</li>
-          <li>Checks the publisher's Ed25519 signature on SHA256SUMS, then every file, and installs nothing if a check fails</li>
-          <li>Installs the service, or upgrades in place if FoilGateway is already there</li>
-          <li>Leaves existing settings untouched on a re-run</li>
-        </ul>
-      </div>
-      <div class="reqs">
-        <div class="req"><b>Hardware</b><span>Linux box with at least two network ports (WAN and LAN; extra ports for Multi-WAN or extra LANs)</span></div>
-        <div class="req"><b>Architecture</b><span>x86_64 or riscv64</span></div>
-        <div class="req"><b>Init</b><span>systemd</span></div>
-      </div>
-      <p class="lead" style="margin-top:18px;margin-bottom:0">Then open <code style="color:var(--blue)">https://&lt;box&gt;:8443</code> and finish setup in the browser. After the first install, update from Settings → Updates.</p>
-    </div>
-  </section>
-
-  <section id="features">
-    <div class="wrap">
-      <h2>Features</h2>
-      <p class="sec-title">What ships in 2.0</p>
-      <div class="features">
-        <article class="feat">
-          <h3>Protection Modes &amp; Levels</h3>
-          <p>Normal, Audit, Local Network Only, and Block Everything modes, plus Normal, FortNox, and Custom hardening presets.</p>
-        </article>
-        <article class="feat">
-          <h3>Hardening &amp; Threat Lists</h3>
-          <p>Spamhaus DROP/DROPv6, abuse.ch Feodo C2, Block All Telemetry, Block Encrypted DNS (port 853)*, Strict Outbound, Geo-Blocking, Whitelist, and Blacklist.</p>
-        </article>
-        <article class="feat">
-          <h3>Devices &amp; Capture Log</h3>
-          <p>Per-device policy, DHCP reservations, per-device Audit window, Troubleshooter, live Connections Now, and searchable Capture Log.</p>
-        </article>
-        <article class="feat">
-          <h3>Router, WAN &amp; DHCP</h3>
-          <p>Optional Router module with DHCP, Static IP, PPPoE, IPv6 prefix delegation, Multi-WAN failover/load balance, LAN subnets (/22–/26), and Option 6 DNS.</p>
-        </article>
-        <article class="feat">
-          <h3>VLANs, Port Forwards, VPN &amp; QoS</h3>
-          <p>802.1Q VLANs with Inter-VLAN rules and per-VLAN DNS lists, Port Forwards with UPnP and NAT Loopback, built-in WireGuard VPN with QR codes, and SQM with Auto-Tune.</p>
-        </article>
-        <article class="feat">
-          <h3>DNS Server &amp; Blocklists</h3>
-          <p>Optional DNS module with Handed Out, Caught, or Both modes, auto-updating hosts/Adblock lists, per-device overrides, and live Query Log.</p>
-        </article>
-        <article class="feat">
-          <h3>Encrypted Upstreams &amp; Local DNS</h3>
-          <p>Plain, DNS over TLS (DoT), and DNS over HTTPS (DoH) upstreams, DNSSEC, Encrypted Only, local A/AAAA/CNAME records, Conditional Forwarding, and DNS Rebinding Protection.</p>
-        </article>
-        <article class="feat">
-          <h3>Safety, Backups &amp; Signed Updates</h3>
-          <p>Management Safety admin allowlist, external USB/drive storage with scheduled backups, and Ed25519-signed GitHub updates with 10-minute automatic rollback.</p>
-        </article>
+        <div class="step">
+          <h3>Plug in any port &amp; open your browser</h3>
+          <p>During first setup, FoilGateway answers on every port at <code>https://foilgateway.local:8443</code>—so you cannot plug the cable into the wrong jack.</p>
+        </div>
+        <div class="step">
+          <h3>Follow the Setup Wizard</h3>
+          <p>Blink the physical port LEDs to confirm WAN vs. LAN, add a safety computer IP, and apply. If your browser loses reachability, it undoes itself automatically.</p>
+        </div>
       </div>
     </div>
   </section>
 
-  <section id="screenshots">
+  <section>
     <div class="wrap">
-      <h2>Screenshots</h2>
-      <p class="sec-title">Every screen in 2.0</p>
-      <p class="lead">Example data shown for illustration. Click any screenshot to enlarge.</p>
-      <h3 class="gallery-group">Core Security &amp; Firewall</h3>
-      <div class="gallery">
-        <figure class="shot">
-          <button type="button" class="lb-open" data-lb-src="images/01-firewall-status.png" data-lb-alt="Firewall → Status" data-lb-caption="Firewall → Status — Active protection mode, hardening state, network health, and gateway-opened ports" aria-label="Enlarge Firewall → Status">
-            <img src="images/01-firewall-status.png" alt="Firewall → Status" loading="lazy">
-          </button>
-          <figcaption><b>Firewall → Status</b><br><span>Active protection mode, hardening state, network health, and gateway-opened ports</span></figcaption>
-        </figure>
-        <figure class="shot">
-          <button type="button" class="lb-open" data-lb-src="images/02-protection-mode.png" data-lb-alt="Firewall → Protection Mode" data-lb-caption="Firewall → Protection Mode — Switch between Normal, Audit, Local Network Only, and Block Everything" aria-label="Enlarge Firewall → Protection Mode">
-            <img src="images/02-protection-mode.png" alt="Firewall → Protection Mode" loading="lazy">
-          </button>
-          <figcaption><b>Firewall → Protection Mode</b><br><span>Switch between Normal, Audit, Local Network Only, and Block Everything</span></figcaption>
-        </figure>
-        <figure class="shot">
-          <button type="button" class="lb-open" data-lb-src="images/03-protection-preview.png" data-lb-alt="Firewall → Change Preview" data-lb-caption="Firewall → Change Preview — Side-by-side confirmation before applying protection changes" aria-label="Enlarge Firewall → Change Preview">
-            <img src="images/03-protection-preview.png" alt="Firewall → Change Preview" loading="lazy">
-          </button>
-          <figcaption><b>Firewall → Change Preview</b><br><span>Side-by-side confirmation before applying protection changes</span></figcaption>
-        </figure>
-        <figure class="shot">
-          <button type="button" class="lb-open" data-lb-src="images/08-firewall-hardening.png" data-lb-alt="Firewall → Hardening" data-lb-caption="Firewall → Hardening — Recently blocked telemetry, allowed exceptions, and downloaded threat lists" aria-label="Enlarge Firewall → Hardening">
-            <img src="images/08-firewall-hardening.png" alt="Firewall → Hardening" loading="lazy">
-          </button>
-          <figcaption><b>Firewall → Hardening</b><br><span>Recently blocked telemetry, allowed exceptions, and downloaded threat lists</span></figcaption>
-        </figure>
-      </div>
-      <h3 class="gallery-group">Devices &amp; Capture Log</h3>
-      <div class="gallery">
-        <figure class="shot">
-          <button type="button" class="lb-open" data-lb-src="images/04-devices.png" data-lb-alt="Devices → All Devices" data-lb-caption="Devices → All Devices — Known devices with policy badges, VLAN, QoS, telemetry, and per-device DNS blocklists" aria-label="Enlarge Devices → All Devices">
-            <img src="images/04-devices.png" alt="Devices → All Devices" loading="lazy">
-          </button>
-          <figcaption><b>Devices → All Devices</b><br><span>Known devices with policy badges, VLAN, QoS, telemetry, and per-device DNS blocklists</span></figcaption>
-        </figure>
-        <figure class="shot">
-          <button type="button" class="lb-open" data-lb-src="images/09-device-detail.png" data-lb-alt="Devices → Device Detail &amp; DHCP Reservation" data-lb-caption="Devices → Device Detail &amp; DHCP Reservation — Per-device fixed IP reservation, VLAN, QoS priority, and pause/audit controls" aria-label="Enlarge Devices → Device Detail &amp; DHCP Reservation">
-            <img src="images/09-device-detail.png" alt="Devices → Device Detail &amp; DHCP Reservation" loading="lazy">
-          </button>
-          <figcaption><b>Devices → Device Detail &amp; DHCP Reservation</b><br><span>Per-device fixed IP reservation, VLAN, QoS priority, and pause/audit controls</span></figcaption>
-        </figure>
-        <figure class="shot">
-          <button type="button" class="lb-open" data-lb-src="images/05-capture-log.png" data-lb-alt="Capture Log" data-lb-caption="Capture Log — Searchable event log of blocks, alerts, audit rows, DHCP, and settings changes" aria-label="Enlarge Capture Log">
-            <img src="images/05-capture-log.png" alt="Capture Log" loading="lazy">
-          </button>
-          <figcaption><b>Capture Log</b><br><span>Searchable event log of blocks, alerts, audit rows, DHCP, and settings changes</span></figcaption>
-        </figure>
-      </div>
-      <h3 class="gallery-group">Router Module</h3>
-      <div class="gallery">
-        <figure class="shot">
-          <button type="button" class="lb-open" data-lb-src="images/13-router-overview.png" data-lb-alt="Router → Overview" data-lb-caption="Router → Overview — WAN status, DHCP lease count, tracked connections, live throughput with SQM limits, and port links" aria-label="Enlarge Router → Overview">
-            <img src="images/13-router-overview.png" alt="Router → Overview" loading="lazy">
-          </button>
-          <figcaption><b>Router → Overview</b><br><span>WAN status, DHCP lease count, tracked connections, live throughput with SQM limits, and port links</span></figcaption>
-        </figure>
-        <figure class="shot">
-          <button type="button" class="lb-open" data-lb-src="images/14-router-wan.png" data-lb-alt="Router → WAN" data-lb-caption="Router → WAN — DHCP, Static IP, PPPoE, IPv6 prefix delegation, and Multi-WAN Failover / Load Balance" aria-label="Enlarge Router → WAN">
-            <img src="images/14-router-wan.png" alt="Router → WAN" loading="lazy">
-          </button>
-          <figcaption><b>Router → WAN</b><br><span>DHCP, Static IP, PPPoE, IPv6 prefix delegation, and Multi-WAN Failover / Load Balance</span></figcaption>
-        </figure>
-        <figure class="shot">
-          <button type="button" class="lb-open" data-lb-src="images/15-router-dhcp.png" data-lb-alt="Router → DHCP" data-lb-caption="Router → DHCP — LAN subnet, DHCP pool, lease time, dedicated DNS listener address, and active leases" aria-label="Enlarge Router → DHCP">
-            <img src="images/15-router-dhcp.png" alt="Router → DHCP" loading="lazy">
-          </button>
-          <figcaption><b>Router → DHCP</b><br><span>LAN subnet, DHCP pool, lease time, dedicated DNS listener address, and active leases</span></figcaption>
-        </figure>
-        <figure class="shot">
-          <button type="button" class="lb-open" data-lb-src="images/16-router-vlans.png" data-lb-alt="Router → VLANs" data-lb-caption="Router → VLANs — 802.1Q subnets, Inter-VLAN Allow/Block rules, and per-VLAN DNS blocklists" aria-label="Enlarge Router → VLANs">
-            <img src="images/16-router-vlans.png" alt="Router → VLANs" loading="lazy">
-          </button>
-          <figcaption><b>Router → VLANs</b><br><span>802.1Q subnets, Inter-VLAN Allow/Block rules, and per-VLAN DNS blocklists</span></figcaption>
-        </figure>
-        <figure class="shot">
-          <button type="button" class="lb-open" data-lb-src="images/17-router-port-forwards.png" data-lb-alt="Router → Port Forwards" data-lb-caption="Router → Port Forwards — TCP/UDP port forwards to named devices, UPnP, and NAT Loopback" aria-label="Enlarge Router → Port Forwards">
-            <img src="images/17-router-port-forwards.png" alt="Router → Port Forwards" loading="lazy">
-          </button>
-          <figcaption><b>Router → Port Forwards</b><br><span>TCP/UDP port forwards to named devices, UPnP, and NAT Loopback</span></figcaption>
-        </figure>
-        <figure class="shot">
-          <button type="button" class="lb-open" data-lb-src="images/18-router-vpn.png" data-lb-alt="Router → VPN" data-lb-caption="Router → VPN — Built-in WireGuard server, peer handshake status, and QR code setup" aria-label="Enlarge Router → VPN">
-            <img src="images/18-router-vpn.png" alt="Router → VPN" loading="lazy">
-          </button>
-          <figcaption><b>Router → VPN</b><br><span>Built-in WireGuard server, peer handshake status, and QR code setup</span></figcaption>
-        </figure>
-        <figure class="shot">
-          <button type="button" class="lb-open" data-lb-src="images/19-router-qos.png" data-lb-alt="Router → QoS" data-lb-caption="Router → QoS — Smart Queue Management (SQM), nightly Auto-Tune, and traffic priority tiers" aria-label="Enlarge Router → QoS">
-            <img src="images/19-router-qos.png" alt="Router → QoS" loading="lazy">
-          </button>
-          <figcaption><b>Router → QoS</b><br><span>Smart Queue Management (SQM), nightly Auto-Tune, and traffic priority tiers</span></figcaption>
-        </figure>
-      </div>
-      <h3 class="gallery-group">DNS Module</h3>
-      <div class="gallery">
-        <figure class="shot">
-          <button type="button" class="lb-open" data-lb-src="images/20-dns-overview.png" data-lb-alt="DNS → Overview" data-lb-caption="DNS → Overview — Query volume, block share, cache hit rate, queries-over-time chart, top blocked domains, and top clients" aria-label="Enlarge DNS → Overview">
-            <img src="images/20-dns-overview.png" alt="DNS → Overview" loading="lazy">
-          </button>
-          <figcaption><b>DNS → Overview</b><br><span>Query volume, block share, cache hit rate, queries-over-time chart, top blocked domains, and top clients</span></figcaption>
-        </figure>
-        <figure class="shot">
-          <button type="button" class="lb-open" data-lb-src="images/21-dns-query-log.png" data-lb-alt="DNS → Query Log" data-lb-caption="DNS → Query Log — Live searchable DNS query log with Cached / Allowed / Blocked status and one-click Allow/Block" aria-label="Enlarge DNS → Query Log">
-            <img src="images/21-dns-query-log.png" alt="DNS → Query Log" loading="lazy">
-          </button>
-          <figcaption><b>DNS → Query Log</b><br><span>Live searchable DNS query log with Cached / Allowed / Blocked status and one-click Allow/Block</span></figcaption>
-        </figure>
-        <figure class="shot">
-          <button type="button" class="lb-open" data-lb-src="images/22-dns-blocklists.png" data-lb-alt="DNS → Blocklists" data-lb-caption="DNS → Blocklists — Auto-updating hosts, domain, and Adblock lists plus custom blocklist URLs" aria-label="Enlarge DNS → Blocklists">
-            <img src="images/22-dns-blocklists.png" alt="DNS → Blocklists" loading="lazy">
-          </button>
-          <figcaption><b>DNS → Blocklists</b><br><span>Auto-updating hosts, domain, and Adblock lists plus custom blocklist URLs</span></figcaption>
-        </figure>
-        <figure class="shot">
-          <button type="button" class="lb-open" data-lb-src="images/23-dns-upstreams.png" data-lb-alt="DNS → Upstreams" data-lb-caption="DNS → Upstreams — Plain, DNS over TLS, and DNS over HTTPS resolvers with DNSSEC and Encrypted Only controls" aria-label="Enlarge DNS → Upstreams">
-            <img src="images/23-dns-upstreams.png" alt="DNS → Upstreams" loading="lazy">
-          </button>
-          <figcaption><b>DNS → Upstreams</b><br><span>Plain, DNS over TLS, and DNS over HTTPS resolvers with DNSSEC and Encrypted Only controls</span></figcaption>
-        </figure>
-        <figure class="shot">
-          <button type="button" class="lb-open" data-lb-src="images/24-dns-local-records.png" data-lb-alt="DNS → Local Records" data-lb-caption="DNS → Local Records — Local A, AAAA, and CNAME records plus Conditional Forwarding for private domains" aria-label="Enlarge DNS → Local Records">
-            <img src="images/24-dns-local-records.png" alt="DNS → Local Records" loading="lazy">
-          </button>
-          <figcaption><b>DNS → Local Records</b><br><span>Local A, AAAA, and CNAME records plus Conditional Forwarding for private domains</span></figcaption>
-        </figure>
-        <figure class="shot">
-          <button type="button" class="lb-open" data-lb-src="images/25-dns-settings.png" data-lb-alt="DNS → DNS Settings" data-lb-caption="DNS → DNS Settings — DNS mode, cache size and flush, rate limiting, log retention, port 853 blocking, and DNS Rebinding Protection" aria-label="Enlarge DNS → DNS Settings">
-            <img src="images/25-dns-settings.png" alt="DNS → DNS Settings" loading="lazy">
-          </button>
-          <figcaption><b>DNS → DNS Settings</b><br><span>DNS mode, cache size and flush, rate limiting, log retention, port 853 blocking, and DNS Rebinding Protection</span></figcaption>
-        </figure>
-      </div>
-      <h3 class="gallery-group">Settings &amp; Modules</h3>
-      <div class="gallery">
-        <figure class="shot">
-          <button type="button" class="lb-open" data-lb-src="images/11-settings-modules.png" data-lb-alt="Settings → Modules" data-lb-caption="Settings → Modules — Enable or disable Router and DNS modules independently without changing firewall rules" aria-label="Enlarge Settings → Modules">
-            <img src="images/11-settings-modules.png" alt="Settings → Modules" loading="lazy">
-          </button>
-          <figcaption><b>Settings → Modules</b><br><span>Enable or disable Router and DNS modules independently without changing firewall rules</span></figcaption>
-        </figure>
-        <figure class="shot">
-          <button type="button" class="lb-open" data-lb-src="images/10-settings-network.png" data-lb-alt="Settings → Network &amp; Access" data-lb-caption="Settings → Network &amp; Access — WAN / WAN 2 / LAN port roles, gateway address, speed test, SSH/UI access, and Management Safety" aria-label="Enlarge Settings → Network &amp; Access">
-            <img src="images/10-settings-network.png" alt="Settings → Network &amp; Access" loading="lazy">
-          </button>
-          <figcaption><b>Settings → Network &amp; Access</b><br><span>WAN / WAN 2 / LAN port roles, gateway address, speed test, SSH/UI access, and Management Safety</span></figcaption>
-        </figure>
-        <figure class="shot">
-          <button type="button" class="lb-open" data-lb-src="images/12-settings-storage.png" data-lb-alt="Settings → Storage and Backups" data-lb-caption="Settings → Storage and Backups — External drive storage, scheduled backups, and one-click restore" aria-label="Enlarge Settings → Storage and Backups">
-            <img src="images/12-settings-storage.png" alt="Settings → Storage and Backups" loading="lazy">
-          </button>
-          <figcaption><b>Settings → Storage and Backups</b><br><span>External drive storage, scheduled backups, and one-click restore</span></figcaption>
-        </figure>
-        <figure class="shot">
-          <button type="button" class="lb-open" data-lb-src="images/06-settings-updates.png" data-lb-alt="Settings → Updates" data-lb-caption="Settings → Updates — Signed GitHub Release checks, manual Install Update, and automatic rollback" aria-label="Enlarge Settings → Updates">
-            <img src="images/06-settings-updates.png" alt="Settings → Updates" loading="lazy">
-          </button>
-          <figcaption><b>Settings → Updates</b><br><span>Signed GitHub Release checks, manual Install Update, and automatic rollback</span></figcaption>
-        </figure>
-        <figure class="shot">
-          <button type="button" class="lb-open" data-lb-src="images/07-settings-about.png" data-lb-alt="Settings → About" data-lb-caption="Settings → About — Product version, architecture, Download Manual button, and license" aria-label="Enlarge Settings → About">
-            <img src="images/07-settings-about.png" alt="Settings → About" loading="lazy">
-          </button>
-          <figcaption><b>Settings → About</b><br><span>Product version, architecture, Download Manual button, and license</span></figcaption>
-        </figure>
+      <h2 class="sec-title">Why is it called "Foil"?</h2>
+      <div class="why-foil">
+        <p>
+          It's a lighthearted nod to the old tinfoil-hat joke—a way of saying this software is willing to go as far as you want it to go.
+        </p>
+        <p>
+          Most people just want their home network fast, clean, and free of ads and nosy smart TVs without paying a monthly fee or earning a networking degree. Others want strict outbound port rules, LAN-only IoT isolation, geo-blocking, encrypted DNS, and WireGuard on hardware they own. FoilGateway handles both without making either side feel like an afterthought.
+        </p>
       </div>
     </div>
   </section>
-
-  <section id="manual">
-    <div class="wrap">
-      <h2>Docs and support</h2>
-      <p class="sec-title">Manual and Contact Support</p>
-      <p class="lead">The standalone manual includes step-by-step setup guides for every Firewall / Router / DNS / DHCP combination and matches Settings → Help inside the product.</p>
-      <div class="links">
-        <a class="btn lg" href="https://github.com/iBgeek/FoilGateway-Network/releases/latest/download/FoilGateway-Manual.html">Manual</a>
-        <a class="btn lg quiet" href="https://github.com/iBgeek/FoilGateway-Network/discussions/1">Contact Support</a>
-        <a class="btn lg quiet" href="https://github.com/iBgeek/FoilGateway-Network">Source on GitHub</a>
-      </div>
-    </div>
-  </section>
-  <div class="wrap">
-    <p class="fine">* Block Encrypted DNS stops DNS over TLS on port 853. It is Off by default and in the Normal protection level, and On in FortNox. While it is On, devices set to require DNS over TLS cannot look up names. Change it under Firewall → Hardening or DNS → DNS Settings.</p>
-  </div>
 </main>
 
 <footer>
-  <div class="wrap foot-inner">
-    <span>Copyright (C) 2026 iBGeek</span>
-    <span>
-      <a href="https://github.com/iBgeek/FoilGateway-Network/blob/main/LICENSE">Software License</a>
-      ·
-      <a href="https://github.com/iBgeek/FoilGateway-Network/discussions/1">Contact Support</a>
-    </span>
+  <div class="wrap">
+    <div class="foot-row">
+      <div>FoilGateway Network v3.0.1 &middot; MIT License &middot; <a href="https://ibgeek.me/">ibgeek.me</a></div>
+      <div>
+        <a href="./demo/">Interactive Demo</a> &middot;
+        <a href="https://github.com/iBgeek/FoilGateway-Network" target="_blank" rel="noopener">Source on GitHub</a> &middot;
+        <a href="https://github.com/iBgeek/FoilGateway-Network/releases/latest" target="_blank" rel="noopener">Latest Release</a>
+      </div>
+    </div>
   </div>
 </footer>
 
-
-<div class="lb" id="lightbox" hidden role="dialog" aria-modal="true" aria-label="Enlarged screenshot">
-  <button type="button" class="lb-close" id="lb-close" aria-label="Close">×</button>
-  <button type="button" class="lb-prev" id="lb-prev" aria-label="Previous image">‹</button>
-  <button type="button" class="lb-next" id="lb-next" aria-label="Next image">›</button>
-  <div class="lb-dialog" tabindex="-1">
-    <figure class="lb-figure">
-      <img id="lb-img" src="" alt="">
-      <figcaption class="lb-caption" id="lb-caption"></figcaption>
-    </figure>
-  </div>
-</div>
-
 <script>
-(function () {
-  var btn = document.getElementById('copy-btn');
-  var cmd = document.getElementById('install-cmd');
-  if (!btn || !cmd) return;
-  btn.addEventListener('click', function () {
-    var text = cmd.textContent.trim();
-    function done() {
-      var prev = btn.textContent;
-      btn.textContent = 'Copied';
-      setTimeout(function () { btn.textContent = prev; }, 1400);
-    }
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(done).catch(function () {
-        window.prompt('Copy the install command', text);
-      });
-    } else {
-      window.prompt('Copy the install command', text);
-    }
-  });
-})();
-</script>
-<script>
-(function () {
-  var root = document.getElementById('lightbox');
-  if (!root) return;
-  var img = document.getElementById('lb-img');
-  var caption = document.getElementById('lb-caption');
-  var btnClose = document.getElementById('lb-close');
-  var btnPrev = document.getElementById('lb-prev');
-  var btnNext = document.getElementById('lb-next');
-  var triggers = Array.prototype.slice.call(document.querySelectorAll('.lb-open'));
-  var index = 0;
-  var lastFocus = null;
-  var touchX = null;
-
-  function items() {
-    return triggers.map(function (el) {
-      return {
-        src: el.getAttribute('data-lb-src'),
-        alt: el.getAttribute('data-lb-alt') || '',
-        caption: el.getAttribute('data-lb-caption') || ''
-      };
-    });
-  }
-
-  function show(i) {
-    var list = items();
-    if (!list.length) return;
-    index = (i + list.length) % list.length;
-    var it = list[index];
-    img.src = it.src;
-    img.alt = it.alt;
-    caption.textContent = it.caption;
-  }
-
-  function openAt(i, from) {
-    lastFocus = from || document.activeElement;
-    show(i);
-    root.hidden = false;
-    root.classList.add('is-open');
-    document.body.style.overflow = 'hidden';
-    btnClose.focus();
-  }
-
-  function close() {
-    if (root.hidden) return;
-    root.classList.remove('is-open');
-    root.hidden = true;
-    document.body.style.overflow = '';
-    img.removeAttribute('src');
-    if (lastFocus && lastFocus.focus) lastFocus.focus();
-  }
-
-  triggers.forEach(function (el, i) {
-    el.addEventListener('click', function () { openAt(i, el); });
-  });
-
-  btnClose.addEventListener('click', function (e) {
-    e.stopPropagation();
-    close();
-  });
-  btnPrev.addEventListener('click', function (e) {
-    e.stopPropagation();
-    show(index - 1);
-  });
-  btnNext.addEventListener('click', function (e) {
-    e.stopPropagation();
-    show(index + 1);
-  });
-
-  root.addEventListener('click', function (e) {
-    if (e.target === root) close();
-  });
-
-  document.addEventListener('keydown', function (e) {
-    if (root.hidden) return;
-    if (e.key === 'Escape') { e.preventDefault(); close(); }
-    else if (e.key === 'ArrowLeft') { e.preventDefault(); show(index - 1); }
-    else if (e.key === 'ArrowRight') { e.preventDefault(); show(index + 1); }
-  });
-
-  root.addEventListener('touchstart', function (e) {
-    if (!e.changedTouches || !e.changedTouches.length) return;
-    touchX = e.changedTouches[0].clientX;
-  }, { passive: true });
-  root.addEventListener('touchend', function (e) {
-    if (touchX == null || !e.changedTouches || !e.changedTouches.length) return;
-    var dx = e.changedTouches[0].clientX - touchX;
-    touchX = null;
-    if (Math.abs(dx) < 48) return;
-    if (dx > 0) show(index - 1);
-    else show(index + 1);
-  }, { passive: true });
-})();
+document.getElementById("copy-btn").addEventListener("click", function () {
+  var cmd = document.getElementById("install-cmd").textContent;
+  if (navigator.clipboard) navigator.clipboard.writeText(cmd);
+  this.textContent = "Copied";
+  var self = this;
+  setTimeout(function () { self.textContent = "Copy"; }, 1800);
+});
 </script>
 </body>
 </html>

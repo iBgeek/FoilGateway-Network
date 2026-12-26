@@ -1,5 +1,7 @@
 # FoilGateway Network
 
+> **Try it in your browser first:** [Open the Live Interactive Demo](https://ibgeek.me/demo/) · [Walk through First Setup](https://ibgeek.me/demo/?mode=setup) · [Website (ibgeek.me)](https://ibgeek.me/)
+
 Modular firewall, router, DHCP server, and DNS server for home and office networks.
 
 ![Dashboard with live connection map](docs/images/00-dashboard-map.gif)
