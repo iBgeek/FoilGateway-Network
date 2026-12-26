@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Redirecting — FoilGateway</title>
+<script>
+(function () {
+  var p = location.pathname || "/";
+  if (p.indexOf("/demo") === 0) {
+    try {
+      sessionStorage.setItem("fg_demo_redirect", p + location.search + location.hash);
+    } catch (_) {}
+    location.replace("/demo/");
+    return;
+  }
+  location.replace("/");
+})();
+</script>
+</head>
+<body style="background:#0b0f14;color:#e6edf3;font-family:system-ui,sans-serif;padding:2rem;">
+  <p>Redirecting to <a href="/demo/" style="color:#58a6ff;">FoilGateway Demo</a>…</p>
+</body>
+</html>

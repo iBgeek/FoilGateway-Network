@@ -40,6 +40,18 @@
     return { pathname, search, hash };
   }
 
+  // Restore deep link from docs/404.html fallback before app.js boots
+  try {
+    const savedRedirect = sessionStorage.getItem("fg_demo_redirect");
+    if (savedRedirect) {
+      sessionStorage.removeItem("fg_demo_redirect");
+      const target = savedRedirect.replace(/^\/demo(?=(\/|$|\?|#))/, "") || "/";
+      if (target && target !== "/" && !location.hash) {
+        history.replaceState(null, "", DEMO_BASE_PATH + "#" + target);
+      }
+    }
+  } catch (_) {}
+
   function syncFromLocationHash() {
     const raw = window.location.hash || "";
     if (raw.startsWith("#/")) {
@@ -309,7 +321,7 @@
       white: ["updates.synology.com", "api.github.com"],
       black: ["ads.samsung.com", "metrics.reolink.cn"],
       white_expiry: 0,
-      admin_from: "both",
+      admin_from: "lan",
       ssh_from: "lan",
       blocked_today: 1842,
       telemetry_today: 820,
@@ -362,19 +374,19 @@
       ],
 
       auditRows: [
-        { id: 301, key: "a301", ts: t - 120,  last: t - 120,  device: "Living Room TV",     mac: "64:16:66:c1:88:3f", label: "Living Room TV",     remote: "acr.samsungcloudsolution.com", proto: "tcp", port: 443, count: 48, reason: "telemetry", why: "telemetry", dir: "out", handled: false },
-        { id: 302, key: "a302", ts: t - 420,  last: t - 420,  device: "Living Room TV",     mac: "64:16:66:c1:88:3f", label: "Living Room TV",     remote: "osb-kr.samsungqbe.com",        proto: "tcp", port: 443, count: 19, reason: "telemetry", why: "telemetry", dir: "out", handled: false },
-        { id: 303, key: "a303", ts: t - 780,  last: t - 780,  device: "Front Porch Camera", mac: "ec:71:db:04:7a:51", label: "Front Porch Camera", remote: "47.88.59.142",                 proto: "tcp", port: 443, count: 27, reason: "lan_only",  why: "local-only",dir: "out", handled: false },
-        { id: 304, key: "a304", ts: t - 1320, last: t - 1320, device: "Guest Tablet",       mac: "7c:2e:bd:63:40:98", label: "Guest Tablet",       remote: "log-ingestion.tiktokv.com",    proto: "tcp", port: 443, count: 11, reason: "telemetry", why: "telemetry", dir: "out", handled: false }
+        { id: 301, key: "a301", ts: t - 120,  last: t - 120,  device: "Living Room TV",     mac: "64:16:66:c1:88:3f", label: "Living Room TV",     remote: "acr.samsungcloudsolution.com", proto: "tcp", port: 443, count: 48, reason: "telemetry", why: "telemetry", dir: "out", handled: false, text: "Blocked Smart TV ACR telemetry to acr.samsungcloudsolution.com:443", info: { desc: "Smart TV ACR telemetry to acr.samsungcloudsolution.com (TCP 443)", list: { list: "Smart TV Telemetry", covers: "Samsung Automatic Content Recognition", breaks: "Nothing — streaming apps keep working" } } },
+        { id: 302, key: "a302", ts: t - 420,  last: t - 420,  device: "Living Room TV",     mac: "64:16:66:c1:88:3f", label: "Living Room TV",     remote: "osb-kr.samsungqbe.com",        proto: "tcp", port: 443, count: 19, reason: "telemetry", why: "telemetry", dir: "out", handled: false, text: "Blocked Samsung background telemetry to osb-kr.samsungqbe.com:443", info: { desc: "Samsung background analytics to osb-kr.samsungqbe.com (TCP 443)", list: { list: "Smart TV Telemetry", covers: "Samsung TV telemetry beacons", breaks: "Nothing" } } },
+        { id: 303, key: "a303", ts: t - 780,  last: t - 780,  device: "Front Porch Camera", mac: "ec:71:db:04:7a:51", label: "Front Porch Camera", remote: "47.88.59.142",                 proto: "tcp", port: 443, count: 27, reason: "lan_only",  why: "local-only",dir: "out", handled: false, text: "Blocked Local-Only camera attempting outbound 47.88.59.142:443", info: { desc: "Outbound cloud phone-home to 47.88.59.142 (TCP 443) — Local-Only policy" } },
+        { id: 304, key: "a304", ts: t - 1320, last: t - 1320, device: "Guest Tablet",       mac: "7c:2e:bd:63:40:98", label: "Guest Tablet",       remote: "log-ingestion.tiktokv.com",    proto: "tcp", port: 443, count: 11, reason: "telemetry", why: "telemetry", dir: "out", handled: false, text: "Blocked app analytics to log-ingestion.tiktokv.com:443", info: { desc: "App telemetry to log-ingestion.tiktokv.com (TCP 443)", list: { list: "IoT & App Telemetry", covers: "Background analytics & tracking", breaks: "Nothing" } } }
       ],
 
       logRows: [
-        { id: 401, ts: t - 12,  kind: "block",   device: "64:16:66:c1:88:3f", label: "Living Room TV",     remote: "acr.samsungcloudsolution.com", proto: "tcp", port: 443,  reason: "telemetry", text: "Blocked Smart TV Telemetry from Living Room TV to acr.samsungcloudsolution.com:443" },
-        { id: 402, ts: t - 35,  kind: "block",   device: "ec:71:db:04:7a:51", label: "Front Porch Camera", remote: "47.88.59.142",                 proto: "tcp", port: 443,  reason: "lan_only",  text: "Blocked Front Porch Camera (Local-Only) attempting outbound 47.88.59.142:443" },
-        { id: 403, ts: t - 78,  kind: "block",   device: "",                  label: "WAN",                remote: "91.214.124.88",                proto: "tcp", port: 23,   reason: "geo",       text: "Blocked inbound Telnet scan from 91.214.124.88 (RU)" },
-        { id: 404, ts: t - 140, kind: "block",   device: "00:11:32:9e:44:7c", label: "Synology NAS",       remote: "194.26.135.72",                proto: "tcp", port: 3389, reason: "threat",    text: "Blocked threat-feed host 194.26.135.72 probing RDP (TCP 3389)" },
-        { id: 405, ts: t - 260, kind: "device",  device: "7c:2e:bd:63:40:98", label: "Guest Tablet",       remote: "192.168.30.18",                proto: "",    port: 0,    reason: "new",       text: "New device Guest Tablet (Apple) appeared at 192.168.30.18" },
-        { id: 406, ts: t - 410, kind: "setting", device: "",                  label: "tony",               remote: "",                             proto: "",    port: 0,    reason: "setting",   text: "tony updated Threat & Telemetry feeds (HaGeZi + OISD + Spamhaus DROP)." }
+        { id: 401, ts: t - 12,  last: t - 12,  first: t - 3612, count: 48, kind: "block",   device: "64:16:66:c1:88:3f", label: "Living Room TV",     remote: "acr.samsungcloudsolution.com", proto: "tcp", port: 443,  reason: "telemetry", text: "Blocked Smart TV Telemetry from Living Room TV to acr.samsungcloudsolution.com:443" },
+        { id: 402, ts: t - 35,  last: t - 35,  first: t - 1835, count: 27, kind: "block",   device: "ec:71:db:04:7a:51", label: "Front Porch Camera", remote: "47.88.59.142",                 proto: "tcp", port: 443,  reason: "lan_only",  text: "Blocked Front Porch Camera (Local-Only) attempting outbound 47.88.59.142:443" },
+        { id: 403, ts: t - 78,  last: t - 78,  first: t - 978,  count: 14, kind: "block",   device: "",                  label: "WAN",                remote: "91.214.124.88",                proto: "tcp", port: 23,   reason: "geo",       text: "Blocked inbound Telnet scan from 91.214.124.88 (RU)" },
+        { id: 404, ts: t - 140, last: t - 140, first: t - 1440, count: 6,  kind: "block",   device: "00:11:32:9e:44:7c", label: "Synology NAS",       remote: "194.26.135.72",                proto: "tcp", port: 3389, reason: "threat",    text: "Blocked threat-feed host 194.26.135.72 probing RDP (TCP 3389)" },
+        { id: 405, ts: t - 260, last: t - 260, first: t - 260,  count: 1,  kind: "device",  device: "7c:2e:bd:63:40:98", label: "Guest Tablet",       remote: "192.168.30.18",                proto: "",    port: 0,    reason: "new",       text: "New device Guest Tablet (Apple) appeared at 192.168.30.18" },
+        { id: 406, ts: t - 410, last: t - 410, first: t - 410,  count: 1,  kind: "setting", device: "",                  label: "tony",               remote: "",                             proto: "",    port: 0,    reason: "setting",   text: "tony updated Threat & Telemetry feeds (HaGeZi + OISD + Spamhaus DROP)." }
       ],
 
       dnsQueries: [
@@ -395,14 +407,14 @@
       ],
 
       vlans: [
-        { id: 1,  tag: 1,  name: "Home LAN", untagged: true,  cidr: "192.168.10.0/24", gateway: "192.168.10.1", dhcp: true, isolate: false, internet: true,  devices: 5 },
-        { id: 20, tag: 20, name: "IoT & TV", untagged: false, cidr: "192.168.20.0/24", gateway: "192.168.20.1", dhcp: true, isolate: true,  internet: true,  devices: 4 },
-        { id: 30, tag: 30, name: "Guest",    untagged: false, cidr: "192.168.30.0/24", gateway: "192.168.30.1", dhcp: true, isolate: true,  internet: true,  devices: 1 }
+        { id: 1,  tag: 1,  name: "Home LAN", untagged: true,  cidr: "192.168.10.0/24", subnet: "192.168.10.0/24", gateway: "192.168.10.1", dhcp: true, isolate: false, internet: true,  devices: 5 },
+        { id: 20, tag: 20, name: "IoT & TV", untagged: false, cidr: "192.168.20.0/24", subnet: "192.168.20.0/24", gateway: "192.168.20.1", dhcp: true, isolate: true,  internet: true,  devices: 4 },
+        { id: 30, tag: 30, name: "Guest",    untagged: false, cidr: "192.168.30.0/24", subnet: "192.168.30.0/24", gateway: "192.168.30.1", dhcp: true, isolate: true,  internet: true,  devices: 1 }
       ],
 
       forwards: [
         { id: "fwd-1", name: "WireGuard VPN", proto: "udp", ext_from: 51820, ext_to: 51820, int_ip: "192.168.10.20", int_port: 51820, device_id: "00:11:32:9e:44:7c", device_name: "Synology NAS", enabled: true, state: "working" },
-        { id: "fwd-2", name: "Home Assistant (TLS)", proto: "tcp", ext_from: 8443, ext_to: 8443, int_ip: "192.168.10.25", int_port: 8123, device_id: "dc:a6:32:77:10:a9", device_name: "Home Assistant", enabled: false, state: "paused" }
+        { id: "fwd-2", name: "Home Assistant (TLS)", proto: "tcp", ext_from: 8443, ext_to: 8443, int_ip: "192.168.10.25", int_port: 8123, device_id: "dc:a6:32:77:10:a9", device_name: "Home Assistant", enabled: true, state: "working" }
       ],
 
       notifyDests: [
@@ -535,14 +547,14 @@
       url: l.url || ("https://lists.ibgeek.me/" + (l.id || ("list-" + (i + 1))) + ".txt"),
       on: l.on !== undefined ? !!l.on : (l.enabled !== undefined ? !!l.enabled : true),
       enabled: l.on !== undefined ? !!l.on : (l.enabled !== undefined ? !!l.enabled : true),
-      domains: l.domains || 24000,
+      domains: l.domains || l.count || 24000,
       fetched_at: l.fetched_at || (t - 7200),
       starter: i < 3
     }));
     S.dnsUpstreams = [
-      { id: "cf-dot", name: "Cloudflare DoT", addr: "1.1.1.1:853", proto: "dot", on: true,  ok: true, ms: 9 },
-      { id: "q9-dot", name: "Quad9 DoT",      addr: "9.9.9.9:853", proto: "dot", on: true,  ok: true, ms: 14 },
-      { id: "mb-doh", name: "Mullvad DoH",    addr: "https://dns.mullvad.net/dns-query", proto: "doh", on: false, ok: true, ms: 21 }
+      { id: "cf-dot", name: "Cloudflare", addr: "1.1.1.1:853", address: "tls://1.1.1.1:853 (cloudflare-dns.com)", proto: "dot", on: true,  ok: true, state: "ok", ms: 9 },
+      { id: "q9-dot", name: "Quad9",      addr: "9.9.9.9:853", address: "tls://9.9.9.9:853 (dns.quad9.net)",      proto: "dot", on: true,  ok: true, state: "ok", ms: 14 },
+      { id: "mb-doh", name: "Mullvad",    addr: "https://dns.mullvad.net/dns-query", address: "https://dns.mullvad.net/dns-query", proto: "doh", on: false, ok: true, state: "ok", ms: 21 }
     ];
     S.dnsRecords = [
       { id: "rec-1", name: "foil.home.lan", type: "A", answer: "192.168.10.1" },
@@ -587,12 +599,16 @@
       dns_ip: "192.168.10.1",
       dns: { source: "foil", servers: ["1.1.1.1", "9.9.9.9"] }
     };
-    S.vlanRules = [
-      { from: 20, to: 1, action: "block" },
-      { from: 30, to: 1, action: "block" },
-      { from: 30, to: 20, action: "block" }
-    ];
-    S.vlanDnsChoice = { "1": "global", "20": "global", "30": "global" };
+    S.vlanRules = {
+      "1":  { "20": "allowed", "30": "blocked", "wan": "allowed" },
+      "20": { "1": "blocked",  "30": "blocked", "wan": "allowed" },
+      "30": { "1": "blocked",  "20": "blocked", "wan": "allowed" }
+    };
+    S.vlanDnsChoice = {
+      "1":  { mode: "all",  lists: [] },
+      "20": { mode: "all",  lists: [] },
+      "30": { mode: "only", lists: ["HaGeZi Multi Pro", "Threat Intelligence"] }
+    };
     S.upnpCfg = {
       on: false,
       mappings: [
@@ -618,7 +634,7 @@
       down_mbps: 900,
       up_mbps: 400,
       auto_tune: true,
-      capabilities: { cake: true, fq_codel: true, ifb: true },
+      capabilities: { supported: true, label: "CAKE", note: "Low-latency fair queuing active on eth0.", cake: true, fq_codel: true, ifb: true },
       latency: { idle_ms: 7.4, loaded_ms: 9.1, grade: "A+" }
     };
     S.multiwanCfg = {
@@ -627,6 +643,12 @@
       enabled: true,
       mode: "failover",
       active: "primary",
+      primary_ok: true,
+      backup_ok: true,
+      backup_iface: "eth2",
+      last_probe_at: t - 12,
+      last_switch_at: 0,
+      failover_count: 0,
       primary: { id: "primary", name: "Fiber WAN (eth0)", port: "eth0", state: "up", ip: "98.142.64.21", latency_ms: 8, loss_pct: 0 },
       backup:  { id: "backup",  name: "5G / Backup WAN (eth2)", port: "eth2", state: "standby", ip: "172.20.14.8", latency_ms: 29, loss_pct: 0 },
       wans: [
@@ -649,18 +671,22 @@
     S.certState = {
       ca_installed: true,
       ca_thumbprint: "9F:3A:81:C4:22:7B:E0:19:4D:82:11:0A:55:F2:C8:3E:71:99:4B:D0",
+      names: ["foil.home.lan", "192.168.10.1", "localhost"],
       ca: {
         subject: "CN=FoilGateway Local Root CA",
         issuer: "CN=FoilGateway Local Root CA",
         valid_from: "2026-01-01",
         valid_to: "2036-01-01",
+        not_after: Math.floor(Date.UTC(2036, 0, 1) / 1000),
         sha256: "9F:3A:81:C4:22:7B:E0:19:4D:82:11:0A:55:F2:C8:3E:71:99:4B:D0"
       },
       server: {
         subject: "CN=foil.home.lan",
+        names: ["foil.home.lan", "192.168.10.1", "localhost"],
         sans: ["foil.home.lan", "192.168.10.1", "localhost"],
         valid_from: "2026-11-01",
         valid_to: "2027-11-01",
+        not_after: Math.floor(Date.UTC(2027, 10, 1) / 1000),
         sha256: "4B:12:9C:AA:08:3F:D1:77:2E:64:10:88:3A:E5:0C:91:22:7F:1A:44"
       }
     };
@@ -679,8 +705,8 @@
       last_result: "delivered"
     }));
     S.notifyRecent = [
-      { seq: 1, at: t - 580, to: (S.notifyDests[0] && S.notifyDests[0].name) || "Home Pushover / ntfy", what: { type: "new_device", label: "Guest Tablet", ip: "192.168.30.18" }, result: "delivered", error: "" },
-      { seq: 2, at: t - 3600, to: (S.notifyDests[0] && S.notifyDests[0].name) || "Home Pushover / ntfy", what: { type: "started", version: DEMO_VERSION }, result: "delivered", error: "" }
+      { seq: 1, at: t - 580, to: (S.notifyDests[0] && S.notifyDests[0].name) || "Home Pushover / ntfy", what: "New device: Guest Tablet (192.168.30.18) joined VLAN 30", result: "delivered", error: "" },
+      { seq: 2, at: t - 3600, to: (S.notifyDests[0] && S.notifyDests[0].name) || "Home Pushover / ntfy", what: "Gateway started: FoilGateway " + DEMO_VERSION + " is online and filtering", result: "delivered", error: "" }
     ];
 
     // Storage & Backups
@@ -688,13 +714,13 @@
       on: true,
       state: "using",
       space: "ok",
-      drive: { uuid: "usb-samsung-t7-001", name: "Samsung T7 USB SSD", dev: "/dev/sda1", fs: "ext4", size: 256 * 1024 * 1024 * 1024, used: 18 * 1024 * 1024 * 1024 },
+      drive: { uuid: "usb-samsung-t7-001", name: "Samsung T7 USB SSD", dev: "/dev/sda1", fs: "ext4", size: 256 * 1024 * 1024 * 1024, used: 18 * 1024 * 1024 * 1024, free: 238 * 1024 * 1024 * 1024 },
       drives: [
-        { uuid: "usb-samsung-t7-001", name: "Samsung T7 USB SSD", dev: "/dev/sda1", fs: "ext4", size: 256 * 1024 * 1024 * 1024, used: 18 * 1024 * 1024 * 1024 },
-        { uuid: "usb-sandisk-64-002", name: "SanDisk Ultra 64GB", dev: "/dev/sdb1", fs: "vfat", size: 64 * 1024 * 1024 * 1024, used: 2 * 1024 * 1024 * 1024 }
+        { uuid: "usb-samsung-t7-001", name: "Samsung T7 USB SSD", dev: "/dev/sda1", fs: "ext4", size: 256 * 1024 * 1024 * 1024, used: 18 * 1024 * 1024 * 1024, free: 238 * 1024 * 1024 * 1024 },
+        { uuid: "usb-sandisk-64-002", name: "SanDisk Ultra 64GB", dev: "/dev/sdb1", fs: "vfat", size: 64 * 1024 * 1024 * 1024, used: 2 * 1024 * 1024 * 1024, free: 62 * 1024 * 1024 * 1024 }
       ],
       dest: { logs: "drive", backups: "drive" },
-      schedule: { on: true, every: "daily", days: [0, 1, 2, 3, 4, 5, 6], keep: 14 },
+      schedule: { on: true, every: "daily", days: [0, 1, 2, 3, 4, 5, 6], time: "03:00", keep: 14, next: t + 3600 * 6 },
       backups: {
         list: [
           { id: "bkp-1", at: t - 3600 * 6, size: 328 * 1024, kind: "scheduled", label: "Daily backup" },
@@ -707,8 +733,8 @@
       }
     };
     S.snapshots = [
-      { id: "snap-1", ts: t - 86400,     at: t - 86400,     label: "Before v3.0.1 upgrade", size_kb: 312 },
-      { id: "snap-2", ts: t - 86400 * 7, at: t - 86400 * 7, label: "Weekly auto-snapshot",  size_kb: 298 }
+      { id: "snap-1", ts: t - 86400,     at: t - 86400,     timestamp: t - 86400,     label: "Before v3.0.1 upgrade", reason: "Before v3.0.1 upgrade", size_kb: 312, size_bytes: 319488 },
+      { id: "snap-2", ts: t - 86400 * 7, at: t - 86400 * 7, timestamp: t - 86400 * 7, label: "Weekly auto-snapshot",  reason: "Weekly auto-snapshot",  size_kb: 298, size_bytes: 305152 }
     ];
 
     // Speed test
@@ -733,9 +759,13 @@
 
   function addLog(kind, text, extra) {
     S.nextLogId += 1;
+    const _t = now();
     const row = Object.assign({
       id: S.nextLogId,
-      ts: now(),
+      ts: _t,
+      last: _t,
+      first: _t,
+      count: 1,
       kind,
       device: "",
       label: "FoilGateway",
@@ -979,7 +1009,7 @@
       lan_name: S.lan_ifaces[0] || "eth1",
       lans: S.lan_ifaces.slice(),
       filtering: S.fw_mode !== "audit",
-      bridge: !S.router_on,
+      bridge: true,
       uptime,
       uptime_secs: uptime,
       daemon_uptime: daemonUptime,
@@ -1069,10 +1099,16 @@
       checks,
       multiwan: {
         state: m.state,
-        on: m.on,
-        enabled: m.enabled,
+        on: S.router_on && m.on,
+        enabled: S.router_on && m.enabled,
         mode: m.mode,
         active: m.active,
+        primary_ok: m.primary_ok !== false,
+        backup_ok: m.backup_ok !== false,
+        backup_iface: m.backup_iface || m.backup.port,
+        last_probe_at: t - 12,
+        last_switch_at: m.last_switch_at || 0,
+        failover_count: m.failover_count || 0,
         primary: Object.assign({}, m.primary, { state: m.active === "primary" ? "up" : "standby" }),
         backup:  Object.assign({}, m.backup,  { state: m.active === "backup"  ? "up" : "standby" }),
         wans: [
@@ -1088,16 +1124,16 @@
     ensureExtendedState();
     const t = now();
     const presets = [
-      { id: "relaxed",  name: "Relaxed",  desc: "Threat feeds on; minimal restrictions." },
-      { id: "balanced", name: "Balanced", desc: "Blocks threats, Smart TV/IoT telemetry, and risky WAN ports." },
-      { id: "strict",   name: "Strict",   desc: "Adds VPN/DoT blocks and quarantines new devices to Local-Only." },
-      { id: "fortnox",  name: "Paranoid", desc: "Maximum lockdown: strict ports, geo-blocking, IPv6 & bypass blocks." }
+      { id: "relaxed",  name: "Relaxed",  label: "Relaxed",  one_line: "Threat feeds on; minimal restrictions for maximum compatibility.", desc: "Threat feeds on; minimal restrictions.", current: S.preset === "relaxed" },
+      { id: "balanced", name: "Balanced", label: "Balanced", one_line: "Blocks threats, Smart TV & IoT telemetry, and risky WAN ports.",  desc: "Blocks threats, Smart TV/IoT telemetry, and risky WAN ports.", current: S.preset === "balanced" },
+      { id: "strict",   name: "Strict",   label: "Strict",   one_line: "Adds VPN/DoT bypass blocks and quarantines new devices to LAN.",   desc: "Adds VPN/DoT blocks and quarantines new devices to Local-Only.", current: S.preset === "strict" },
+      { id: "fortnox",  name: "Paranoid", label: "Paranoid", one_line: "Maximum lockdown: strict outbound ports, geo-blocking, and IPv6 off.", desc: "Maximum lockdown: strict ports, geo-blocking, IPv6 & bypass blocks.", current: S.preset === "fortnox" }
     ];
     const l2 = [
-      { id: "lldp", name: "LLDP", desc: "Link Layer Discovery Protocol", packets: 14, bytes: 1820, last: t - 45,  blocked: S.l2_block.includes("lldp"), devices: [{ label: "Synology NAS", packets: 14, bytes: 1820, last: t - 45 }] },
-      { id: "cdp",  name: "CDP",  desc: "Cisco Discovery Protocol",      packets: 0,  bytes: 0,    last: 0,       blocked: S.l2_block.includes("cdp"),  devices: [] },
-      { id: "stp",  name: "STP",  desc: "Spanning Tree BPDUs",           packets: 42, bytes: 2520, last: t - 12,  blocked: S.l2_block.includes("stp"),  devices: [{ label: "Core Switch", packets: 42, bytes: 2520, last: t - 12 }] },
-      { id: "wol",  name: "WoL",  desc: "Wake-on-LAN magic packets",     packets: 2,  bytes: 204,  last: t - 920, blocked: S.l2_block.includes("wol"),  devices: [{ label: "Tony's Workstation", packets: 2, bytes: 204, last: t - 920 }] }
+      { id: "lldp", name: "LLDP", label: "LLDP (Link Layer Discovery)", desc: "Link Layer Discovery Protocol", packets: 14, bytes: 1820, last: t - 45,  blocked: S.l2_block.includes("lldp"), devices: [{ label: "Synology NAS", packets: 14, bytes: 1820, last: t - 45 }] },
+      { id: "cdp",  name: "CDP",  label: "CDP (Cisco Discovery)",       desc: "Cisco Discovery Protocol",      packets: 0,  bytes: 0,    last: 0,       blocked: S.l2_block.includes("cdp"),  devices: [] },
+      { id: "stp",  name: "STP",  label: "STP (Spanning Tree BPDUs)",   desc: "Spanning Tree BPDUs",           packets: 42, bytes: 2520, last: t - 12,  blocked: S.l2_block.includes("stp"),  devices: [{ label: "Core Switch", packets: 42, bytes: 2520, last: t - 12 }] },
+      { id: "wol",  name: "WoL",  label: "WoL (Wake-on-LAN)",           desc: "Wake-on-LAN magic packets",     packets: 2,  bytes: 204,  last: t - 920, blocked: S.l2_block.includes("wol"),  devices: [{ label: "Tony's Workstation", packets: 2, bytes: 204, last: t - 920 }] }
     ];
     const white = S.white.map((e) => ({ entry: e, addresses: 2, site: true, shared_with: [], overridden_by: [] }));
     const black = S.black.map((e) => ({ entry: e, addresses: 4, site: true, shared_with: [], overridden_by: [] }));
@@ -1136,7 +1172,7 @@
       l2,
       l2_block: S.l2_block,
       preset: S.preset,
-      preset_chip: { id: S.preset, name: (presets.find((p) => p.id === S.preset) || presets[1]).name, custom: false },
+      preset_chip: (presets.find((p) => p.id === S.preset) || presets[1]).label,
       presets,
       doh_warning: S.threats || S.block_dot,
       rdp_external: false,
@@ -1160,41 +1196,55 @@
 
   function buildTroubleshoot(mac, outcome) {
     const devList = S.devices.map(formatDevice);
-    const chosen = mac ? (devList.find((d) => d.mac === mac) || devList[4]) : devList[4];
+    const chosen = mac ? (devList.find((d) => d.mac === mac) || null) : null;
     const groups = [];
-    const rawDev = S.devices.find((d) => d.mac === chosen.mac) || S.devices[0];
-    FLOW_POOL_BLOCKED.forEach((f, idx) => {
-      if (S.devices[f.devIdx] && S.devices[f.devIdx].mac === rawDev.mac) {
-        const why = evaluateFlowBlockReason(f, rawDev);
-        if (why) {
-          groups.push({
-            reason: why,
-            label: f.list || "Firewall rule",
-            count: 18 + idx * 14,
-            last: now() - (idx + 1) * 35,
-            entries: [{ remote: f.host, addr: f.remote, proto: f.proto, port: f.port, count: 18 + idx * 14, last: now() - (idx + 1) * 35, can_allow: true }]
-          });
+    if (chosen) {
+      const rawDev = S.devices.find((d) => d.mac === chosen.mac) || S.devices[0];
+      FLOW_POOL_BLOCKED.forEach((f, idx) => {
+        if (S.devices[f.devIdx] && S.devices[f.devIdx].mac === rawDev.mac) {
+          const why = evaluateFlowBlockReason(f, rawDev);
+          if (why) {
+            groups.push({
+              reason: why,
+              label: f.list || "Firewall rule",
+              count: 18 + idx * 14,
+              last: now() - (idx + 1) * 35,
+              entries: [{
+                remote: f.host, addr: f.remote, proto: f.proto, port: f.port, dir: "out",
+                count: 18 + idx * 14, last: now() - (idx + 1) * 35, audit: outcome === "audit",
+                action: { allow: "Allow This", expires: true },
+                info: { desc: (f.list || "Firewall rule") + " blocked " + f.host + " (" + f.proto.toUpperCase() + " " + f.port + ")", list: { list: f.list || "Firewall rule", covers: "Telemetry & threat protection", breaks: "Usually nothing" } }
+              }]
+            });
+          }
         }
-      }
-    });
-    if (!groups.length && outcome === "blocked") {
-      const f = FLOW_POOL_BLOCKED[0];
-      if (evaluateFlowBlockReason(f, rawDev)) {
+      });
+      if (!groups.length && outcome !== "audit") {
+        const f = FLOW_POOL_BLOCKED[0];
         groups.push({
           reason: "telemetry",
           label: "Smart TV & IoT Telemetry",
           count: 42,
           last: now() - 40,
-          entries: [{ remote: f.host, addr: f.remote, proto: f.proto, port: f.port, count: 42, last: now() - 40, can_allow: true }]
+          entries: [{
+            remote: f.host, addr: f.remote, proto: f.proto, port: f.port, dir: "out",
+            count: 42, last: now() - 40, audit: false,
+            action: { allow: "Allow This", expires: true },
+            info: { desc: "Smart TV & IoT Telemetry blocked " + f.host + " (" + f.proto.toUpperCase() + " " + f.port + ")", list: { list: "Smart TV & IoT Telemetry", covers: "Background device tracking", breaks: "Nothing" } }
+          }]
         });
       }
     }
+    const topEntry = groups.length && groups[0].entries.length ? groups[0].entries[0] : null;
     return {
       status: buildStatus(),
       devices: devList,
-      mac: chosen.mac,
+      mac: chosen ? chosen.mac : "",
       device: chosen,
-      outcome: outcome || "blocked",
+      outcome: outcome || "all",
+      alerts: [],
+      names_seen: true,
+      culprit: topEntry ? { what: topEntry.remote, count: topEntry.count, reason: groups[0].reason, remote: topEntry.remote, proto: topEntry.proto, port: topEntry.port, dir: "out" } : null,
       groups,
       total: groups.reduce((a, g) => a + g.count, 0)
     };
@@ -1213,6 +1263,7 @@
       wan: {
         port: S.wanCfg.port,
         mode: S.wanCfg.mode,
+        state: "up",
         up: true,
         ip: S.wanCfg.ip,
         cidr: S.wanCfg.ip + "/24",
@@ -1230,7 +1281,7 @@
         range_start: S.dhcpCfg.start,
         range_end: S.dhcpCfg.end
       },
-      leases: { used: S.devices.length, total: 170 },
+      leases: { used: S.devices.length, size: 170, total: 170 },
       conns: 148 + (S.simTick % 24),
       rate: { down_bps: downBps, up_bps: upBps },
       sqm: { enabled: S.qosCfg.on, on: S.qosCfg.on, tier: S.qosCfg.tier, down_mbps: S.qosCfg.down_mbps, up_mbps: S.qosCfg.up_mbps },
@@ -1239,7 +1290,12 @@
         rx_bps: pd.role === "wan" ? downBps : pd.role === "lan" ? upBps : 0,
         tx_bps: pd.role === "wan" ? upBps   : pd.role === "lan" ? downBps : 0
       })),
-      multiwan: buildHealthReport().multiwan
+      multiwan: buildHealthReport().multiwan,
+      events: [
+        { t: t - 580,  kind: "dhcp", text: "Assigned 192.168.30.18 to Guest Tablet on VLAN 30" },
+        { t: t - 3600, kind: "wan",  text: "WAN link up on eth0 (98.142.64.21, 1000Mb/s)" },
+        { t: t - 7200, kind: "vpn",  text: "WireGuard peer Tony's iPhone completed handshake" }
+      ]
     };
   }
 
@@ -1287,6 +1343,11 @@
       })),
       cfg: {
         placement: S.placement,
+        wan: S.wan_iface,
+        lan: S.lan_ifaces.slice(),
+        wan2: S.wan2_iface || "",
+        admin_from: S.admin_from,
+        ssh_from: S.ssh_from,
         admin_from_wan: S.admin_from === "both",
         ssh_wan: S.ssh_from === "both",
         timezone: S.timezone,
@@ -1379,6 +1440,13 @@
       },
       via: S.dns_via,
       upstreams: S.dnsUpstreams,
+      providers: [
+        { id: "cloudflare", name: "Cloudflare (1.1.1.1)" },
+        { id: "quad9",      name: "Quad9 (9.9.9.9)" },
+        { id: "mullvad",    name: "Mullvad DNS" },
+        { id: "adguard",    name: "AdGuard DNS" },
+        { id: "nextdns",    name: "NextDNS" }
+      ],
       cache_on: S.dns_cache_on,
       cache_size: S.dns_cache_size,
       cache_count: S.dns_cache_on ? S.dns_cache_count : 0,
@@ -1502,6 +1570,9 @@
     }
 
     // ---- Status & Dashboard ----
+    if (path === "/api/bootstrap") {
+      return { status: 200, json: { status: buildStatus() } };
+    }
     if (path === "/api/status") {
       return { status: 200, json: buildStatus() };
     }
@@ -1517,7 +1588,7 @@
           online: S.devices.filter((d) => d.online && (now() - d.last_seen < 120)).length,
           device_count: S.devices.length,
           conns: list,
-          countries_now: activeMap.countries,
+          countries_now: Object.entries(activeMap.counts || {}).map(([cc, n]) => ({ cc, name: ALL_COUNTRIES[cc] || cc, n })).sort((a, b) => b.n - a.n),
           map: activeMap,
           home: { lat: 47.61, lon: -122.33, city: "Seattle, US" },
           alerts: S.alerts.filter((a) => !a.handled),
@@ -1557,7 +1628,7 @@
     if (path === "/api/devices") {
       const q = (qs.get("q") || "").toLowerCase();
       const filter = qs.get("filter") || "all";
-      const openMac = qs.get("open") || "";
+      const openMac = qs.get("mac") || qs.get("open") || "";
       let rows = S.devices.map(formatDevice);
       if (filter === "online") rows = rows.filter((d) => d.online);
       else if (filter === "new") rows = rows.filter((d) => d.new);
@@ -1568,17 +1639,40 @@
         const raw = S.devices.find((d) => d.mac === openMac);
         if (raw) {
           const c = buildConns(raw.mac);
-          detail = Object.assign(formatDevice(raw), {
-            conns: c.list,
+          const v = Object.assign(formatDevice(raw), {
             allow: raw.allow.slice(),
             deny: raw.deny.slice(),
-            vlan_id: raw.vlan_id,
-            reserved: raw.reserved,
-            qos: raw.qos,
-            dns_lists: raw.dns_lists,
+            telemetry_mode: raw.telemetry_mode || (raw.telemetry ? "on" : "follow"),
+            dns_lists: S.dnsLists.map((l) => ({ id: l.id, name: l.name, on: !!(raw.dns_lists ? raw.dns_lists.includes(l.id) : l.on) })),
+            router: S.router_on ? {
+              ip: raw.ip,
+              reserved: !!raw.reserved,
+              vlan_id: raw.vlan_id || 1,
+              qos: raw.qos || "normal",
+              mac_vlan_supported: true,
+              vlans: S.vlans.map((vl) => ({ id: vl.id, name: vl.name }))
+            } : null
+          });
+          const devBlocked = FLOW_POOL_BLOCKED.filter((f) => S.devices[f.devIdx] && S.devices[f.devIdx].mac === raw.mac).map((f, i) => ({
+            id: "db-" + raw.mac + "-" + i,
+            last: now() - (i + 1) * 45,
+            count: 6 + i * 9,
+            device: v.label,
+            remote: f.host,
+            addr: f.remote,
+            proto: f.proto,
+            port: f.port,
+            reason: f.reason || "telemetry",
+            desc: (f.list || "Firewall rule") + " blocked " + f.host,
+            list: f.list || "Firewall rule"
+          }));
+          detail = {
+            device: v,
+            conns: c.list,
+            blocked: devBlocked,
             recent_blocks: S.logRows.filter((r) => r.device === raw.mac && r.kind === "block").slice(0, 12),
             recent_dns: S.dnsQueries.filter((r) => r.ip === raw.ip || r.device === raw.name).slice(0, 15)
-          });
+          };
         }
       }
       return {
@@ -1761,7 +1855,23 @@
           status: buildStatus(), range: qs.get("range") || "24h", rows, total: rows.length,
           attempts: S.telemetry_today, devices: new Set(rows.map((r) => r.mac)).size,
           names: rows.length, shared_blocked: 3,
-          exceptions: S.white.slice(), categories: [], by_service: [], by_device: []
+          exceptions: S.white.slice(),
+          categories: [
+            {
+              id: "smart_tv", title: "Smart TV ACR & Tracking", blocked: 468,
+              why: "Automatic Content Recognition & TV ad beacons",
+              entries: rows.filter((r) => /samsung|tv|roku|lg/i.test(r.device + " " + r.remote)).map((r) => ({ device: r.device, target: r.remote, count: r.count, why: "Smart TV ACR telemetry" }))
+            },
+            {
+              id: "iot", title: "IoT & Camera Phone-Home", blocked: 241,
+              why: "Cloud telemetry from smart-home devices",
+              entries: rows.filter((r) => !/samsung|tv|roku|lg/i.test(r.device + " " + r.remote)).map((r) => ({ device: r.device, target: r.remote, count: r.count, why: "IoT background telemetry" }))
+            }
+          ].map((c) => {
+            if (!c.entries.length && rows.length) c.entries = [{ device: rows[0].device, target: rows[0].remote, count: rows[0].count, why: c.why }];
+            return c;
+          }),
+          by_service: [], by_device: []
         }
       };
     }
@@ -1876,7 +1986,7 @@
       const tab = qs.get("tab") || "global";
       const known = S.ports.map((p) => ({ proto: p.proto, port: p.port, label: p.label, name: p.name }));
       if (tab === "devices") {
-        const openMac = qs.get("open") || "";
+        const openMac = qs.get("mac") || qs.get("open") || "";
         const q = (qs.get("q") || "").toLowerCase();
         const show = qs.get("show") || "";
         let devs = S.devices.map((d) => {
@@ -2068,7 +2178,7 @@
           enabled: S.router_on,
           vlans: vlansWithCounts,
           rules: S.vlanRules,
-          dns_on_lists: S.dnsLists.filter((l) => l.on).map((l) => ({ id: l.id, name: l.name })),
+          dns_on_lists: S.dnsLists.filter((l) => l.on).map((l) => l.name),
           dns_choice: S.vlanDnsChoice,
           mac_vlan_supported: true
         }
@@ -2189,12 +2299,44 @@
     }
     if (path === "/api/router/multiwan" || path === "/api/router/dualwan") {
       if (method === "POST") {
+        if (body.enabled !== undefined) { S.multiwanCfg.on = !!body.enabled; S.multiwanCfg.enabled = S.multiwanCfg.on; }
         if (body.on !== undefined) { S.multiwanCfg.on = !!body.on; S.multiwanCfg.enabled = S.multiwanCfg.on; }
         if (body.mode) S.multiwanCfg.mode = body.mode;
+        if (body.backup_iface) S.multiwanCfg.backup.port = body.backup_iface;
         if (body.backup_port) S.multiwanCfg.backup.port = body.backup_port;
         addLog("settings", "Saved Multi-WAN settings (" + S.multiwanCfg.mode + ")");
       }
-      return { status: 200, json: Object.assign({ status: buildStatus() }, buildHealthReport().multiwan) };
+      const mw = buildHealthReport().multiwan;
+      return {
+        status: 200,
+        json: Object.assign({}, mw, {
+          status: buildStatus(),
+          config: {
+            enabled: mw.enabled,
+            backup_iface: S.multiwanCfg.backup.port || "eth2",
+            backup_mode: "dhcp",
+            backup_ip: S.multiwanCfg.backup.ip || "",
+            backup_prefix: 24,
+            backup_gateway: "",
+            probe_targets: ["1.1.1.1:53", "9.9.9.9:53"],
+            probe_interval_secs: 5,
+            fail_threshold: 3,
+            recover_threshold: 5,
+            auto_failback: true
+          },
+          state: {
+            enabled: mw.enabled,
+            active: mw.active,
+            primary_ok: true,
+            backup_ok: true,
+            backup_iface: S.multiwanCfg.backup.port || "eth2",
+            manual_override: "",
+            failover_count: 0,
+            last_switch_at: 0,
+            last_probe_at: now() - 4
+          }
+        })
+      };
     }
     if (path === "/api/router/multiwan/switch" && method === "POST") {
       const target = body.target || body.wan || (S.multiwanCfg.active === "primary" ? "backup" : "primary");
@@ -2353,15 +2495,27 @@
           const u = S.dnsUpstreams.find((x) => x.id === body.id);
           if (u) u.on = body.on !== undefined ? !!body.on : !u.on;
           addLog("settings", "Toggled DNS upstream " + body.id);
-        } else if (act === "upstream_add" && body.addr) {
+        } else if (act === "upstream_add" && (body.addr || body.provider || body.ip)) {
+          const provMap = {
+            cloudflare: { name: "Cloudflare", dot: "tls://1.1.1.1:853 (cloudflare-dns.com)", doh: "https://cloudflare-dns.com/dns-query", plain: "1.1.1.1:53" },
+            quad9:      { name: "Quad9",      dot: "tls://9.9.9.9:853 (dns.quad9.net)",      doh: "https://dns.quad9.net/dns-query",      plain: "9.9.9.9:53" },
+            mullvad:    { name: "Mullvad",    dot: "tls://dns.mullvad.net:853",              doh: "https://dns.mullvad.net/dns-query",    plain: "194.242.2.2:53" },
+            adguard:    { name: "AdGuard",    dot: "tls://dns.adguard-dns.com:853",          doh: "https://dns.adguard-dns.com/dns-query",plain: "94.140.14.14:53" },
+            nextdns:    { name: "NextDNS",    dot: "tls://dns.nextdns.io:853",               doh: "https://dns.nextdns.io",               plain: "45.90.28.0:53" }
+          };
+          const pr = body.proto || "dot";
+          const pm = provMap[body.provider];
+          const addr = body.addr ? body.addr.trim() : pm ? (pm[pr] || pm.dot) : ((body.ip || "1.1.1.1").trim() + (body.tls_name ? " (" + body.tls_name.trim() + ")" : ""));
+          const nm = body.name ? body.name.trim() : pm ? pm.name : ("Custom (" + (body.ip || addr) + ")");
           S.dnsUpstreams.push({
             id: "up-" + Date.now().toString(36),
-            name: (body.name || body.addr).trim(),
-            addr: body.addr.trim(),
-            proto: body.proto || (body.addr.startsWith("https://") ? "doh" : "dot"),
-            on: true, ok: true, ms: 12
+            name: nm,
+            addr,
+            address: addr,
+            proto: pr,
+            on: true, ok: true, state: "ok", ms: 12
           });
-          addLog("settings", "Added DNS upstream " + body.addr);
+          addLog("settings", "Added DNS upstream " + nm);
         } else if (act === "upstream_remove" && body.id) {
           S.dnsUpstreams = S.dnsUpstreams.filter((x) => x.id !== body.id);
           addLog("settings", "Removed DNS upstream " + body.id);
@@ -2662,7 +2816,8 @@
         json: {
           status: buildStatus(),
           installed: DEMO_VERSION, current: DEMO_VERSION, latest: DEMO_VERSION,
-          available: false, checked_at: now(),
+          available: false, checked_at: now() - 420, last_checked: now() - 420,
+          published_at: "2026-12-20T18:30:00Z",
           notes: "You are running the latest FoilGateway v3.0.1 release."
         }
       };
