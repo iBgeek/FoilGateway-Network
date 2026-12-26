@@ -2004,7 +2004,7 @@
         emitSse("status", buildStatus());
       }
       const leases = S.devices.map((d) => ({
-        mac: d.mac, ip: d.ip, hostname: d.hostname, label: d.name,
+        mac: d.mac, ip: d.ip, name: d.name, hostname: d.hostname, label: d.name,
         expires: now() + S.dhcpCfg.lease_secs / 2,
         reserved: !!d.reserved, static: !!d.reserved
       }));
