@@ -3,15 +3,26 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Interactive Demo — FoilGateway Network v3.0.1</title>
-<meta name="description" content="Click through the real FoilGateway Network v3.0.1 interface in your browser: First Setup wizard, Firewall Bridge, Built-in DNS, Router/DHCP/VLANs, WireGuard VPN, and SQM.">
+<meta name="color-scheme" content="dark light">
+<title>FoilGateway — Interactive Live Demo</title>
+<script>
+// Ensure trailing slash on /demo/ and lock <base> so ./s/* assets (icon.svg, help, manual) never break on nested SPA routes
+if (!location.pathname.endsWith("/") && !location.pathname.endsWith(".html")) {
+  location.replace(location.pathname + "/" + location.search + location.hash);
+} else {
+  var baseDir = location.pathname.replace(/[^/]*$/, "");
+  var b = document.createElement("base");
+  b.href = location.origin + baseDir;
+  document.head.appendChild(b);
+}
+</script>
 <link rel="icon" type="image/svg+xml" href="./s/icon.svg">
 <link rel="stylesheet" href="./s/style.css">
 </head>
 <body data-page="dashboard">
 <div id="app"></div>
 <script src="./demo-shim.js"></script>
-<script src="./s/land.js" defer></script>
-<script src="./s/app.js" defer></script>
+<script src="./s/land.js"></script>
+<script src="./s/app.js"></script>
 </body>
 </html>

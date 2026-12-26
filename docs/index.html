@@ -332,6 +332,24 @@ footer {
           <p>Blink the physical port LEDs to confirm WAN vs. LAN, add a safety computer IP, and apply. If your browser loses reachability, it undoes itself automatically.</p>
         </div>
       </div>
+      <div class="why-foil" style="margin-top:26px;">
+        <h3 style="margin:0 0 8px;font-size:1.08rem;">New to Linux? Start here (takes ~15 minutes)</h3>
+        <p style="margin:0 0 10px;color:var(--muted);">
+          You can run FoilGateway on <strong>any modern Linux distribution</strong> you prefer, as long as it uses <code>systemd</code> and a standard Linux kernel with traffic-shaping support (so FoilGateway's built-in lag and bufferbloat protection works out of the box).
+        </p>
+        <p style="margin:0 0 12px;color:var(--muted);">
+          If you have never installed Linux before, we recommend <strong>Debian 12 (Bookworm)</strong> or <strong>Ubuntu 24.04 LTS</strong>—both are free, rock-solid, lightweight, include full traffic-shaping support, and walk you through setup with a point-and-click installer:
+        </p>
+        <ol style="margin:0 0 12px 18px;padding:0;color:var(--muted);display:grid;gap:8px;">
+          <li><strong>Download a free Linux installer:</strong> grab <a href="https://www.debian.org/download" target="_blank" rel="noopener">Debian 12</a> (lightest, very reliable) or <a href="https://ubuntu.com/download/desktop" target="_blank" rel="noopener">Ubuntu 24.04 LTS</a> (easiest desktop look) on another computer.</li>
+          <li><strong>Put it on a USB stick:</strong> use <a href="https://rufus.ie/" target="_blank" rel="noopener">Rufus</a> (Windows) or <a href="https://etcher.balena.io/" target="_blank" rel="noopener">balenaEtcher</a> (Mac/Windows) to write the file to any 8 GB+ USB flash drive.</li>
+          <li><strong>Boot your 2-port mini PC from USB &amp; follow the graphical prompts:</strong> during setup, check <strong>Install OpenSSH Server</strong> (so you can manage it remotely later) and pick a lightweight desktop (like XFCE on Debian) if you want a screen and mouse to start with.</li>
+          <li><strong>Open Terminal and paste the one-line command above:</strong> once it finishes, unplug the monitor if you like—everything from that point on happens in your web browser.</li>
+        </ol>
+        <p style="margin:0;color:var(--muted);">
+          Stuck on a step or wondering if your mini PC will work? Ask in <a href="https://github.com/iBgeek/FoilGateway-Network/discussions" target="_blank" rel="noopener">GitHub Discussions (Support &amp; Q&amp;A)</a>.
+        </p>
+      </div>
     </div>
   </section>
 
@@ -357,6 +375,7 @@ footer {
       <div>
         <a href="./demo/">Interactive Demo</a> &middot;
         <a href="https://github.com/iBgeek/FoilGateway-Network" target="_blank" rel="noopener">Source on GitHub</a> &middot;
+        <a href="https://github.com/iBgeek/FoilGateway-Network/discussions" target="_blank" rel="noopener">Support &amp; Discussions</a> &middot;
         <a href="https://github.com/iBgeek/FoilGateway-Network/releases/latest" target="_blank" rel="noopener">Latest Release</a>
       </div>
     </div>

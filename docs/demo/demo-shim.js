@@ -1,1020 +1,1683 @@
+/* FoilGateway Interactive Browser Demo Shim
+ * Real FoilGateway v3.0.1 UI backed by a full in-browser mock API & live traffic simulator.
+ * Zero network traffic leaves the browser. All changes stay in memory and reset on reload.
+ */
 (function () {
   "use strict";
 
-  const NOW = () => Math.floor(Date.now() / 1000);
-  const START_TS = NOW();
+  const DEMO_VERSION = "3.0.1";
+  const START_TS = Math.floor(Date.now() / 1000);
+  const now = () => Math.floor(Date.now() / 1000);
 
-  // Virtual hash-based router so GitHub Pages /demo/ never 404s
-  function parseVirtual(raw) {
-    let s = raw || "";
-    if (s.startsWith("#")) s = s.slice(1);
-    if (!s.startsWith("/")) s = "/" + s;
-    const qIdx = s.indexOf("?");
-    const p = (qIdx >= 0 ? s.slice(0, qIdx) : s).replace(/\/+$/, "") || "/";
-    const qs = qIdx >= 0 ? s.slice(qIdx) : "";
-    return { path: p, search: qs, full: p + qs };
-  }
+  // ---------- URL & Demo Mode ----------
+  const params = new URLSearchParams(window.location.search);
+  const INITIAL_MODE = params.get("mode") || "router_switch"; // setup | router_switch | internet_switch | router_wifi | modem_router
 
-  // Initial mode from URL query (?mode=setup|bridge|bridge-dns|router|allinone)
-  const initQP = new URLSearchParams(location.search);
-  const initMode = (initQP.get("mode") || "allinone").toLowerCase();
-
-  let currentVirtual = parseVirtual(location.hash || (initMode === "setup" ? "#/setup" : "#/"));
-  if (!location.hash) {
-    history.replaceState(null, "", location.pathname + location.search + "#" + currentVirtual.full);
-  }
-
-  window.__demoPath = () => parseVirtual(location.hash || "#/").path;
-  window.__demoFull = () => parseVirtual(location.hash || "#/").full;
-  window.__demoPush = (url, push) => {
-    const v = parseVirtual(url);
-    currentVirtual = v;
-    const target = location.pathname + location.search + "#" + v.full;
-    if (push) history.pushState(null, "", target);
-    else history.replaceState(null, "", target);
-    updateDemoBar();
-  };
-  window.__demoReplace = (url) => {
-    const v = parseVirtual(url);
-    currentVirtual = v;
-    history.replaceState(null, "", location.pathname + location.search + "#" + v.full);
-    updateDemoBar();
+  const MODES = {
+    setup:           { label: "First Setup Wizard",       placement: "router_switch",   router_on: false, dns_on: false, setup: true },
+    router_switch:   { label: "Between Router & Switch",  placement: "router_switch",   router_on: false, dns_on: true,  setup: false },
+    internet_switch: { label: "Full Router (Internet)",   placement: "internet_switch", router_on: true,  dns_on: true,  setup: false },
+    router_wifi:     { label: "Behind ISP Router + Wi-Fi",placement: "router_wifi",     router_on: true,  dns_on: true,  setup: false },
+    modem_router:    { label: "Between Modem & Router",   placement: "modem_router",    router_on: false, dns_on: true,  setup: false },
   };
 
-  function demoPageForPath(p) {
-    if (p === "/" || p === "/health") return "dashboard";
-    if (p === "/devices" || p === "/troubleshoot") return "devices";
-    if (p === "/firewall" || p.startsWith("/firewall/")) return "firewall";
-    if (p === "/router" || p.startsWith("/router/")) return "router";
-    if (p === "/dns" || p.startsWith("/dns/")) return "dns";
-    if (p === "/ports") return "ports";
-    if (p === "/log") return "log";
-    if (p === "/settings" || p.startsWith("/settings/") || p === "/updates") return "settings";
-    if (p === "/login") return "login";
-    if (p === "/setup") return "setup";
-    return "dashboard";
+  const TIMEZONES = [
+    "America/Los_Angeles", "America/Denver", "America/Chicago", "America/New_York",
+    "America/Anchorage", "Pacific/Honolulu", "America/Toronto", "America/Vancouver",
+    "UTC", "Europe/London", "Europe/Dublin", "Europe/Paris", "Europe/Berlin",
+    "Europe/Amsterdam", "Europe/Stockholm", "Asia/Tokyo", "Asia/Singapore",
+    "Australia/Sydney", "Pacific/Auckland"
+  ];
+
+  const ALL_COUNTRIES = {
+    US: "United States", CA: "Canada", GB: "United Kingdom", DE: "Germany",
+    NL: "Netherlands", FR: "France", IE: "Ireland", SE: "Sweden", CH: "Switzerland",
+    NO: "Norway", FI: "Finland", ES: "Spain", IT: "Italy", PL: "Poland",
+    JP: "Japan", SG: "Singapore", KR: "South Korea", AU: "Australia", NZ: "New Zealand",
+    BR: "Brazil", MX: "Mexico", IN: "India", TW: "Taiwan", HK: "Hong Kong",
+    RU: "Russia", CN: "China", KP: "North Korea", IR: "Iran", BY: "Belarus",
+    UA: "Ukraine", RO: "Romania", BG: "Bulgaria", TR: "Turkey", ZA: "South Africa",
+    AE: "United Arab Emirates", IL: "Israel", AT: "Austria", BE: "Belgium",
+    DK: "Denmark", CZ: "Czechia", PT: "Portugal", GR: "Greece", AR: "Argentina"
+  };
+
+  const API_PERMS = [
+    { id: "status", group: "View", label: "Dashboard and status" },
+    { id: "devices", group: "View", label: "Device list and details" },
+    { id: "alerts", group: "View", label: "Alerts, Audit, and Troubleshooter" },
+    { id: "firewall_view", group: "View", label: "Firewall rules and ports" },
+    { id: "log", group: "View", label: "Capture Log" },
+    { id: "speed_view", group: "View", label: "Speed test history" },
+    { id: "updates_view", group: "View", label: "Software updates" },
+    { id: "device_actions", group: "Act", label: "Block, allow, and rename devices" },
+    { id: "block_list", group: "Act", label: "Edit Black list" },
+    { id: "allow_list", group: "Act", label: "Edit White list and allow findings" },
+    { id: "handle_alerts", group: "Act", label: "Clear alerts and mark ports seen" },
+    { id: "speed_run", group: "Act", label: "Run speed tests" },
+    { id: "updates_check", group: "Act", label: "Check for updates" }
+  ];
+
+  const API_ROUTES = [
+    { method: "GET",  path: "/api/me",                needs: "any",            what: "Who the key or session belongs to, and what it may do." },
+    { method: "GET",  path: "/api/reference",         needs: "any",            what: "This list." },
+    { method: "POST", path: "/api/confirm",           needs: "any",            what: "Keep the change just made before the automatic undo timer runs out." },
+    { method: "GET",  path: "/api/status",            needs: "any",            what: "Traffic path, mode, links, safety, and dashboard summary numbers." },
+    { method: "GET",  path: "/api/dashboard",         needs: "status",         what: "Everything on the dashboard, including live connections, map, and alerts." },
+    { method: "GET",  path: "/api/devices",           needs: "devices",        what: "Every device on the network, new and waiting devices included." },
+    { method: "GET",  path: "/api/troubleshoot",      needs: "alerts",         what: "What stopped a device's connections. Add ?mac=." },
+    { method: "GET",  path: "/api/audit",             needs: "alerts",         what: "Connections Audit mode would have blocked." },
+    { method: "GET",  path: "/api/firewall",          needs: "firewall_view",  what: "Firewall mode, presets, lists, hardening toggles, and rules." },
+    { method: "GET",  path: "/api/firewall/telemetry",needs: "firewall_view",  what: "Recently blocked telemetry: device, name, address, list, and why." },
+    { method: "GET",  path: "/api/ports",             needs: "firewall_view",  what: "Open and watched ports (global or ?tab=devices)." },
+    { method: "GET",  path: "/api/log",               needs: "log",            what: "Capture Log lines. Takes kind, q, since, sort, offset, and limit." },
+    { method: "GET",  path: "/api/log.txt",           needs: "log",            what: "The Capture Log as a plain text file." },
+    { method: "GET",  path: "/api/speed-test",        needs: "speed_view",     what: "The last speed test results." },
+    { method: "GET",  path: "/api/updates",           needs: "updates_view",   what: "The installed version and whether a newer release is out." },
+    { method: "POST", path: "/api/device",            needs: "device_actions", what: "Block, allow, rename, or mark a device seen." },
+    { method: "POST", path: "/api/list",              needs: "block_list",     what: "Add or remove a Black list or White list entry." },
+    { method: "POST", path: "/api/allow",             needs: "allow_list",     what: "Allow something the Troubleshooter found." },
+    { method: "POST", path: "/api/alert",             needs: "handle_alerts",  what: "Mark one alert, device, block, or audit line handled." },
+    { method: "POST", path: "/api/alerts/clear",      needs: "handle_alerts",  what: "Mark several dashboard alerts handled at once." },
+    { method: "POST", path: "/api/audit",             needs: "handle_alerts",  what: "Mark an audit finding handled." },
+    { method: "POST", path: "/api/ports",             needs: "handle_alerts",  what: "Change a port rule or mark a port as seen." },
+    { method: "POST", path: "/api/speed-test",        needs: "speed_run",      what: "Run or cancel a speed test." },
+    { method: "POST", path: "/api/updates/check",     needs: "updates_check",  what: "Ask GitHub for the latest release now." }
+  ];
+
+  const NOTIFY_EVENTS = [
+    { id: "new_device", title: "New device joined the network" },
+    { id: "threat_block", title: "Threat feed blocked a connection" },
+    { id: "alert", title: "Suspicious activity alert" },
+    { id: "wan_change", title: "Internet link went down or failed over" },
+    { id: "update", title: "New FoilGateway update available" }
+  ];
+
+  const FLOW_POOL_ALLOWED = [
+    { cc: "US", city: "Seattle",     lat: 47.61, lon: -122.33, remote: "140.82.114.4",   host: "github.com",             proto: "tcp", port: 443, devIdx: 0 },
+    { cc: "US", city: "San Jose",    lat: 37.33, lon: -121.89, remote: "17.253.144.10",  host: "icloud.com",             proto: "tcp", port: 443, devIdx: 1 },
+    { cc: "US", city: "Ashburn",     lat: 39.04, lon: -77.49,  remote: "52.94.236.248",  host: "api.netflix.com",        proto: "tcp", port: 443, devIdx: 5 },
+    { cc: "US", city: "Los Angeles", lat: 34.05, lon: -118.24, remote: "142.250.191.46", host: "youtube.com",            proto: "udp", port: 443, devIdx: 0 },
+    { cc: "GB", city: "London",      lat: 51.51, lon: -0.13,   remote: "151.101.0.81",   host: "bbc.co.uk",              proto: "tcp", port: 443, devIdx: 1 },
+    { cc: "DE", city: "Frankfurt",   lat: 50.11, lon: 8.68,    remote: "185.199.108.153",host: "releases.ubuntu.com",    proto: "tcp", port: 443, devIdx: 2 },
+    { cc: "NL", city: "Amsterdam",   lat: 52.37, lon: 4.90,    remote: "95.211.219.66",  host: "cdn.home-assistant.io",  proto: "tcp", port: 443, devIdx: 3 },
+    { cc: "IE", city: "Dublin",      lat: 53.35, lon: -6.26,   remote: "54.76.112.19",   host: "updates.synology.com",   proto: "tcp", port: 443, devIdx: 2 },
+    { cc: "JP", city: "Tokyo",       lat: 35.68, lon: 139.69,  remote: "103.245.222.133",host: "store.steampowered.com", proto: "tcp", port: 443, devIdx: 0 },
+    { cc: "SG", city: "Singapore",   lat: 1.35,  lon: 103.82,  remote: "13.228.54.11",   host: "registry.npmjs.org",     proto: "tcp", port: 443, devIdx: 0 },
+    { cc: "CA", city: "Toronto",     lat: 43.65, lon: -79.38,  remote: "23.227.38.65",   host: "cdn.shopify.com",        proto: "tcp", port: 443, devIdx: 1 },
+    { cc: "AU", city: "Sydney",      lat: -33.87,lon: 151.21,  remote: "104.18.26.120",  host: "cloudflare-dns.com",     proto: "tcp", port: 853, devIdx: 3 }
+  ];
+
+  const FLOW_POOL_BLOCKED = [
+    { cc: "RU", city: "Moscow",      lat: 55.75, lon: 37.62,   remote: "91.214.124.88",  host: "91.214.124.88",                  proto: "tcp", port: 23,   devIdx: 6, reason: "geo",       list: "Geo-Block (RU)" },
+    { cc: "CN", city: "Shenzhen",    lat: 22.54, lon: 114.05,  remote: "47.88.59.142",   host: "cloud-telemetry.reolink-cn.net", proto: "tcp", port: 443,  devIdx: 6, reason: "telemetry", list: "IoT Telemetry" },
+    { cc: "US", city: "Oregon",      lat: 45.52, lon: -122.68, remote: "54.187.211.90",  host: "acr.samsungcloudsolution.com",   proto: "tcp", port: 443,  devIdx: 4, reason: "telemetry", list: "Smart TV Telemetry" },
+    { cc: "US", city: "Virginia",    lat: 38.95, lon: -77.45,  remote: "52.201.44.18",   host: "logs.netflix.com",               proto: "tcp", port: 443,  devIdx: 5, reason: "telemetry", list: "Streaming Telemetry" },
+    { cc: "NL", city: "Amsterdam",   lat: 52.37, lon: 4.90,    remote: "185.220.101.42", host: "185.220.101.42",                 proto: "tcp", port: 4444, devIdx: 7, reason: "threat",    list: "Spamhaus DROP" },
+    { cc: "KR", city: "Seoul",       lat: 37.56, lon: 126.97,  remote: "211.45.27.19",   host: "osb-kr.samsungqbe.com",          proto: "tcp", port: 443,  devIdx: 4, reason: "telemetry", list: "Smart TV Telemetry" },
+    { cc: "DE", city: "Nuremberg",   lat: 49.45, lon: 11.08,   remote: "194.26.135.72",  host: "194.26.135.72",                  proto: "tcp", port: 3389, devIdx: 2, reason: "threat",    list: "Emerging Threats" },
+    { cc: "US", city: "California",  lat: 37.38, lon: -122.08, remote: "172.217.14.110", host: "doubleclick.net",                proto: "tcp", port: 443,  devIdx: 1, reason: "dns",       list: "HaGeZi Multi Pro" }
+  ];
+
+  const DNS_SIM_POOL = [
+    { q: "api.github.com",                 qtype: "A",    action: "allowed", answer: "140.82.114.6",  ms: 11, devIdx: 0 },
+    { q: "acr.samsungcloudsolution.com",   qtype: "A",    action: "blocked", answer: "0.0.0.0",       ms: 1,  devIdx: 4, list: "Smart TV Telemetry" },
+    { q: "metrics.icloud.com",             qtype: "HTTPS",action: "blocked", answer: "0.0.0.0",       ms: 1,  devIdx: 1, list: "HaGeZi Multi Pro" },
+    { q: "nas.home.lan",                   qtype: "A",    action: "local",   answer: "192.168.10.20", ms: 0,  devIdx: 0 },
+    { q: "ha.home.lan",                    qtype: "A",    action: "local",   answer: "192.168.10.25", ms: 0,  devIdx: 1 },
+    { q: "doubleclick.net",                qtype: "A",    action: "blocked", answer: "0.0.0.0",       ms: 1,  devIdx: 1, list: "OISD Big" },
+    { q: "youtubei.googleapis.com",        qtype: "A",    action: "cached",  answer: "142.250.72.206",ms: 0,  devIdx: 5 },
+    { q: "log-ingestion.tiktokv.com",      qtype: "A",    action: "blocked", answer: "0.0.0.0",       ms: 1,  devIdx: 8, list: "HaGeZi Multi Pro" },
+    { q: "updates.synology.com",           qtype: "A",    action: "allowed", answer: "54.76.112.19",  ms: 16, devIdx: 2 },
+    { q: "pixel.advertising.com",          qtype: "A",    action: "blocked", answer: "0.0.0.0",       ms: 1,  devIdx: 4, list: "OISD Big" },
+    { q: "api.home-assistant.io",          qtype: "A",    action: "cached",  answer: "104.26.5.238",  ms: 0,  devIdx: 3 },
+    { q: "p2p-cn.reolink.com",             qtype: "A",    action: "blocked", answer: "0.0.0.0",       ms: 1,  devIdx: 6, list: "IoT Telemetry" }
+  ];
+
+  // ---------- Demo Explanation Toast / Modal ----------
+  function showDemoNotice(title, why, realWorld) {
+    let el = document.getElementById("fg-demo-modal");
+    if (el) el.remove();
+    el = document.createElement("div");
+    el.id = "fg-demo-modal";
+    el.innerHTML =
+      '<div class="fg-dm-card">' +
+        '<div class="fg-dm-head"><strong>' + escHtml(title) + '</strong><button type="button" class="fg-dm-x" aria-label="Close">✕</button></div>' +
+        '<p class="fg-dm-why"><b>Why this is simulated in the browser demo:</b> ' + escHtml(why) + '</p>' +
+        '<p class="fg-dm-real"><b>On a real FoilGateway box:</b> ' + escHtml(realWorld) + '</p>' +
+        '<div class="fg-dm-foot"><button type="button" class="fg-dm-ok">Got it</button></div>' +
+      '</div>';
+    el.addEventListener("click", (e) => {
+      if (e.target === el || e.target.classList.contains("fg-dm-x") || e.target.classList.contains("fg-dm-ok")) el.remove();
+    });
+    document.body.appendChild(el);
   }
-  if (document.body) document.body.dataset.page = demoPageForPath(window.__demoPath());
+  function escHtml(s) {
+    return String(s || "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  }
 
+  // ---------- Mutable In-Memory Demo State ----------
+  function makeInitialState(modeKey) {
+    const m = MODES[modeKey] || MODES.router_switch;
+    const t = now();
+    const devices = [
+      { mac: "a4:83:e7:21:0c:11", name: "Tony's Workstation", hostname: "workstation", ip: "192.168.10.10", vendor: "Apple",         policy: "trusted", telemetry: true,  telemetry_off: false, telemetry_mode: "on",  first_seen: t - 86400 * 42, last_seen: t - 2,    new: false, up_rate: 1420000, down_rate: 9850000,  up: 1820000000, down: 14600000000, online: true,  audit_until: 0, auditing: false, telemetry_blocked_count: 14, vlan: 1,  allow: [], deny: [] },
+      { mac: "f0:18:98:4b:92:02", name: "iPhone 16 Pro",      hostname: "iphone",      ip: "192.168.10.14", vendor: "Apple",         policy: "normal",  telemetry: true,  telemetry_off: false, telemetry_mode: "on",  first_seen: t - 86400 * 31, last_seen: t - 4,    new: false, up_rate: 310000,  down_rate: 2450000,  up: 410000000,  down: 3800000000,  online: true,  audit_until: 0, auditing: false, telemetry_blocked_count: 38, vlan: 1,  allow: [], deny: [] },
+      { mac: "00:11:32:9e:44:7c", name: "Synology NAS",       hostname: "nas",         ip: "192.168.10.20", vendor: "Synology",      policy: "trusted", telemetry: true,  telemetry_off: false, telemetry_mode: "on",  first_seen: t - 86400 * 90, last_seen: t - 1,    new: false, up_rate: 5200000, down_rate: 1920000,  up: 9400000000, down: 6100000000,  online: true,  audit_until: 0, auditing: false, telemetry_blocked_count: 6,  vlan: 1,  allow: ["updates.synology.com"], deny: [] },
+      { mac: "dc:a6:32:77:10:a9", name: "Home Assistant",     hostname: "ha",          ip: "192.168.10.25", vendor: "Raspberry Pi",  policy: "trusted", telemetry: true,  telemetry_off: false, telemetry_mode: "on",  first_seen: t - 86400 * 64, last_seen: t - 1,    new: false, up_rate: 185000,  down_rate: 420000,   up: 290000000,  down: 810000000,   online: true,  audit_until: 0, auditing: false, telemetry_blocked_count: 2,  vlan: 20, allow: [], deny: [] },
+      { mac: "64:16:66:c1:88:3f", name: "Living Room TV",     hostname: "samsung-tv",  ip: "192.168.20.41", vendor: "Samsung",       policy: "normal",  telemetry: true,  telemetry_off: false, telemetry_mode: "on",  first_seen: t - 86400 * 50, last_seen: t - 6,    new: false, up_rate: 240000,  down_rate: 16400000, up: 120000000,  down: 22400000000, online: true,  audit_until: t + 1800, auditing: true, telemetry_blocked_count: 412, vlan: 20, allow: [], deny: ["acr.samsungcloudsolution.com"] },
+      { mac: "b8:27:eb:19:55:2d", name: "Apple TV 4K",        hostname: "apple-tv",    ip: "192.168.10.42", vendor: "Apple",         policy: "normal",  telemetry: true,  telemetry_off: false, telemetry_mode: "on",  first_seen: t - 86400 * 28, last_seen: t - 3,    new: false, up_rate: 390000,  down_rate: 11200000, up: 240000000,  down: 19100000000, online: true,  audit_until: 0, auditing: false, telemetry_blocked_count: 27, vlan: 1,  allow: [], deny: [] },
+      { mac: "ec:71:db:04:7a:51", name: "Front Porch Camera", hostname: "cam-porch",   ip: "192.168.20.61", vendor: "Reolink",       policy: "lan",     telemetry: true,  telemetry_off: false, telemetry_mode: "on",  first_seen: t - 86400 * 19, last_seen: t - 2,    new: false, up_rate: 2650000, down_rate: 95000,    up: 8100000000, down: 95000000,    online: true,  audit_until: 0, auditing: false, telemetry_blocked_count: 289, vlan: 20, allow: [], deny: [] },
+      { mac: "38:f7:3d:92:11:e0", name: "Smart Thermostat",   hostname: "thermostat",  ip: "192.168.20.62", vendor: "Ecobee",        policy: "normal",  telemetry: true,  telemetry_off: false, telemetry_mode: "on",  first_seen: t - 86400 * 25, last_seen: t - 18,   new: false, up_rate: 18000,   down_rate: 24000,    up: 14000000,   down: 19000000,    online: true,  audit_until: 0, auditing: false, telemetry_blocked_count: 19, vlan: 20, allow: [], deny: [] },
+      { mac: "7c:2e:bd:63:40:98", name: "Guest Tablet",       hostname: "ipad-guest",  ip: "192.168.30.18", vendor: "Apple",         policy: "normal",  telemetry: true,  telemetry_off: false, telemetry_mode: "on",  first_seen: t - 600,        last_seen: t - 9,    new: true,  up_rate: 145000,  down_rate: 3100000,  up: 11000000,   down: 142000000,   online: true,  audit_until: 0, auditing: false, telemetry_blocked_count: 9,  vlan: 30, allow: [], deny: [] },
+      { mac: "24:0a:c4:8f:12:bb", name: "Garage Door Sensor", hostname: "esp32-garage",ip: "192.168.20.77", vendor: "Espressif",     policy: "lan",     telemetry: true,  telemetry_off: false, telemetry_mode: "on",  first_seen: t - 86400 * 14, last_seen: t - 42,   new: false, up_rate: 4200,    down_rate: 3100,     up: 4200000,    down: 3100000,     online: true,  audit_until: 0, auditing: false, telemetry_blocked_count: 4,  vlan: 20, allow: [], deny: [] }
+    ];
 
-  // Seeded realistic FoilGateway v3.0.1 state
-  function makeInitialState(modePreset) {
-    const routerOn = modePreset === "router" || modePreset === "allinone";
-    const dnsOn = modePreset === "bridge-dns" || modePreset === "allinone";
-    const isSetup = modePreset === "setup";
-    const t = NOW();
-
-    return {
-      modePreset: isSetup ? "allinone" : modePreset,
-      configured: !isSetup,
+    const state = {
+      modeKey: modeKey in MODES ? modeKey : "router_switch",
+      loggedIn: !m.setup,
+      setupMode: m.setup,
+      setupDone: !m.setup,
       user: "tony",
       role: "admin",
-      hostname: "foilgateway",
-      admin_port: 8443,
-      version: "3.0.1",
-      uptime_base: 4 * 86400 + 11 * 3600 + 22 * 60,
-      wan_iface: "eth0",
-      lan_iface: "eth1",
-      opt_iface: "eth2",
-      blinking: null,
+      layout: "v3",
+      theme: "dark",
+      timezone: "America/Los_Angeles",
+      placement: m.placement,
+      router_on: m.router_on,
+      dns_on: m.dns_on,
       fw_mode: "normal",
-      preset: "normal",
-      telemetry_all: true,
+      preset: "balanced",
       threats: true,
-      strict_outbound: false,
+      telemetry_all: true,
       block_ipv6: false,
       block_vpn: false,
       block_dot: true,
-      white_expiry: 0,
-      dns_proxy: dnsOn,
+      dns_proxy: true,
       sticky_identity: true,
       deep_detect: true,
       peer_filter: false,
-      l2_block: [],
+      l2_block: ["lldp", "cdp"],
       new_devices: "normal",
       countries: ["RU", "KP", "IR"],
-      white: ["github.com", "home-assistant.io"],
-      black: ["doubleclick.net", "telemetry.smarttv.example"],
+      white: ["updates.synology.com", "api.github.com"],
+      black: ["ads.samsung.com", "metrics.reolink.cn"],
+      white_expiry: 0,
+      admin_from: "both",
+      ssh_from: "lan",
+      blocked_today: 1842,
+      telemetry_today: 820,
+      dns_queries_today: 24918,
+      dns_blocked_today: 4112,
+      dns_cached_today: 11280,
+      wan_down_bps: 42800000,
+      wan_up_bps: 10900000,
+      simTick: 0,
+      nextLogId: 500,
+      nextAlertId: 200,
+      devices,
+
       alerts: [
         {
-          id: "al-1",
-          ts: t - 420,
-          level: "warn",
-          kind: "telemetry",
-          title: "Smart TV tried calling home 48 times",
-          detail: "Living Room LG OLED (44:1c:a8:11:20:04) hit blocked telemetry domains — blocked automatically.",
-          mac: "44:1c:a8:11:20:04",
-          link: "/devices",
+          id: 101, ts: t - 240, kind: "alert",
+          device: "64:16:66:c1:88:3f", label: "Living Room TV",
+          guess: "Likely a Samsung device",
+          text: "Living Room TV tried to reach acr.samsungcloudsolution.com 412 times in 24h (blocked by Smart TV Telemetry).",
+          detail: "Automatic Content Recognition telemetry blocked cleanly.",
+          handled: false
         },
         {
-          id: "al-2",
-          ts: t - 1800,
-          level: "info",
-          kind: "new_device",
-          title: "New device joined Guest Wi-Fi",
-          detail: "Guest iPad (a2:4f:19:88:3c:10) assigned 192.168.30.14 on VLAN 30 (isolated from Main LAN).",
-          mac: "a2:4f:19:88:3c:10",
-          link: "/devices",
+          id: 102, ts: t - 580, kind: "device",
+          device: "7c:2e:bd:63:40:98", label: "Guest Tablet",
+          guess: "Likely an Apple device",
+          text: "New device Guest Tablet (192.168.30.18) joined VLAN 30.",
+          detail: "Assigned Guest policy automatically.",
+          handled: false
         },
+        {
+          id: 103, ts: t - 1140, kind: "alert",
+          device: "ec:71:db:04:7a:51", label: "Front Porch Camera",
+          guess: "Likely a Reolink device",
+          text: "Front Porch Camera attempted an outbound connection to Shenzhen (47.88.59.142:443) — blocked by Local-Only policy.",
+          detail: "Camera remains reachable on LAN for Home Assistant and NVR.",
+          handled: false
+        }
       ],
-      devices: [
-        { mac: "d8:5e:d3:9a:11:01", ip: "192.168.10.10", name: "Work MacBook Pro", vendor: "Apple, Inc.", kind: "laptop", policy: "trusted", telemetry: false, online: true, last_seen: t - 4, rx_bps: 1420000, tx_bps: 310000, rx_bytes: 18420000000, tx_bytes: 4210000000, blocked: 2, allowed: 18420, vlan: 1, allow: [], deny: [], note: "Admin workstation" },
-        { mac: "74:56:3c:42:08:99", ip: "192.168.10.15", name: "Gaming PC", vendor: "ASUS", kind: "desktop", policy: "normal", telemetry: true, online: true, last_seen: t - 2, rx_bps: 3840000, tx_bps: 640000, rx_bytes: 94100000000, tx_bytes: 9120000000, blocked: 19, allowed: 41200, vlan: 1, allow: ["steampowered.com"], deny: [], note: "" },
-        { mac: "b8:27:eb:61:44:20", ip: "192.168.10.20", name: "Home Assistant", vendor: "Raspberry Pi", kind: "server", policy: "trusted", telemetry: false, online: true, last_seen: t - 1, rx_bps: 92000, tx_bps: 48000, rx_bytes: 3120000000, tx_bytes: 1420000000, blocked: 0, allowed: 9810, vlan: 1, allow: [], deny: [], note: "Local automation hub" },
-        { mac: "00:11:32:aa:77:05", ip: "192.168.10.25", name: "Synology NAS", vendor: "Synology Inc.", kind: "nas", policy: "lan_only", telemetry: true, online: true, last_seen: t - 8, rx_bps: 610000, tx_bps: 1120000, rx_bytes: 42000000000, tx_bytes: 68000000000, blocked: 14, allowed: 220, vlan: 1, allow: [], deny: [], note: "LAN-only backups" },
-        { mac: "44:1c:a8:11:20:04", ip: "192.168.20.11", name: "Living Room LG OLED", vendor: "LG Electronics", kind: "tv", policy: "normal", telemetry: true, online: true, last_seen: t - 3, rx_bps: 18500000, tx_bps: 120000, rx_bytes: 128000000000, tx_bytes: 820000000, blocked: 312, allowed: 8410, vlan: 20, allow: [], deny: ["lgad.cjpowercast.com"], note: "IoT VLAN" },
-        { mac: "ec:71:db:05:91:c2", ip: "192.168.20.22", name: "Front Porch Camera", vendor: "Reolink", kind: "camera", policy: "lan_only", telemetry: true, online: true, last_seen: t - 1, rx_bps: 42000, tx_bps: 4100000, rx_bytes: 910000000, tx_bytes: 51000000000, blocked: 89, allowed: 0, vlan: 20, allow: [], deny: [], note: "No cloud access" },
-        { mac: "f0:18:98:7c:33:b1", ip: "192.168.10.31", name: "Tony's iPhone", vendor: "Apple, Inc.", kind: "phone", policy: "trusted", telemetry: true, online: true, last_seen: t - 6, rx_bps: 420000, tx_bps: 88000, rx_bytes: 6400000000, tx_bytes: 1200000000, blocked: 41, allowed: 11200, vlan: 1, allow: [], deny: [], note: "" },
-        { mac: "a2:4f:19:88:3c:10", ip: "192.168.30.14", name: "Guest iPad", vendor: "Apple, Inc.", kind: "tablet", policy: "normal", telemetry: true, online: true, last_seen: t - 15, rx_bps: 810000, tx_bps: 95000, rx_bytes: 1900000000, tx_bytes: 240000000, blocked: 27, allowed: 2340, vlan: 30, allow: [], deny: [], note: "Guest VLAN" },
+
+      ports: [
+        { proto: "tcp", port: 443,   label: "TCP 443",   name: "HTTPS",       risk: "low",    choice: "default",   set: false, custom: false, group: false, new: false, direction: "out", hits: 14820, last_seen: t - 2,   from: "192.168.10.10", overrides: 0, own_devices: [] },
+        { proto: "udp", port: 443,   label: "UDP 443",   name: "QUIC / HTTP3",risk: "low",    choice: "default",   set: false, custom: false, group: false, new: false, direction: "out", hits: 9310,  last_seen: t - 3,   from: "192.168.10.10", overrides: 0, own_devices: [] },
+        { proto: "tcp", port: 22,    label: "TCP 22",    name: "SSH",         risk: "medium", choice: "block_wan", set: true,  custom: false, group: false, new: false, direction: "both",hits: 14,    last_seen: t - 420, from: "192.168.10.10", overrides: 1, own_devices: [{ mac: "00:11:32:9e:44:7c", label: "Synology NAS", choice: "lan_only" }] },
+        { proto: "udp", port: 51820, label: "UDP 51820", name: "WireGuard",   risk: "low",    choice: "allow",     set: true,  custom: true,  group: false, new: false, direction: "in",  hits: 214,   last_seen: t - 15,  from: "172.58.19.44",  overrides: 1, own_devices: [{ mac: "00:11:32:9e:44:7c", label: "Synology NAS", choice: "allow" }] },
+        { proto: "tcp", port: 3389,  label: "TCP 3389",  name: "RDP",         risk: "high",   choice: "block_all", set: true,  custom: false, group: false, new: true,  direction: "in",  hits: 6,     last_seen: t - 890, from: "194.26.135.72", overrides: 0, own_devices: [] },
+        { proto: "tcp", port: 8123,  label: "TCP 8123",  name: "Home Assistant",risk:"low",   choice: "lan_only",  set: true,  custom: true,  group: false, new: false, direction: "in",  hits: 892,   last_seen: t - 5,   from: "192.168.10.14", overrides: 1, own_devices: [{ mac: "dc:a6:32:77:10:a9", label: "Home Assistant", choice: "lan_only" }] },
+        { proto: "tcp", port: 23,    label: "TCP 23",    name: "Telnet",      risk: "high",   choice: "block_all", set: true,  custom: false, group: false, new: false, direction: "in",  hits: 41,    last_seen: t - 180, from: "91.214.124.88", overrides: 0, own_devices: [] },
+        { proto: "tcp", port: 853,   label: "TCP 853",   name: "DNS over TLS",risk: "medium", choice: "block_wan", set: true,  custom: false, group: false, new: false, direction: "out", hits: 33,    last_seen: t - 95,  from: "64:16:66:c1:88:3f", overrides: 0, own_devices: [] }
       ],
-      modules: {
-        router: { on: routerOn, available: true, note: routerOn ? "Routing, NAT, DHCP, VLANs, WireGuard, SQM active" : "Transparent firewall bridge mode" },
-        dns: { on: dnsOn, available: true, note: dnsOn ? (routerOn ? "Handed out by DHCP + port 53 catch" : "Catching LAN port 53 transparently") : "DNS passthrough" },
-      },
-      router: {
-        on: routerOn,
-        wan: {
-          mode: "dhcp",
-          iface: "eth0",
-          ip: "98.142.64.21",
-          mask: "255.255.252.0",
-          gateway: "98.142.64.1",
-          dns: ["9.9.9.9", "1.1.1.1"],
-          link: "up",
-          speed: "2500Mb/s",
-          mtu: 1500,
-          ipv6_mode: "dhcpv6-pd",
-          ipv6_prefix: "2605:59c8:4120::/56",
-          pppoe_user: "",
-          static_ip: "",
-          static_gw: "",
-        },
-        multiwan: {
-          on: true,
-          mode: "failover",
-          primary: { iface: "eth0", label: "Starlink / Primary", state: "up", ip: "98.142.64.21", rtt_ms: 28, loss_pct: 0 },
-          backup: { iface: "eth2", label: "LTE Backup", state: "standby", ip: "172.20.10.2", rtt_ms: 54, loss_pct: 0 },
-          check_targets: ["1.1.1.1", "9.9.9.9"],
-          fail_after: 3,
-          recover_after: 5,
-        },
-        lan: { ip: "192.168.10.1", prefix: 24, iface: "eth1" },
-        dhcp: {
-          on: true,
-          start: "192.168.10.100",
-          end: "192.168.10.240",
-          lease_secs: 86400,
-          domain: "local",
-          reservations: [
-            { mac: "b8:27:eb:61:44:20", ip: "192.168.10.20", name: "homeassistant" },
-            { mac: "00:11:32:aa:77:05", ip: "192.168.10.25", name: "nas" },
-          ],
-        },
-        vlans: [
-          { id: 1, name: "Main LAN", subnet: "192.168.10.1/24", dhcp: true, isolate: false, devices: 5 },
-          { id: 20, name: "IoT Devices", subnet: "192.168.20.1/24", dhcp: true, isolate: true, devices: 2 },
-          { id: 30, name: "Guest Wi-Fi", subnet: "192.168.30.1/24", dhcp: true, isolate: true, devices: 1 },
-        ],
-        forwards: [
-          { id: "pf-1", name: "WireGuard VPN", proto: "udp", ext_port: 51820, int_ip: "192.168.10.1", int_port: 51820, on: true },
-          { id: "pf-2", name: "Home Assistant (TLS)", proto: "tcp", ext_port: 8123, int_ip: "192.168.10.20", int_port: 8123, on: false },
-        ],
-        vpn: {
-          on: true,
-          port: 51820,
-          subnet: "10.66.0.1/24",
-          endpoint: "vpn.ibgeek.me:51820",
-          pubkey: "fG3xK9mP2vQ8wR5tN1bL4cY7hJ0sD6aZ9eU2iO4pM3s=",
-          peers: [
-            { id: "wg-1", name: "Tony's iPhone (Road)", ip: "10.66.0.2/32", pubkey: "aB2cD3eF4gH5iJ6kL7mN8oP9qR0sT1uV2wX3yZ4aB5c=", last_handshake: t - 190, rx_bytes: 412000000, tx_bytes: 98000000, on: true, full_tunnel: true },
-            { id: "wg-2", name: "Travel Laptop", ip: "10.66.0.3/32", pubkey: "zY9xW8vU7tS6rQ5pO4nM3lK2jI1hG0fE9dC8bA7zY6x=", last_handshake: t - 86400 * 2, rx_bytes: 120000000, tx_bytes: 34000000, on: true, full_tunnel: false },
-          ],
-        },
-        qos: {
-          on: true,
-          algo: "cake",
-          down_mbps: 240,
-          up_mbps: 35,
-          overhead: 18,
-          ecn: true,
-          note: "CAKE SQM keeps video calls and gaming under 15ms jitter even under full download load.",
-        },
-      },
-      dns: {
-        on: dnsOn,
-        paused_until: 0,
-        via: routerOn ? "both" : "catch",
-        dnssec: true,
-        encrypted_only: true,
-        order: "parallel",
-        cache_on: true,
-        cache_size: 10000,
-        cache_count: 3428,
-        rate_on: true,
-        rate_limit: 120,
-        keep_days: 7,
-        rebind_protect: true,
-        rebind_ok: ["plex.direct"],
-        upstreams: [
-          { id: "up-1", name: "Quad9 (DoT)", address: "tls://dns.quad9.net", proto: "dot", on: true, state: "ok", ms: 16, since: t - 86400 * 4 },
-          { id: "up-2", name: "Cloudflare (DoH)", address: "https://cloudflare-dns.com/dns-query", proto: "doh", on: true, state: "ok", ms: 12, since: t - 86400 * 4 },
-          { id: "up-3", name: "Mullvad Adblock (DoT)", address: "tls://adblock.dns.mullvad.net", proto: "dot", on: false, state: "unchecked", ms: null, since: null },
-        ],
-        lists: [
-          { id: "hagezi-pro", name: "HaGeZi Multi PRO", category: "ads", on: true, domains: 194820, updated: t - 7200, ok: true, url: "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/domains/pro.txt" },
-          { id: "oisd-small", name: "OISD Small", category: "ads", on: true, domains: 58410, updated: t - 7200, ok: true, url: "https://small.oisd.nl/domainswild" },
-          { id: "urlhaus", name: "URLhaus Malware", category: "malware", on: true, domains: 32190, updated: t - 3600, ok: true, url: "https://urlhaus.abuse.ch/downloads/hostfile/" },
-          { id: "smarttv", name: "Smart TV Telemetry", category: "telemetry", on: true, domains: 1284, updated: t - 7200, ok: true, url: "https://v.firebog.net/hosts/Easyprivacy.txt" },
-        ],
-        records: [
-          { id: "rec-1", name: "foilgateway.local", type: "A", value: "192.168.10.1", ttl: 300 },
-          { id: "rec-2", name: "homeassistant.local", type: "A", value: "192.168.10.20", ttl: 300 },
-          { id: "rec-3", name: "nas.local", type: "A", value: "192.168.10.25", ttl: 300 },
-        ],
-        queries: [
-          { ts: t - 5, client: "192.168.20.11", device: "Living Room LG OLED", domain: "lgad.cjpowercast.com", qtype: "A", action: "blocked", reason: "Smart TV Telemetry", ms: 0 },
-          { ts: t - 11, client: "192.168.10.10", device: "Work MacBook Pro", domain: "api.github.com", qtype: "AAAA", action: "cached", reason: "cache", ms: 1 },
-          { ts: t - 18, client: "192.168.10.15", device: "Gaming PC", domain: "telemetry.nvidia.com", qtype: "A", action: "blocked", reason: "HaGeZi Multi PRO", ms: 0 },
-          { ts: t - 26, client: "192.168.10.20", device: "Home Assistant", domain: "homeassistant.local", qtype: "A", action: "local", reason: "Local record", ms: 0 },
-          { ts: t - 34, client: "192.168.10.31", device: "Tony's iPhone", domain: "metrics.icloud.com", qtype: "A", action: "blocked", reason: "OISD Small", ms: 0 },
-          { ts: t - 42, client: "192.168.20.22", device: "Front Porch Camera", domain: "p2p.reolink.com", qtype: "A", action: "blocked", reason: "LAN-Only Policy", ms: 0 },
-          { ts: t - 55, client: "192.168.30.14", device: "Guest iPad", domain: "pagead2.googlesyndication.com", qtype: "A", action: "blocked", reason: "HaGeZi Multi PRO", ms: 0 },
-          { ts: t - 68, client: "192.168.10.10", device: "Work MacBook Pro", domain: "ibgeek.me", qtype: "A", action: "allowed", reason: "Quad9 (DoT)", ms: 14 },
-        ],
-      },
-      users: [
-        { name: "tony", role: "admin", created: t - 86400 * 30, last_login: t - 600, mfa: true },
-        { name: "viewer", role: "viewer", created: t - 86400 * 12, last_login: t - 86400 * 2, mfa: false },
+
+      auditRows: [
+        { id: 301, key: "a301", ts: t - 120,  last: t - 120,  device: "Living Room TV",     mac: "64:16:66:c1:88:3f", label: "Living Room TV",     remote: "acr.samsungcloudsolution.com", proto: "tcp", port: 443, count: 48, reason: "telemetry", why: "telemetry", dir: "out", handled: false },
+        { id: 302, key: "a302", ts: t - 420,  last: t - 420,  device: "Living Room TV",     mac: "64:16:66:c1:88:3f", label: "Living Room TV",     remote: "osb-kr.samsungqbe.com",        proto: "tcp", port: 443, count: 19, reason: "telemetry", why: "telemetry", dir: "out", handled: false },
+        { id: 303, key: "a303", ts: t - 780,  last: t - 780,  device: "Front Porch Camera", mac: "ec:71:db:04:7a:51", label: "Front Porch Camera", remote: "47.88.59.142",                 proto: "tcp", port: 443, count: 27, reason: "lan_only",  why: "local-only",dir: "out", handled: false },
+        { id: 304, key: "a304", ts: t - 1320, last: t - 1320, device: "Guest Tablet",       mac: "7c:2e:bd:63:40:98", label: "Guest Tablet",       remote: "log-ingestion.tiktokv.com",    proto: "tcp", port: 443, count: 11, reason: "telemetry", why: "telemetry", dir: "out", handled: false }
       ],
-      snapshots: [
-        { id: "snap-20261224", ts: t - 86400, label: "Before v3.0.1 upgrade", size: 42810, auto: true },
-        { id: "snap-20261220", ts: t - 86400 * 5, label: "Clean VLAN + WireGuard setup", size: 41200, auto: false },
+
+      logRows: [
+        { id: 401, ts: t - 12,  kind: "block",   device: "64:16:66:c1:88:3f", label: "Living Room TV",     remote: "acr.samsungcloudsolution.com", proto: "tcp", port: 443,  reason: "telemetry", text: "Blocked Smart TV Telemetry from Living Room TV to acr.samsungcloudsolution.com:443" },
+        { id: 402, ts: t - 35,  kind: "block",   device: "ec:71:db:04:7a:51", label: "Front Porch Camera", remote: "47.88.59.142",                 proto: "tcp", port: 443,  reason: "lan_only",  text: "Blocked Front Porch Camera (Local-Only) attempting outbound 47.88.59.142:443" },
+        { id: 403, ts: t - 78,  kind: "block",   device: "",                  label: "WAN",                remote: "91.214.124.88",                proto: "tcp", port: 23,   reason: "geo",       text: "Blocked inbound Telnet scan from 91.214.124.88 (RU)" },
+        { id: 404, ts: t - 140, kind: "block",   device: "00:11:32:9e:44:7c", label: "Synology NAS",       remote: "194.26.135.72",                proto: "tcp", port: 3389, reason: "threat",    text: "Blocked threat-feed host 194.26.135.72 probing RDP (TCP 3389)" },
+        { id: 405, ts: t - 260, kind: "device",  device: "7c:2e:bd:63:40:98", label: "Guest Tablet",       remote: "192.168.30.18",                proto: "",    port: 0,    reason: "new",       text: "New device Guest Tablet (Apple) appeared at 192.168.30.18" },
+        { id: 406, ts: t - 410, kind: "setting", device: "",                  label: "tony",               remote: "",                             proto: "",    port: 0,    reason: "setting",   text: "tony updated Threat & Telemetry feeds (HaGeZi + OISD + Spamhaus DROP)." }
       ],
-      log_rows: [
-        { ts: t - 3, action: "block", proto: "tcp", src: "192.168.20.11", src_port: 51920, dst: "34.117.59.81", dst_port: 443, host: "lgad.cjpowercast.com", country: "US", device: "Living Room LG OLED", mac: "44:1c:a8:11:20:04", reason: "telemetry" },
-        { ts: t - 7, action: "allow", proto: "tcp", src: "192.168.10.10", src_port: 54102, dst: "140.82.114.4", dst_port: 443, host: "github.com", country: "US", device: "Work MacBook Pro", mac: "d8:5e:d3:9a:11:01", reason: "whitelist" },
-        { ts: t - 12, action: "block", proto: "udp", src: "192.168.20.22", src_port: 40112, dst: "185.220.101.4", dst_port: 9000, host: "p2p.reolink.com", country: "DE", device: "Front Porch Camera", mac: "ec:71:db:05:91:c2", reason: "lan_only" },
-        { ts: t - 19, action: "block", proto: "tcp", src: "192.168.10.15", src_port: 61204, dst: "91.215.85.142", dst_port: 443, host: "ru-tracker.example", country: "RU", device: "Gaming PC", mac: "74:56:3c:42:08:99", reason: "geo_block" },
-        { ts: t - 27, action: "allow", proto: "udp", src: "192.168.10.31", src_port: 55110, dst: "17.253.144.10", dst_port: 443, host: "apple.com", country: "US", device: "Tony's iPhone", mac: "f0:18:98:7c:33:b1", reason: "normal" },
-        { ts: t - 39, action: "allow", proto: "tcp", src: "192.168.10.15", src_port: 58901, dst: "155.133.248.34", dst_port: 443, host: "steampowered.com", country: "US", device: "Gaming PC", mac: "74:56:3c:42:08:99", reason: "normal" },
+
+      dnsQueries: [
+        { ts: t - 3,  client: "192.168.10.10", device: "Tony's Workstation", q: "api.github.com",               qtype: "A",     action: "allowed", answer: "140.82.114.6",   ms: 12, list: "" },
+        { ts: t - 7,  client: "192.168.20.41", device: "Living Room TV",     q: "acr.samsungcloudsolution.com", qtype: "A",     action: "blocked", answer: "0.0.0.0",        ms: 1,  list: "Smart TV Telemetry" },
+        { ts: t - 11, client: "192.168.10.14", device: "iPhone 16 Pro",      q: "doubleclick.net",              qtype: "A",     action: "blocked", answer: "0.0.0.0",        ms: 1,  list: "OISD Big" },
+        { ts: t - 15, client: "192.168.10.10", device: "Tony's Workstation", q: "nas.home.lan",                 qtype: "A",     action: "local",   answer: "192.168.10.20",  ms: 0,  list: "" },
+        { ts: t - 21, client: "192.168.10.42", device: "Apple TV 4K",        q: "youtubei.googleapis.com",      qtype: "A",     action: "cached",  answer: "142.250.72.206", ms: 0,  list: "" },
+        { ts: t - 28, client: "192.168.20.61", device: "Front Porch Camera", q: "p2p-cn.reolink.com",           qtype: "A",     action: "blocked", answer: "0.0.0.0",        ms: 1,  list: "IoT Telemetry" }
       ],
+
+      dnsLists: [
+        { id: "hagezi_pro", name: "HaGeZi Multi Pro",    url: "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/domains/pro.txt", enabled: true,  count: 142310, updated: t - 3600, builtin: true,  category: "Ads & Trackers" },
+        { id: "oisd_big",   name: "OISD Big",            url: "https://big.oisd.nl/domainswild",                                           enabled: true,  count: 184920, updated: t - 3600, builtin: true,  category: "Ads & Trackers" },
+        { id: "smart_tv",   name: "Smart TV Telemetry",  url: "builtin://smart-tv-telemetry",                                              enabled: true,  count: 4120,   updated: t - 3600, builtin: true,  category: "Telemetry" },
+        { id: "iot_tel",    name: "IoT Telemetry",       url: "builtin://iot-telemetry",                                                   enabled: true,  count: 6840,   updated: t - 3600, builtin: true,  category: "Telemetry" },
+        { id: "malware",    name: "Threat Intelligence", url: "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/domains/tif.txt",  enabled: true,  count: 98400,  updated: t - 3600, builtin: true,  category: "Malware" }
+      ],
+
+      vlans: [
+        { id: 1,  tag: 1,  name: "Home LAN", untagged: true,  cidr: "192.168.10.0/24", gateway: "192.168.10.1", dhcp: true, isolate: false, internet: true,  devices: 5 },
+        { id: 20, tag: 20, name: "IoT & TV", untagged: false, cidr: "192.168.20.0/24", gateway: "192.168.20.1", dhcp: true, isolate: true,  internet: true,  devices: 4 },
+        { id: 30, tag: 30, name: "Guest",    untagged: false, cidr: "192.168.30.0/24", gateway: "192.168.30.1", dhcp: true, isolate: true,  internet: true,  devices: 1 }
+      ],
+
+      forwards: [
+        { id: "fwd-1", name: "WireGuard VPN", proto: "udp", ext_from: 51820, ext_to: 51820, int_ip: "192.168.10.20", int_port: 51820, device_id: "00:11:32:9e:44:7c", device_name: "Synology NAS", enabled: true, state: "working" },
+        { id: "fwd-2", name: "Home Assistant (TLS)", proto: "tcp", ext_from: 8443, ext_to: 8443, int_ip: "192.168.10.25", int_port: 8123, device_id: "dc:a6:32:77:10:a9", device_name: "Home Assistant", enabled: false, state: "paused" }
+      ],
+
+      notifyDests: [
+        { id: "n1", name: "Home Pushover / ntfy", url: "https://ntfy.sh/ibgeek-foil-alerts", events: ["new_device", "threat_block", "wan_change"], secret_made: true, last_sent: t - 580, last_result: "200 OK" }
+      ],
+
+      speedHistory: [
+        { ts: t - 7200,  down_mbps: 938.4, up_mbps: 412.6, ping_ms: 8.2,  jitter_ms: 1.1, server: "Seattle, WA (Demo)" },
+        { ts: t - 43200, down_mbps: 941.1, up_mbps: 408.9, ping_ms: 7.9,  jitter_ms: 0.9, server: "Seattle, WA (Demo)" }
+      ],
+      speedRunning: false,
+
+      _wizard: {
+        step: "Welcome",
+        first: true,
+        admin: false,
+        user: "",
+        placement: "router_switch",
+        ports: [
+          { name: "eth0", mac: "e4:5f:01:10:00:01", link: true,  speed: "1000Mb/s", ips: ["192.168.1.2/24"],  here: false, default_route: true },
+          { name: "eth1", mac: "e4:5f:01:10:00:02", link: true,  speed: "1000Mb/s", ips: ["192.168.10.1/24"], here: true,  default_route: false },
+          { name: "eth2", mac: "e4:5f:01:10:00:03", link: false, speed: "—",        ips: [],                  here: false, default_route: false }
+        ],
+        wan: "eth0",
+        lan: ["eth1"],
+        admin_port: 8443,
+        safety: true,
+        safety_hosts: ["192.168.10.10"],
+        rollback_secs: 60,
+        ip_mode: "fixed",
+        fixed_ip: "192.168.10.1/24",
+        gateway_ip: "192.168.10.254",
+        dns_servers: "1.1.1.1, 9.9.9.9"
+      }
     };
+    return state;
   }
 
-  let S = makeInitialState(initMode);
+  let S = makeInitialState(INITIAL_MODE);
 
-  function statusObj() {
-    const t = NOW();
-    const jitter = Math.sin(t / 3) * 0.12 + 1;
-    const wanRx = Math.round(24800000 * jitter);
-    const wanTx = Math.round(6200000 * jitter);
-    const dnsState = !S.modules.dns.on ? "off" : (S.dns.paused_until > t ? "paused" : "running");
-    const routerState = S.modules.router.on ? "running" : "off";
+  // ---------- Helpers ----------
+  function deviceSub(d) {
+    const parts = [];
+    if (d.vendor) parts.push(d.vendor);
+    if (d.ip) parts.push(d.ip);
+    parts.push(d.mac);
+    return parts.join(" · ");
+  }
+
+  function formatDevice(d) {
+    return Object.assign({}, d, {
+      label: d.name || d.hostname || d.mac,
+      sub: deviceSub(d),
+      online: (now() - d.last_seen) < 120,
+      auditing: d.audit_until > now()
+    });
+  }
+
+  function buildConns(onlyIp) {
+    const t = now();
+    const list = [];
+    const arcs = [];
+    const countries = {};
+    FLOW_POOL_ALLOWED.forEach((f, i) => {
+      const dev = S.devices[f.devIdx] || S.devices[0];
+      if (onlyIp && dev.ip !== onlyIp) return;
+      const pulse = 1 + 0.35 * Math.sin((S.simTick + i) * 0.9);
+      const bps = Math.round((180000 + (i * 97000)) * pulse);
+      list.push({
+        device: dev.name,
+        mac: dev.mac,
+        src: dev.ip,
+        dst: f.remote,
+        remote: f.remote,
+        host: f.host,
+        proto: f.proto,
+        port: f.port,
+        cc: f.cc,
+        country: ALL_COUNTRIES[f.cc] || f.cc,
+        city: f.city,
+        dir: i % 3 === 0 ? "out" : "in",
+        bytes: bps * 14,
+        rate: bps,
+        last: t - (i % 5)
+      });
+      arcs.push({
+        cc: f.cc,
+        country: ALL_COUNTRIES[f.cc] || f.cc,
+        city: f.city,
+        lat: f.lat,
+        lon: f.lon,
+        count: 1 + ((S.simTick + i) % 4),
+        bytes: bps * 14,
+        dir: i % 3 === 0 ? "out" : "in",
+        blocked: false,
+        devices: [dev.name],
+        hosts: [f.host]
+      });
+      countries[f.cc] = (countries[f.cc] || 0) + 1;
+    });
+    return { list, map: { arcs, points: arcs, countries: Object.keys(countries), counts: countries, blocked: false } };
+  }
+
+  function buildBlockedMap() {
+    const arcs = [];
+    const countries = {};
+    FLOW_POOL_BLOCKED.forEach((f, i) => {
+      const dev = S.devices[f.devIdx] || S.devices[0];
+      arcs.push({
+        cc: f.cc,
+        country: ALL_COUNTRIES[f.cc] || f.cc,
+        city: f.city,
+        lat: f.lat,
+        lon: f.lon,
+        count: 4 + ((S.simTick + i * 3) % 19),
+        bytes: 42000 * (i + 1),
+        dir: f.reason === "geo" ? "in" : "out",
+        blocked: true,
+        reason: f.reason,
+        devices: [dev.name],
+        hosts: [f.host]
+      });
+      countries[f.cc] = (countries[f.cc] || 0) + 1;
+    });
+    return { arcs, points: arcs, countries: Object.keys(countries), counts: countries, blocked: true };
+  }
+
+  function buildStatus() {
+    const t = now();
+    const onlineCount = S.devices.filter((d) => t - d.last_seen < 120).length;
+    const newCount = S.devices.filter((d) => d.new).length;
+    const unhandledAlerts = S.alerts.filter((a) => !a.handled).length;
+    const auditing = S.devices.filter((d) => d.audit_until > t).map((d) => ({ mac: d.mac, label: d.name, until: d.audit_until }));
+    const uptime = 86400 * 14 + (t - START_TS);
     const out = {
+      ok: true,
       user: S.user,
       admin: true,
-      perms: ["status", "devices", "alerts", "firewall", "router", "dns", "ports", "log", "settings", "users", "updates"],
       role: S.role,
-      version: S.version,
+      perms: API_PERMS.map((p) => p.id),
+      version: DEMO_VERSION,
       os: "linux",
       arch: "x86_64",
-      board: "Mini PC (Intel N100 · Dual 2.5GbE)",
-      host: S.hostname,
-      hostname: S.hostname,
+      board: "Mini PC (Dual 2.5GbE · Demo)",
+      host: "foil-demo",
       in_path: true,
-      path_note: "Inline between WAN and LAN",
+      path_ok: true,
+      path_note: S.router_on ? "Router active (eth0 WAN -> eth1 LAN)" : "Inline bridge active (eth0 <-> eth1)",
       mode: S.fw_mode,
       preset: S.preset,
-      preset_chip: S.preset === "fortnox" ? "FortNox" : S.preset === "normal" ? "Normal" : "Custom",
-      auditing: [],
-      wan_bps: [wanRx, wanTx],
-      lan_bps: [wanTx, wanRx],
+      auditing,
+      wan_bps: [S.wan_down_bps, S.wan_up_bps],
+      lan_bps: [S.wan_up_bps, S.wan_down_bps],
       telemetry_all: S.telemetry_all,
-      wan: { name: "eth0", link: true, speed: 2500, duplex: "full", mac: "00:e0:4c:68:01:a0", ip: S.router.wan.ip },
-      lan: { name: "eth1", link: true, speed: 2500, duplex: "full", mac: "00:e0:4c:68:01:a1", ip: S.router.lan.ip },
+      wan: { name: "eth0", link: true, speed: "1000Mb/s", mac: "e4:5f:01:10:00:01", ips: [S.router_on ? "98.142.64.21/24" : "192.168.10.1/24"] },
+      lan: { name: "eth1", link: true, speed: "1000Mb/s", mac: "e4:5f:01:10:00:02", ips: ["192.168.10.1/24"] },
       wan_name: "eth0",
       lan_name: "eth1",
       lans: ["eth1"],
       filtering: true,
-      bridge: !S.modules.router.on,
-      uptime: S.uptime_base + (t - START_TS),
-      daemon_uptime: S.uptime_base + (t - START_TS),
-      cpu: 7,
-      temp: 41.2,
-      mem_used: 980 * 1024 * 1024,
-      mem_total: 4096 * 1024 * 1024,
-      disk_used: 1840 * 1024 * 1024,
-      disk_total: 10240 * 1024 * 1024,
-      blocked_today: 504 + Math.floor((t - START_TS) / 12),
-      blocked_usual: 460,
-      blocked_alarm_today: 19,
-      blocked_alarm_usual: 15,
+      bridge: !S.router_on,
+      uptime,
+      uptime_secs: uptime,
+      daemon_uptime: uptime,
+      cpu: 7 + (S.simTick % 6),
+      temp: 43 + (S.simTick % 3),
+      mem_used: 34 * 1024 * 1024,
+      mem_total: 2048 * 1024 * 1024,
+      disk_used: 2104 * 1024 * 1024,
+      disk_total: 16384 * 1024 * 1024,
+      blocked_today: S.blocked_today,
+      blocked_usual: 1640,
+      blocked_alarm_today: 18,
+      blocked_alarm_usual: 14,
       alarm_quiet: false,
       cards: {},
-      new_devices: 1,
+      new_devices: newCount,
       pending: null,
-      safety: "lan",
+      safety: true,
       now: t,
       offset: -28800,
-      timezone: "America/Los_Angeles",
+      timezone: S.timezone,
       hour12: true,
       date_fmt: "mdy",
       rollback_secs: 180,
-      admin_from: "lan",
+      admin_from: S.admin_from,
       admin_nudge: false,
       ca_notice: false,
       hold: null,
       white_expiry: S.white_expiry,
       update_available: null,
-      alerts: S.alerts.length,
-      configured: S.configured,
+      layout: S.layout,
+      theme: S.theme,
+      setup: S.setupMode,
+      setup_mode: S.setupMode,
+      placement: S.placement,
+      router_on: S.router_on,
+      dns_on: S.dns_on,
+      online: onlineCount,
+      devices: S.devices.length,
+      alerts: unhandledAlerts,
       modules: {
-        dns: { on: S.modules.dns.on, state: dnsState, via: S.dns.via, paused_until: S.dns.paused_until },
-        router: { on: S.modules.router.on, state: routerState },
+        router: { on: S.router_on, available: true, enabled: S.router_on },
+        dns:    { on: S.dns_on,    available: true, enabled: S.dns_on }
       },
-      demo: true,
+      demo: true
     };
-    if (S.modules.router.on) {
-      out.router = {
-        wan_ip: S.router.wan.ip,
-        wan_up: true,
-        lan_ip: S.router.lan.ip,
-        leases: S.devices.length,
-        vlans: S.router.vlans.length,
-        vpn_on: S.router.vpn.on,
-        vpn_peers: S.router.vpn.peers.length,
-      };
+    if (S.router_on) {
+      out.router = { wan_up: true, wan_ip: "98.142.64.21", leases: S.devices.length, vpn_peers: 1 };
     }
     return out;
   }
 
-  function makeBars(n, base, blockedBase) {
-    const arr = [];
-    for (let i = 0; i < n; i++) {
-      const wave = Math.sin(i * 0.6) * 0.35 + 1;
-      arr.push({
-        label: n === 24 ? String(i).padStart(2, "0") + ":00" : "D" + (i + 1),
-        total: Math.round(base * wave),
-        blocked: Math.round(blockedBase * wave),
-      });
-    }
-    return arr;
+  function buildHealthReport() {
+    const t = now();
+    const checks = [
+      { id: "firewall_rules", label: "Firewall rules", ok: true, detail: "Rules loaded cleanly (nftables active).", action: "" },
+      { id: "network_path", label: "Network ports", ok: true, detail: S.router_on ? "WAN (eth0) and LAN (eth1) both up at 1000Mb/s." : "Bridge ports eth0 and eth1 both up at 1000Mb/s.", action: "" },
+      { id: "disk_space", label: "Storage space", ok: true, detail: "14,280 MB free of 16,384 MB (87% free).", action: "" },
+      { id: "dns_resolver", label: "DNS resolver", ok: true, detail: S.dns_on ? ("Active with 2 upstreams, " + S.dns_queries_today.toLocaleString() + " queries today.") : "DNS module is off.", action: "" },
+      { id: "qos_kernel", label: "QoS kernel support", ok: true, detail: "Active QoS tier: cake (bufferbloat protection ready).", action: "" }
+    ];
+    return {
+      healthy: true,
+      score: 100,
+      version: DEMO_VERSION,
+      uptime_secs: 86400 * 14 + (t - START_TS),
+      watchdog: { active: true, heartbeats: 12040 + S.simTick },
+      memory: { rss_bytes: 34 * 1024 * 1024 },
+      disk: { used_bytes: 2104 * 1024 * 1024, total_bytes: 16384 * 1024 * 1024, free_bytes: 14280 * 1024 * 1024 },
+      dns: { enabled: S.dns_on, upstreams: 2, queries_today: S.dns_queries_today },
+      safe_apply: { active: false, pending: false, seconds_left: 0, secs_left: 0, kind: "" },
+      multiwan: { enabled: false, active: "wan1", mode: "failover", wans: [{ id: "wan1", port: "eth0", state: "up", ip: "98.142.64.21", latency_ms: 8 }] },
+      kernel: { qos_tier: "cake", has_tc: true, has_nft: true, sch_cake: true, sch_htb: true, sch_tbf: true, sch_fq_codel: true, ifb: true },
+      checks,
+      status: buildStatus()
+    };
   }
 
-  function handleApi(method, urlStr, bodyText) {
-    const u = new URL(urlStr, "https://demo.local");
-    const p = u.pathname;
+  function buildSummary() {
+    return {
+      blocked_today: S.blocked_today,
+      telemetry_today: S.telemetry_today,
+      threats_today: Math.round(S.blocked_today * 0.22),
+      geo_today: Math.round(S.blocked_today * 0.14),
+      dns_blocked_today: S.dns_blocked_today
+    };
+  }
+
+  function buildFirewall(withRules) {
+    const t = now();
+    const presets = [
+      { id: "relaxed",  name: "Relaxed",  desc: "Threat feeds on; minimal friction for guests and gaming.", active: S.preset === "relaxed" },
+      { id: "balanced", name: "Balanced", desc: "Blocks threats, Smart TV & IoT telemetry, and high-risk inbound ports.", active: S.preset === "balanced" },
+      { id: "strict",   name: "Strict",   desc: "Default-deny outbound telemetry, DoT/VPN blocked, new devices held.", active: S.preset === "strict" },
+      { id: "fortnox",  name: "FortNox",  desc: "Ultra-paranoid lockdown: allowlist-first, full geo-block, deep detect.", active: S.preset === "fortnox" }
+    ];
+    const feeds = [
+      { id: "spamhaus_drop", name: "Spamhaus DROP",        entries: 1420,  updated: t - 5400, ok: true, used: S.threats,       kind: "threat" },
+      { id: "et_compromised",name: "Emerging Threats",     entries: 2810,  updated: t - 5400, ok: true, used: S.threats,       kind: "threat" },
+      { id: "smart_tv_tel",  name: "Smart TV Telemetry",   entries: 4120,  updated: t - 3600, ok: true, used: S.telemetry_all, kind: "telemetry" },
+      { id: "iot_tel",       name: "IoT & Camera Phone-Home", entries: 6840, updated: t - 3600, ok: true, used: S.telemetry_all, kind: "telemetry" }
+    ];
+    const l2 = [
+      { id: "lldp", name: "LLDP", desc: "Link Layer Discovery Protocol", packets: 14, bytes: 1820, last: t - 45,  blocked: S.l2_block.includes("lldp"), devices: [{ label: "Synology NAS", packets: 14, bytes: 1820, last: t - 45 }] },
+      { id: "cdp",  name: "CDP",  desc: "Cisco Discovery Protocol",      packets: 0,  bytes: 0,    last: 0,       blocked: S.l2_block.includes("cdp"),  devices: [] },
+      { id: "stp",  name: "STP",  desc: "Spanning Tree BPDUs",           packets: 42, bytes: 2520, last: t - 12,  blocked: S.l2_block.includes("stp"),  devices: [{ label: "Core Switch", packets: 42, bytes: 2520, last: t - 12 }] },
+      { id: "wol",  name: "WoL",  desc: "Wake-on-LAN magic packets",     packets: 2,  bytes: 204,  last: t - 920, blocked: S.l2_block.includes("wol"),  devices: [{ label: "Tony's Workstation", packets: 2, bytes: 204, last: t - 920 }] }
+    ];
+    const white = S.white.map((e) => ({ entry: e, addresses: 2, site: true, shared_with: [], overridden_by: [] }));
+    const black = S.black.map((e) => ({ entry: e, addresses: 4, site: true, shared_with: [], overridden_by: [] }));
+    return {
+      status: buildStatus(),
+      mode: S.fw_mode,
+      threats: S.threats,
+      telemetry_all: S.telemetry_all,
+      block_ipv6: S.block_ipv6,
+      block_vpn: S.block_vpn,
+      block_dot: S.block_dot,
+      white_expiry: S.white_expiry,
+      dns_proxy: S.dns_proxy,
+      sticky_identity: S.sticky_identity,
+      deep_detect: S.deep_detect,
+      detection: { enabled: S.deep_detect, ok: true, signatures: 1420, inspected: 98420 + S.simTick * 42 },
+      peer_filter: S.peer_filter,
+      peer_filter_available: false,
+      l2,
+      l2_block: S.l2_block,
+      preset: S.preset,
+      preset_chip: { id: S.preset, name: (presets.find((p) => p.id === S.preset) || presets[1]).name, custom: false },
+      presets,
+      doh_warning: S.threats || S.block_dot,
+      rdp_external: false,
+      rdp_lan_blocked: true,
+      gateway_wan_ports: S.router_on ? [{ proto: "udp", port: 51820, what: "WireGuard VPN", link: "/router/forwards" }] : [],
+      white,
+      black,
+      countries: S.countries,
+      all_countries: ALL_COUNTRIES,
+      new_devices: S.new_devices,
+      feeds,
+      telemetry_hosts: 10960,
+      geo: { on: true, loaded: true, ready: true, month: "2026-12", size_note: "about 30 MB", error: "", updated: t - 86400, count: Object.keys(ALL_COUNTRIES).length, ip_ranges: 412800 },
+      summary: buildSummary(),
+      geo_job: null,
+      placement: S.placement,
+      admin_from: S.admin_from,
+      ssh_from: S.ssh_from,
+      rules: withRules ? [
+        "table inet foilgateway {",
+        "  chain forward {",
+        "    type filter hook forward priority 0; policy accept;",
+        "    ct state established,related accept",
+        "    ip daddr @threats drop comment \"Threat feeds\"",
+        "    ip daddr @telemetry drop comment \"Smart TV & IoT telemetry\"",
+        "    ip saddr 192.168.20.61 oifname \"eth0\" drop comment \"Front Porch Camera LAN-only\"",
+        "  }",
+        "}"
+      ].join("\n") : ""
+    };
+  }
+
+  function buildTroubleshoot(mac, outcome) {
+    const devList = S.devices.map(formatDevice);
+    const chosen = mac ? (devList.find((d) => d.mac === mac) || devList[4]) : devList[4];
+    const groups = [];
+    if (chosen.mac === "64:16:66:c1:88:3f") {
+      groups.push({
+        reason: "telemetry",
+        label: "Telemetry blocklist",
+        count: 412,
+        entries: [
+          { remote: "acr.samsungcloudsolution.com", proto: "tcp", port: 443, count: 318, last: now() - 12, audit: false, info: { desc: "Samsung Automatic Content Recognition (viewing habits)" } },
+          { remote: "osb-kr.samsungqbe.com", proto: "tcp", port: 443, count: 94, last: now() - 68, audit: true, info: { desc: "Samsung Smart Hub ad telemetry" } }
+        ]
+      });
+    } else if (chosen.mac === "ec:71:db:04:7a:51") {
+      groups.push({
+        reason: "lan_only",
+        label: "Local-Only device policy",
+        count: 289,
+        entries: [
+          { remote: "47.88.59.142", proto: "tcp", port: 443, count: 214, last: now() - 35, audit: false, info: { desc: "Camera cloud relay in Shenzhen (blocked while LAN access stays open)" } },
+          { remote: "p2p-cn.reolink.com", proto: "udp", port: 9999, count: 75, last: now() - 90, audit: false, info: { desc: "P2P cloud heartbeat" } }
+        ]
+      });
+    } else {
+      groups.push({
+        reason: "dns",
+        label: "DNS ad & tracker filter",
+        count: chosen.telemetry_blocked_count || 9,
+        entries: [
+          { remote: "doubleclick.net", proto: "tcp", port: 443, count: Math.max(3, Math.floor((chosen.telemetry_blocked_count || 9) / 2)), last: now() - 45, audit: false, info: { desc: "Ad network tracker blocked by OISD Big" } },
+          { remote: "metrics.icloud.com", proto: "tcp", port: 443, count: 4, last: now() - 190, audit: false, info: { desc: "Analytics endpoint blocked by HaGeZi Multi Pro" } }
+        ]
+      });
+    }
+    return {
+      status: buildStatus(),
+      devices: devList,
+      device: chosen,
+      outcome: outcome || "blocked",
+      groups,
+      alerts: S.alerts.filter((a) => !a.handled && a.device === chosen.mac),
+      culprit: groups[0] ? { what: groups[0].entries[0].remote + " tcp/443", count: groups[0].entries[0].count, reason: groups[0].reason } : null,
+      names_seen: true
+    };
+  }
+
+  function buildRouter() {
+    const t = now();
+    return {
+      status: buildStatus(),
+      enabled: S.router_on,
+      wan: {
+        state: "up",
+        port: "eth0",
+        mode: "dhcp",
+        ip: "98.142.64.21",
+        cidr: "98.142.64.21/24",
+        gateway: "98.142.64.1",
+        dns: ["1.1.1.1", "9.9.9.9"],
+        up_secs: 86400 * 14 + (t - START_TS),
+        speed: "1000Mb/s",
+        ipv6: false
+      },
+      lan: {
+        port: "eth1",
+        ip: "192.168.10.1",
+        cidr: "192.168.10.1/24",
+        dhcp_on: true,
+        range_start: "192.168.10.50",
+        range_end: "192.168.10.220"
+      },
+      leases: { used: S.devices.length, total: 170 },
+      conns: 148 + (S.simTick % 24),
+      rate: { down_bps: S.wan_down_bps, up_bps: S.wan_up_bps },
+      sqm: { enabled: true, tier: "cake", down_mbps: 900, up_mbps: 400 },
+      ports: [
+        { name: "eth0", role: "wan", link: true,  speed: "1000Mb/s", rx_bps: S.wan_down_bps, tx_bps: S.wan_up_bps },
+        { name: "eth1", role: "lan", link: true,  speed: "1000Mb/s", rx_bps: S.wan_up_bps,   tx_bps: S.wan_down_bps },
+        { name: "eth2", role: "unused", link: false, speed: "—", rx_bps: 0, tx_bps: 0 }
+      ],
+      multiwan: { enabled: false, active: "wan1", mode: "failover", wans: [{ id: "wan1", port: "eth0", state: "up", ip: "98.142.64.21", latency_ms: 8 }] }
+    };
+  }
+
+  function buildSettings() {
+    return {
+      status: buildStatus(),
+      version: DEMO_VERSION,
+      placement: S.placement,
+      timezone: S.timezone,
+      timezones: TIMEZONES,
+      theme: S.theme,
+      layout: S.layout,
+      admin_from: S.admin_from,
+      ssh_from: S.ssh_from,
+      bridge_ips: ["192.168.10.1"],
+      log_days: 30,
+      modules: {
+        router: { on: S.router_on, available: true },
+        dns:    { on: S.dns_on,    available: true }
+      },
+      geo: { on: true, loaded: true, ready: true, phase: 3, month: "2026-12", size_note: "about 30 MB", error: "", count: Object.keys(ALL_COUNTRIES).length },
+      ports: [
+        { name: "eth0", role: "wan", link: true, speed: "1000Mb/s" },
+        { name: "eth1", role: "lan", link: true, speed: "1000Mb/s" }
+      ],
+      cfg: {
+        placement: S.placement,
+        admin_from_wan: S.admin_from === "both",
+        ssh_wan: S.ssh_from === "both",
+        timezone: S.timezone,
+        rollback_secs: 60
+      }
+    };
+  }
+
+  function buildUsers() {
+    const t = now();
+    return {
+      status: buildStatus(),
+      me: S.user,
+      users: [
+        { name: "tony", role: "admin", web: true, api: true, has_key: true, key_hint: "fgk_9a2c…e81f", key_used: t - 320, key_from: "192.168.10.10", perms: API_PERMS.map((p) => p.id) },
+        { name: "ha-monitor", role: "viewer", web: false, api: true, has_key: true, key_hint: "fgk_41b0…c309", key_used: t - 45, key_from: "192.168.10.25", perms: ["status", "devices", "alerts"] }
+      ],
+      sessions: [
+        { id: "sess-demo-1", user: "tony", ip: "192.168.10.10", started: START_TS, current: true },
+        { id: "sess-demo-2", user: "tony", ip: "192.168.10.14", started: t - 7200, current: false }
+      ],
+      perms: API_PERMS
+    };
+  }
+
+  function buildCerts() {
+    return {
+      status: buildStatus(),
+      ca_installed: true,
+      ca_thumbprint: "9F:3A:81:C4:22:7B:E0:19:4D:82:11:0A:55:F2:C8:3E:71:99:4B:D0",
+      ca: {
+        subject: "CN=FoilGateway Local Root CA",
+        issuer: "CN=FoilGateway Local Root CA",
+        valid_from: "2026-01-01",
+        valid_to: "2036-01-01",
+        sha256: "9F:3A:81:C4:22:7B:E0:19:4D:82:11:0A:55:F2:C8:3E:71:99:4B:D0"
+      },
+      server: {
+        subject: "CN=foil.home.lan",
+        sans: ["foil.home.lan", "192.168.10.1", "localhost"],
+        valid_from: "2026-11-01",
+        valid_to: "2027-11-01",
+        sha256: "4B:12:9C:AA:08:3F:D1:77:2E:64:10:88:3A:E5:0C:91:22:7F:1A:44"
+      },
+      notice: false
+    };
+  }
+
+  // ---------- Mock Router ----------
+  async function handleApi(method, urlStr, bodyText) {
+    const u = new URL(urlStr, window.location.origin);
+    const path = u.pathname;
+    const qs = u.searchParams;
     let body = {};
     if (bodyText) {
-      try { body = JSON.parse(bodyText); } catch (_) {}
+      try { body = JSON.parse(bodyText); } catch (_) { body = {}; }
     }
-    const t = NOW();
 
-    if (p === "/api/status") return statusObj();
-    if (p === "/api/bootstrap") return { status: statusObj(), alerts: S.alerts };
+    // ---- Auth ----
+    if (path === "/api/me") {
+      if (S.setupMode) return { status: 200, json: { logged_in: false, setup: true, user: "", role: "" } };
+      if (!S.loggedIn) return { status: 401, json: { error: "Not signed in." } };
+      return { status: 200, json: { logged_in: true, user: S.user, admin: true, role: S.role, perms: API_PERMS.map((p) => p.id), layout: S.layout, theme: S.theme } };
+    }
+    if (path === "/api/login" && method === "POST") {
+      S.loggedIn = true;
+      S.user = (body.user || "tony").trim() || "tony";
+      return { status: 200, json: { ok: true, user: S.user, role: S.role } };
+    }
+    if (path === "/api/logout" && method === "POST") {
+      S.loggedIn = false;
+      return { status: 200, json: { ok: true } };
+    }
+    if (path === "/api/me/password" && method === "POST") {
+      return { status: 200, json: { ok: true, note: "Password updated (in-browser demo)." } };
+    }
 
-    // --- Setup Wizard ---
-    function defaultWizard() {
+    // ---- Setup Wizard ----
+    if (path === "/api/setup/info" || (path === "/api/setup" && method === "GET")) {
       return {
-        step: "Welcome",
-        first: true,
-        user: "admin",
-        has_password: true,
-        placement: "router_switch",
-        wan: "eth0",
-        lan: ["eth1"],
-        admin_port: 8443,
-        safety: true,
-        safety_hosts: "192.168.10.10",
-        new_devices: "normal",
-        note: "",
-        applied: null,
+        status: 200,
+        json: {
+          ports: S._wizard.ports,
+          here: "eth1",
+          client_ip: "192.168.10.10",
+          local: true,
+          wan_guess: "eth0",
+          fallback_addr: "192.168.10.1",
+          last_try: "192.168.250.1",
+          name: "foilgateway.local",
+          wizard: Object.assign({}, S._wizard),
+          hostname: "foil-demo",
+          port: 8443
+        }
       };
     }
-    if (p === "/api/setup/info") {
-      if (!S._wizard) S._wizard = defaultWizard();
-      return {
-        ports: [
-          { name: "eth0", mac: "00:e0:4c:68:01:a0", speed: 2500, link: true, carrier: true, ips: ["98.142.64.21/22"], leased: ["98.142.64.21"], default_route: true, here: false, blinking: S.blinking === "eth0", no_blink: false, driver: "igc", kind: "eth" },
-          { name: "eth1", mac: "00:e0:4c:68:01:a1", speed: 2500, link: true, carrier: true, ips: ["192.168.10.1/24"], leased: [], default_route: false, here: true, blinking: S.blinking === "eth1", no_blink: false, driver: "igc", kind: "eth" },
-          { name: "eth2", mac: "00:e0:4c:68:01:a2", speed: 1000, link: true, carrier: true, ips: [], leased: [], default_route: false, here: false, blinking: S.blinking === "eth2", no_blink: false, driver: "e1000e", kind: "eth" },
-        ],
-        here: "eth1",
-        client_ip: "192.168.10.10",
-        local: "192.168.10.1",
-        wan_guess: "eth0",
-        fallback_addr: "192.168.254.254",
-        last_try: "10.99.99.1",
-        name: "foilgateway.local",
-        hostname: S.hostname,
-        port: S.admin_port,
-        wizard: Object.assign({}, S._wizard),
-      };
+    if (path === "/api/setup/state") {
+      if (method === "POST") {
+        if (body.step) S._wizard.step = body.step;
+        if (body.user !== undefined && String(body.user).trim()) S._wizard.user = String(body.user).trim();
+        if (body.password) S._wizard.has_password = true;
+        if (body.placement) S._wizard.placement = body.placement;
+        if (body.wan) S._wizard.wan = body.wan;
+        if (body.lan) S._wizard.lan = body.lan;
+        if (body.admin_port) S._wizard.admin_port = body.admin_port;
+        if (body.safety !== undefined) S._wizard.safety = !!body.safety;
+        if (body.safety_hosts !== undefined) S._wizard.safety_hosts = body.safety_hosts;
+        if (body.new_devices) S._wizard.new_devices = body.new_devices;
+      }
+      return { status: 200, json: Object.assign({}, S._wizard) };
     }
-    if (p === "/api/setup/state") {
-      if (!S._wizard) S._wizard = defaultWizard();
-      if (body.step) S._wizard.step = body.step;
-      if (body.user !== undefined && String(body.user).trim()) S._wizard.user = String(body.user).trim();
-      if (body.password) S._wizard.has_password = true;
-      if (body.placement) S._wizard.placement = body.placement;
-      if (body.wan !== undefined) S._wizard.wan = body.wan;
-      if (body.lan) S._wizard.lan = Array.isArray(body.lan) ? body.lan : [body.lan];
-      if (body.admin_port) S._wizard.admin_port = Number(body.admin_port) || 8443;
-      if (body.safety !== undefined) S._wizard.safety = !!body.safety;
-      if (body.safety_hosts !== undefined) S._wizard.safety_hosts = body.safety_hosts;
-      if (body.new_devices) S._wizard.new_devices = body.new_devices;
-      return Object.assign({}, S._wizard);
+    if (path === "/api/setup/blink") {
+      return { status: 200, json: { ok: true, port: body.port || body.iface || "eth0" } };
     }
-    if (p === "/api/setup/blink") {
-      S.blinking = body.port || body.iface || "eth0";
-      setTimeout(() => { S.blinking = null; }, 4000);
-      return { ok: true, port: S.blinking };
-    }
-    if (p === "/api/setup" || p === "/api/setup/apply") {
-      if (!S._wizard) S._wizard = defaultWizard();
-      S.configured = true;
-      S.user = S._wizard.user || S.user;
-      S.admin_port = S._wizard.admin_port || 8443;
-      S.modules.router.on = S._wizard.placement === "internet_switch";
-      S.router.on = S.modules.router.on;
+    if ((path === "/api/setup" && method === "POST") || path === "/api/setup/apply") {
       S._wizard.step = "Apply";
       S._wizard.applied = { left: 180 };
-      return { ok: true, secs: 180 };
+      S._configured = true;
+      return { status: 200, json: { ok: true, secs: 180 } };
     }
-    if (p === "/api/confirm" || p === "/api/setup/confirm") {
-      S.configured = true;
-      if (S._wizard) S._wizard.applied = null;
-      return { ok: true, kept: true, here: "eth1", kept_setup_addr: false, port: S.admin_port, ip_mode: "fixed" };
+    if (path === "/api/confirm" || path === "/api/setup/confirm") {
+      S._configured = true;
+      S._wizard.applied = null;
+      return { status: 200, json: { ok: true, kept: true, here: "eth1", kept_setup_addr: false, port: S._wizard.admin_port || 8443, ip_mode: "fixed" } };
+    }
+    if (path === "/api/setup/admin" && method === "POST") {
+      S._wizard.admin = true;
+      S._wizard.user = (body.user || "tony").trim() || "tony";
+      S.user = S._wizard.user;
+      return { status: 200, json: Object.assign({ ok: true }, S._wizard) };
+    }
+    if (path === "/api/setup/confirm" && method === "POST") {
+      Object.assign(S._wizard, body);
+      S._wizard.ip_mode = body.ip_mode || "fixed";
+      return { status: 200, json: Object.assign({ ok: true }, S._wizard) };
+    }
+    if (path === "/api/setup" && method === "POST") {
+      Object.assign(S._wizard, body);
+      S.placement = S._wizard.placement || "router_switch";
+      S.router_on = S.placement === "internet_switch" || S.placement === "router_wifi";
+      S.dns_on = true;
+      S.setupMode = false;
+      S.setupDone = true;
+      S.loggedIn = true;
+      return { status: 200, json: { ok: true, placement: S.placement, ip: "192.168.10.1", done: true } };
+    }
+    if (path === "/api/setup/done" && method === "POST") {
+      S.setupMode = false;
+      S.setupDone = true;
+      S.loggedIn = true;
+      return { status: 200, json: { ok: true } };
     }
 
-    // --- Auth ---
-    if (p === "/api/login") {
-      S.user = body.username || "tony";
-      return { ok: true, user: S.user, role: "admin" };
+    // ---- Status & Dashboard ----
+    if (path === "/api/status") {
+      return { status: 200, json: buildStatus() };
     }
-    if (p === "/api/logout") {
-      return { ok: true, redirect: "/login" };
-    }
-
-    // --- Dashboard ---
-    if (p === "/api/dashboard") {
-      const blockedOnly = u.searchParams.get("blocked") === "1";
-      const allFlows = [
-        { lat: 37.38, lon: -122.08, dir: "out", bytes: 48200000, rate: 1420000, n: 42, names: ["github.com", "api.github.com"], devices: ["Work MacBook Pro"], blocked: false },
-        { lat: 51.50, lon: -0.12, dir: "out", bytes: 18400000, rate: 610000, n: 18, names: ["bbc.co.uk", "cdn.fastly.net"], devices: ["Tony's iPhone", "Guest iPad"], blocked: false },
-        { lat: 35.68, lon: 139.69, dir: "out", bytes: 12100000, rate: 390000, n: 14, names: ["steampowered.com"], devices: ["Gaming PC"], blocked: false },
-        { lat: 50.11, lon: 8.68, dir: "out", bytes: 0, rate: 0, n: 14, names: ["p2p.reolink.com"], devices: ["Front Porch Camera"], blocked: true },
-        { lat: 55.75, lon: 37.61, dir: "out", bytes: 0, rate: 0, n: 9, names: ["ru-tracker.example"], devices: ["Gaming PC"], blocked: true },
-        { lat: 39.04, lon: -77.48, dir: "out", bytes: 0, rate: 0, n: 48, names: ["lgad.cjpowercast.com"], devices: ["Living Room LG OLED"], blocked: true },
-      ];
-      const mapFlows = blockedOnly ? allFlows.filter((f) => f.blocked) : allFlows.filter((f) => !f.blocked);
-      const countries = [
-        { name: "United States", code: "US", n: 90 },
-        { name: "United Kingdom", code: "GB", n: 18 },
-        { name: "Japan", code: "JP", n: 14 },
-        { name: "Germany", code: "DE", n: 14 },
-        { name: "Russia", code: "RU", n: 9 },
-      ];
+    if (path === "/api/dashboard") {
+      const blocked = qs.get("blocked") === "1" || qs.get("map") === "blocked";
+      const { list, map } = buildConns(null);
       return {
-        status: statusObj(),
-        online: S.devices.filter((d) => d.online).length,
-        device_count: S.devices.length,
-        conns: [
-          { key: "tcp 192.168.10.10:54102 140.82.114.4:443", device: "Work MacBook Pro", mac: "d8:5e:d3:9a:11:01", remote: "140.82.114.4", dir: "out", proto: "tcp", port: 443, state: "ESTABLISHED", bytes: 48200000, place: { lat: 37.38, lon: -122.08, country: "US", city: "San Francisco" }, domain: "github.com", owner: "GitHub, Inc.", what: "HTTPS", desc: "Work MacBook Pro talking to github.com over HTTPS" },
-          { key: "tcp 192.168.10.15:58901 155.133.248.34:443", device: "Gaming PC", mac: "74:56:3c:42:08:99", remote: "155.133.248.34", dir: "out", proto: "tcp", port: 443, state: "ESTABLISHED", bytes: 94100000, place: { lat: 35.68, lon: 139.69, country: "JP", city: "Tokyo" }, domain: "steampowered.com", owner: "Valve Corp.", what: "HTTPS", desc: "Gaming PC talking to steampowered.com over HTTPS" },
-          { key: "udp 192.168.10.31:55110 17.253.144.10:443", device: "Tony's iPhone", mac: "f0:18:98:7c:33:b1", remote: "17.253.144.10", dir: "out", proto: "udp", port: 443, state: "ESTABLISHED", bytes: 18400000, place: { lat: 51.50, lon: -0.12, country: "GB", city: "London" }, domain: "apple.com", owner: "Apple Inc.", what: "QUIC", desc: "Tony's iPhone talking to apple.com over QUIC" },
-        ],
-        countries_now: countries,
-        map: { flows: mapFlows, countries: countries, total: mapFlows.reduce((a, b) => a + b.n, 0), unplaced: 0, unplaced_bytes: 0, blocked: blockedOnly, window_secs: blockedOnly ? 60 : 4 },
-        home: { lat: 37.77, lon: -122.42, city: "San Francisco", country: "US" },
-        alerts: S.alerts.map((a, idx) => ({
-          id: idx + 1,
-          kind: a.kind === "new_device" ? "device" : "alert",
-          outcome: "alert",
-          reason: a.kind,
-          device: a.mac,
-          label: a.title,
-          summary: a.detail,
-          guess: a.detail,
-          count: 1,
-          first: a.ts,
-          last: a.ts,
-          handled: false,
-          link: a.link || "/devices",
-        })),
-        summary: {
-          mode: S.fw_mode,
-          preset: S.preset,
-          preset_chip: S.preset === "fortnox" ? "FortNox" : S.preset === "normal" ? "Normal" : "Custom",
-          threats: S.threats,
-          telemetry_all: S.telemetry_all,
-          countries: S.countries.length,
-          white: S.white.length,
-          black: S.black.length,
-        },
-        geo: { on: true, enabled: true, loaded: true, ready: true, month: "2026-12", fetched_at: t - 86400 * 3, size_note: "about 30 MB", error: null },
-        telemetry: { enabled_all: S.telemetry_all, attempts_24h: 412, devices_24h: 5 },
-        multiwan: S.modules.router.on ? {
-          on: true,
-          mode: "failover",
-          active: "eth0",
-          links: [
-            { name: "eth0", label: "Primary WAN", up: true, active: true, ip: "98.142.64.21", rtt_ms: 28 },
-            { name: "eth2", label: "LTE Backup", up: true, active: false, ip: "172.20.10.2", rtt_ms: 54 },
-          ],
-        } : null,
+        status: 200,
+        json: {
+          status: buildStatus(),
+          online: S.devices.filter((d) => now() - d.last_seen < 120).length,
+          device_count: S.devices.length,
+          conns: list,
+          countries_now: map.countries,
+          map: blocked ? buildBlockedMap() : map,
+          home: { lat: 47.61, lon: -122.33, city: "Seattle, US" },
+          alerts: S.alerts.filter((a) => !a.handled),
+          summary: buildSummary(),
+          geo: { on: true, loaded: true, ready: true, month: "2026-12", size_note: "about 30 MB", error: "", updated: now() - 86400, count: Object.keys(ALL_COUNTRIES).length },
+          telemetry: { enabled_all: S.telemetry_all, attempts_24h: S.telemetry_today, devices_24h: 8 },
+          multiwan: buildHealthReport().multiwan
+        }
       };
     }
-    if (p === "/api/alerts/dismiss") {
-      S.alerts = S.alerts.filter((a) => a.id !== body.id);
-      return { ok: true, alerts: S.alerts };
+
+    // ---- Health Check ----
+    if (path === "/api/health-report") {
+      return { status: 200, json: buildHealthReport() };
+    }
+    if (path === "/api/health-report/heal" && method === "POST") {
+      return {
+        status: 200,
+        json: {
+          ok: true,
+          healed: false,
+          message: "All 5 checks passed — nothing needed repair.",
+          actions: ["Verified nftables rule table", "Confirmed eth0/eth1 carrier up", "Confirmed DNS resolver responding (11 ms)"],
+          health: buildHealthReport()
+        }
+      };
     }
 
-    // --- Devices ---
-    if (p === "/api/devices") {
-      return { status: statusObj(), devices: S.devices, new_devices: S.new_devices, vlans: S.router.vlans };
+    // ---- Alerts ----
+    if (path === "/api/alert" && method === "POST") {
+      const id = Number(body.id);
+      const a = S.alerts.find((x) => x.id === id);
+      if (a) a.handled = true;
+      return { status: 200, json: { ok: true, id } };
     }
-    if (p.startsWith("/api/devices/") || p === "/api/device") {
-      const mac = body.mac || decodeURIComponent(p.split("/")[3] || "");
-      const dev = S.devices.find((d) => d.mac === mac);
-      if (dev) {
-        if (body.name !== undefined) dev.name = body.name;
-        if (body.policy !== undefined) dev.policy = body.policy;
-        if (body.telemetry !== undefined) dev.telemetry = !!body.telemetry;
-        if (body.note !== undefined) dev.note = body.note;
-        if (body.allow !== undefined) dev.allow = body.allow;
-        if (body.deny !== undefined) dev.deny = body.deny;
+    if (path === "/api/alerts/clear" && method === "POST") {
+      const ids = Array.isArray(body.ids) ? body.ids.map(Number) : null;
+      S.alerts.forEach((a) => { if (!ids || ids.includes(a.id)) a.handled = true; });
+      return { status: 200, json: { ok: true } };
+    }
+
+    // ---- Devices & Device Detail ----
+    if (path === "/api/devices") {
+      const q = (qs.get("q") || "").toLowerCase();
+      const filter = qs.get("filter") || "";
+      const sort = qs.get("sort") || "name";
+      const mac = qs.get("mac") || "";
+      let rows = S.devices.map(formatDevice);
+      if (q) rows = rows.filter((d) => (d.label + " " + d.ip + " " + d.vendor + " " + d.mac).toLowerCase().includes(q));
+      if (filter === "online") rows = rows.filter((d) => d.online);
+      else if (filter === "new") rows = rows.filter((d) => d.new);
+      else if (filter === "blocked") rows = rows.filter((d) => d.policy === "block" || d.policy === "lan");
+      else if (filter === "trusted") rows = rows.filter((d) => d.policy === "trusted");
+      if (sort === "traffic") rows.sort((a, b) => (b.up + b.down) - (a.up + a.down));
+      else if (sort === "seen") rows.sort((a, b) => b.last_seen - a.last_seen);
+      else if (sort === "ip") rows.sort((a, b) => a.ip.localeCompare(b.ip, undefined, { numeric: true }));
+      else rows.sort((a, b) => a.label.localeCompare(b.label));
+
+      let detail = null;
+      if (mac) {
+        const picked = S.devices.find((d) => d.mac === mac);
+        if (picked) {
+          const fd = formatDevice(picked);
+          fd.router = {
+            vlan: picked.vlan || 1,
+            vlan_name: (S.vlans.find((v) => v.tag === (picked.vlan || 1)) || S.vlans[0]).name,
+            lease_expires: now() + 43200,
+            static_ip: picked.policy === "trusted",
+            qos_priority: picked.policy === "trusted" ? "high" : "normal"
+          };
+          fd.dns_lists = S.dnsLists.map((l) => ({ id: l.id, name: l.name, on: l.enabled }));
+          const c = buildConns(picked.ip).list;
+          const blockedRows = S.logRows.filter((r) => r.kind === "block" && r.device === picked.mac);
+          detail = {
+            profiles: [
+              { id: "trusted", name: "Trusted",    desc: "Full access, high QoS priority",        ports: ["TCP 443", "TCP 22"], discovery: [],       risky: [] },
+              { id: "normal",  name: "Normal",     desc: "Standard threat & telemetry filtering", ports: ["TCP 443", "UDP 443"], discovery: ["mDNS"], risky: [] },
+              { id: "lan",     name: "Local Only", desc: "Can talk to LAN devices; no Internet",  ports: ["TCP 554"],            discovery: [],       risky: [] },
+              { id: "block",   name: "Blocked",    desc: "All traffic stopped",                   ports: [],                     discovery: [],       risky: [] }
+            ],
+            device: fd,
+            conns: c,
+            blocked: blockedRows,
+            culprit: fd.auditing ? { what: "acr.samsungcloudsolution.com tcp/443", count: 48, remote: "acr.samsungcloudsolution.com", proto: "tcp", port: 443, reason: "telemetry", dir: "out" } : null
+          };
+        }
       }
-      return { ok: true, device: dev || null, devices: S.devices };
-    }
-    if (p === "/api/troubleshoot") {
       return {
-        status: statusObj(),
-        ok: true,
-        checks: [
-          { name: "WAN Link (eth0)", ok: true, detail: "2500Mb/s full-duplex, 0% packet loss" },
-          { name: "Gateway Reachability", ok: true, detail: "98.142.64.1 responded in 4.2 ms" },
-          { name: "DNS Resolution", ok: true, detail: "Quad9 DoT answered in 14 ms (DNSSEC valid)" },
-          { name: "nftables Policy", ok: true, detail: "148 active rules, 0 syntax errors" },
-        ],
+        status: 200,
+        json: {
+          status: buildStatus(),
+          devices: rows,
+          total: rows.length,
+          all: S.devices.length,
+          offset: 0,
+          new_devices: S.new_devices,
+          detail
+        }
       };
+    }
+    if (path === "/api/device" && method === "POST") {
+      const dev = S.devices.find((d) => d.mac === body.mac);
+      if (!dev) return { status: 400, json: { error: "Unknown device." } };
+      if (body.name !== undefined) dev.name = String(body.name);
+      if (body.policy) dev.policy = body.policy;
+      if (body.seen) dev.new = false;
+      if (body.telemetry !== undefined) {
+        dev.telemetry = !!body.telemetry;
+        dev.telemetry_off = !dev.telemetry;
+        dev.telemetry_mode = dev.telemetry ? "on" : "off";
+      }
+      if (body.audit_secs) {
+        dev.audit_until = now() + Number(body.audit_secs);
+        dev.auditing = true;
+      }
+      if (body.audit_stop) {
+        dev.audit_until = 0;
+        dev.auditing = false;
+      }
+      return { status: 200, json: { ok: true, device: formatDevice(dev) } };
     }
 
-    // --- Firewall ---
-    if (p === "/api/firewall") {
-      return {
-        status: statusObj(),
-        mode: S.fw_mode,
-        telemetry_all: S.telemetry_all,
-        threats: S.threats,
-        strict_outbound: S.strict_outbound,
-        strict_ports: 12,
-        dns_known: true,
-        block_ipv6: S.block_ipv6,
-        block_vpn: S.block_vpn,
-        block_dot: S.block_dot,
-        white_expiry: S.white_expiry,
-        dns_proxy: S.dns_proxy,
-        sticky_identity: S.sticky_identity,
-        deep_detect: S.deep_detect,
-        detection: { enabled: S.deep_detect, status: "ok", packets: 482910 },
-        peer_filter: S.peer_filter,
-        peer_filter_available: false,
-        l2: [{ id: "arp", name: "ARP Spoof Guard", on: true }, { id: "llmnr", name: "LLMNR/mDNS Leak Guard", on: false }],
-        l2_block: S.l2_block,
-        preset: S.preset,
-        preset_chip: S.preset === "fortnox" ? "FortNox" : S.preset === "normal" ? "Normal" : "Custom",
-        presets: [
-          { id: "normal", label: "Normal", one_line: "Blocks threats and telemetry while keeping everyday apps working.", diff: [], current: S.preset === "normal" },
-          { id: "fortnox", label: "FortNox", one_line: "Maximum lockdown: strict outbound ports, block DoT/VPN bypass, quarantine new devices.", diff: ["strict_outbound: on", "new_devices: lan_only", "block_vpn: on"], current: S.preset === "fortnox" },
-        ],
-        doh_warning: false,
-        rdp_external: false,
-        rdp_lan_blocked: true,
-        gateway_wan_ports: S.modules.router.on ? [{ proto: "udp", port: 51820, what: "WireGuard VPN", link: "/router/vpn" }] : [],
-        white: S.white.map((e) => ({ entry: e, addresses: 4, site: true, shared_with: [], overridden_by: [] })),
-        black: S.black.map((e) => ({ entry: e, addresses: 6, site: true, shared_with: [], overridden_by: [] })),
-        countries: S.countries,
-        all_countries: [
-          { code: "RU", name: "Russia" }, { code: "CN", name: "China" }, { code: "KP", name: "North Korea" },
-          { code: "IR", name: "Iran" }, { code: "BY", name: "Belarus" }, { code: "US", name: "United States" },
-          { code: "DE", name: "Germany" }, { code: "GB", name: "United Kingdom" }, { code: "JP", name: "Japan" },
-        ],
-        new_devices: S.new_devices,
-        feeds: [
-          { id: "firehol", name: "FireHOL Level 1", entries: 18420, updated: t - 3600, ok: true, used: true, threat: true },
-          { id: "spamhaus", name: "Spamhaus DROP", entries: 1120, updated: t - 3600, ok: true, used: true, threat: true },
-          { id: "telemetry", name: "OS & Smart TV Telemetry", entries: 4890, updated: t - 7200, ok: true, used: true, threat: false },
-        ],
-      };
+    // ---- Troubleshooter & Allow ----
+    if (path === "/api/troubleshoot") {
+      return { status: 200, json: buildTroubleshoot(qs.get("mac") || "", qs.get("outcome") || "blocked") };
     }
-    if (p === "/api/firewall/telemetry") {
-      return {
-        status: statusObj(),
-        items: [
-          { host: "lgad.cjpowercast.com", vendor: "LG Smart TV", hits: 312, last_seen: t - 5, blocked: true },
-          { host: "telemetry.nvidia.com", vendor: "NVIDIA", hits: 84, last_seen: t - 18, blocked: true },
-          { host: "metrics.icloud.com", vendor: "Apple", hits: 41, last_seen: t - 34, blocked: true },
-          { host: "vortex.data.microsoft.com", vendor: "Microsoft", hits: 29, last_seen: t - 120, blocked: true },
-        ],
-      };
+    if (path === "/api/allow" && method === "POST") {
+      const target = body.remote || body.entry || "destination";
+      if (target && !S.white.includes(target)) S.white.push(target);
+      return { status: 200, json: { ok: true, allowed: target } };
     }
-    if (p.startsWith("/api/firewall/")) {
-      if (body.mode) S.fw_mode = body.mode;
-      if (body.preset) {
-        S.preset = body.preset;
-        if (body.preset === "fortnox") { S.strict_outbound = true; S.block_vpn = true; S.new_devices = "lan_only"; }
-        if (body.preset === "normal") { S.strict_outbound = false; S.block_vpn = false; S.new_devices = "normal"; }
+
+    // ---- Firewall, Audit, Coach, Lists ----
+    if (path === "/api/firewall") {
+      if (method === "POST") {
+        if (body.mode) S.fw_mode = body.mode;
+        if (body.preset) S.preset = body.preset;
+        if (body.threats !== undefined) S.threats = !!body.threats;
+        if (body.telemetry_all !== undefined) S.telemetry_all = !!body.telemetry_all;
+        if (body.block_ipv6 !== undefined) S.block_ipv6 = !!body.block_ipv6;
+        if (body.block_vpn !== undefined) S.block_vpn = !!body.block_vpn;
+        if (body.block_dot !== undefined) S.block_dot = !!body.block_dot;
+        if (body.dns_proxy !== undefined) S.dns_proxy = !!body.dns_proxy;
+        if (body.sticky_identity !== undefined) S.sticky_identity = !!body.sticky_identity;
+        if (body.deep_detect !== undefined) S.deep_detect = !!body.deep_detect;
+        if (body.new_devices) S.new_devices = body.new_devices;
+        if (Array.isArray(body.countries)) S.countries = body.countries;
+        if (Array.isArray(body.l2_block)) S.l2_block = body.l2_block;
+        return { status: 200, json: Object.assign({ ok: true }, buildFirewall(false)) };
       }
-      ["telemetry_all", "threats", "strict_outbound", "block_ipv6", "block_vpn", "block_dot", "sticky_identity", "deep_detect", "peer_filter"].forEach((k) => {
-        if (body[k] !== undefined) S[k] = !!body[k];
+      return { status: 200, json: buildFirewall(qs.get("rules") === "1") };
+    }
+    if (path === "/api/firewall/telemetry") {
+      const rows = FLOW_POOL_BLOCKED.filter((f) => f.reason === "telemetry").map((f, i) => {
+        const d = S.devices[f.devIdx] || S.devices[0];
+        return { ts: now() - (i + 1) * 45, last: now() - (i + 1) * 45, device: d.name, mac: d.mac, label: d.name, ip: d.ip, remote: f.host, host: f.host, addr: f.remote, ports: f.proto + " " + f.port, list: f.list, service: f.list, count: 14 + i * 19, attempts: 14 + i * 19, why: "Telemetry list" };
       });
-      if (body.new_devices) S.new_devices = body.new_devices;
-      if (body.countries) S.countries = body.countries;
-      if (p.includes("white") && body.entry) {
-        if (body.remove) S.white = S.white.filter((x) => x !== body.entry);
-        else if (!S.white.includes(body.entry)) S.white.push(body.entry);
+      return { status: 200, json: { status: buildStatus(), range: qs.get("range") || "24h", rows, total: rows.length, attempts: S.telemetry_today, exceptions: [], categories: [], by_service: [], by_device: [] } };
+    }
+    if (path === "/api/list" && method === "POST") {
+      const arr = body.list === "white" ? S.white : S.black;
+      if (body.add && !arr.includes(body.add)) arr.push(body.add);
+      if (body.remove) {
+        const idx = arr.indexOf(body.remove);
+        if (idx >= 0) arr.splice(idx, 1);
       }
-      if (p.includes("black") && body.entry) {
-        if (body.remove) S.black = S.black.filter((x) => x !== body.entry);
-        else if (!S.black.includes(body.entry)) S.black.push(body.entry);
+      return { status: 200, json: { ok: true, white: S.white, black: S.black } };
+    }
+    if (path === "/api/audit") {
+      if (method === "POST") {
+        S.auditRows.forEach((r) => {
+          if (r.device === body.mac && (!body.remote || r.remote === body.remote)) r.handled = true;
+        });
+        return { status: 200, json: { ok: true, handled: 1 } };
       }
-      return { ok: true, status: statusObj() };
+      const openRows = S.auditRows.filter((r) => !r.handled);
+      return {
+        status: 200,
+        json: {
+          status: buildStatus(),
+          rows: openRows,
+          total: openRows.length,
+          mode: S.fw_mode,
+          auditing: S.devices.filter((d) => d.audit_until > now()).map((d) => ({
+            mac: d.mac, label: d.name, until: d.audit_until,
+            culprit: { what: "acr.samsungcloudsolution.com tcp/443", count: 48, remote: "acr.samsungcloudsolution.com", proto: "tcp", port: 443, reason: "telemetry", dir: "out" }
+          })),
+          offset: -28800
+        }
+      };
+    }
+    if (path === "/api/coach") {
+      return {
+        status: 200,
+        json: {
+          status: buildStatus(),
+          score: 92,
+          items: [
+            { id: "c1", ok: true,  title: "Threat & telemetry feeds active", detail: "Blocking known malware C2 hosts and Smart TV/IoT phone-home." },
+            { id: "c2", ok: true,  title: "RDP (TCP 3389) blocked everywhere", detail: "Stops ransomware lateral movement and WAN scans." },
+            { id: "c3", ok: false, title: "Review 1 new device (Guest Tablet)", detail: "Confirm Guest Tablet belongs on your network or move it to Local-Only.", link: "/devices" }
+          ]
+        }
+      };
+    }
+    if (path === "/api/profile" && method === "POST") {
+      if (body.preset) S.preset = body.preset;
+      return { status: 200, json: { ok: true, preset: S.preset } };
     }
 
-    // --- Ports & Capture Log ---
-    if (p === "/api/ports") {
-      return {
-        status: statusObj(),
-        ports: [
-          { proto: "tcp", port: 443, service: "HTTPS", devices: 8, packets: 412890, bytes: 142000000000, action: "allow" },
-          { proto: "udp", port: 443, service: "QUIC / HTTP3", devices: 6, packets: 198420, bytes: 64000000000, action: "allow" },
-          { proto: "udp", port: 53, service: "DNS (Caught)", devices: 8, packets: 39810, bytes: 4200000, action: "allow" },
-          { proto: "udp", port: 51820, service: "WireGuard VPN", devices: 1, packets: 18420, bytes: 510000000, action: "allow" },
-          { proto: "tcp", port: 853, service: "DNS-over-TLS", devices: 2, packets: 890, bytes: 120000, action: S.block_dot ? "block" : "allow" },
-        ],
-        total: 5,
-      };
-    }
-    if (p === "/api/log") {
-      return { status: statusObj(), rows: S.log_rows, total: S.log_rows.length };
+    // ---- Ports (Global + Per-Device) ----
+    if (path === "/api/ports") {
+      if (method === "POST") {
+        const p = S.ports.find((x) => x.proto === body.proto && Number(x.port) === Number(body.port));
+        if (p) {
+          if (body.choice) { p.choice = body.choice; p.set = body.choice !== "default"; }
+          if (body.action === "seen") p.new = false;
+        }
+        return { status: 200, json: { ok: true } };
+      }
+      const tab = qs.get("tab") || "global";
+      const known = S.ports.map((p) => ({ proto: p.proto, port: p.port, label: p.label, name: p.name }));
+      if (tab === "devices") {
+        const openMac = qs.get("open") || "";
+        const q = (qs.get("q") || "").toLowerCase();
+        const show = qs.get("show") || "";
+        let devs = S.devices.map((d) => {
+          const ownCount = S.ports.filter((p) => p.own_devices.some((o) => o.mac === d.mac)).length;
+          const item = {
+            mac: d.mac,
+            label: d.name || d.hostname || d.mac,
+            ip: d.ip,
+            shut: (d.policy === "block" || d.policy === "lan") ? d.policy : null,
+            own: ownCount
+          };
+          if (d.mac === openMac) {
+            item.ports = S.ports.map((p) => {
+              const mine = p.own_devices.find((o) => o.mac === d.mac);
+              return {
+                proto: p.proto, port: p.port, label: p.label, name: p.name, risk: p.risk,
+                direction: p.direction, new: p.new,
+                choice: mine ? mine.choice : "global",
+                global: p.choice === "default" ? "block_wan" : p.choice,
+                note: mine ? "Device override active" : null,
+                note_warn: false
+              };
+            });
+          }
+          return item;
+        });
+        if (show === "own") devs = devs.filter((d) => d.own > 0);
+        if (show === "none") devs = devs.filter((d) => d.own === 0);
+        if (q) devs = devs.filter((d) => (d.label + " " + d.ip + " " + d.mac).toLowerCase().includes(q));
+        return {
+          status: 200,
+          json: {
+            status: buildStatus(),
+            tab: "devices",
+            total: devs.length,
+            offset: 0,
+            devices: devs,
+            known,
+            with_own: S.devices.filter((d) => S.ports.some((p) => p.own_devices.some((o) => o.mac === d.mac))).length,
+            mode: S.fw_mode
+          }
+        };
+      }
+      return { status: 200, json: { status: buildStatus(), tab: "global", total: S.ports.length, ports: S.ports, known, mode: S.fw_mode } };
     }
 
-    // --- Router ---
-    if (p === "/api/router") {
-      return {
-        status: statusObj(),
-        on: S.modules.router.on,
-        wan: S.router.wan,
-        lan: S.router.lan,
-        dhcp: { on: S.router.dhcp.on, leases: S.devices.length, pool: S.router.dhcp.start + " – " + S.router.dhcp.end },
-        vlans: S.router.vlans.length,
-        forwards: S.router.forwards.filter((f) => f.on).length,
-        vpn: { on: S.router.vpn.on, peers: S.router.vpn.peers.length, active: 1 },
-        qos: S.router.qos,
-        multiwan: S.router.multiwan,
-      };
+    // ---- Capture Log ----
+    if (path === "/api/log") {
+      const kind = qs.get("kind") || "";
+      const q = (qs.get("q") || "").toLowerCase();
+      let rows = S.logRows.slice();
+      if (kind && kind !== "all") rows = rows.filter((r) => r.kind === kind);
+      if (q) rows = rows.filter((r) => (r.text + " " + r.label + " " + r.remote).toLowerCase().includes(q));
+      return { status: 200, json: { status: buildStatus(), rows, total: rows.length, offset: 0 } };
     }
-    if (p === "/api/router/wan") {
-      if (method === "POST") Object.assign(S.router.wan, body);
-      return { status: statusObj(), wan: S.router.wan, multiwan: S.router.multiwan };
+    if (path === "/api/log.txt") {
+      showDemoNotice(
+        "Capture Log Export (Demo Mode)",
+        "Browser sandboxes don't write real gateway log archives to disk.",
+        "Clicking Download exports your filtered Capture Log as a plain-text timestamped .txt file straight from the box's SQLite log."
+      );
+      return { status: 200, text: S.logRows.map((r) => new Date(r.ts * 1000).toISOString() + " [" + r.kind + "] " + r.text).join("\n") };
     }
-    if (p === "/api/router/multiwan") {
-      if (method === "POST") Object.assign(S.router.multiwan, body);
-      return { status: statusObj(), multiwan: S.router.multiwan };
-    }
-    if (p === "/api/router/dhcp") {
-      if (method === "POST") Object.assign(S.router.dhcp, body);
-      return {
-        status: statusObj(),
-        dhcp: S.router.dhcp,
-        lan: S.router.lan,
-        leases: S.devices.map((d) => ({ mac: d.mac, ip: d.ip, name: d.name, expires: t + 43200, static: S.router.dhcp.reservations.some((r) => r.mac === d.mac) })),
-      };
-    }
-    if (p === "/api/router/vlans") {
-      if (method === "POST" && body.id && body.name) {
-        S.router.vlans.push({ id: Number(body.id), name: body.name, subnet: body.subnet || `192.168.${body.id}.1/24`, dhcp: true, isolate: !!body.isolate, devices: 0 });
+
+    // ---- Router Module ----
+    if (path === "/api/router") {
+      if (method === "POST") {
+        if (body.enabled !== undefined) S.router_on = !!body.enabled;
+        return { status: 200, json: Object.assign({ ok: true }, buildRouter()) };
       }
-      return { status: statusObj(), vlans: S.router.vlans };
+      return { status: 200, json: buildRouter() };
     }
-    if (p === "/api/router/forwards") {
+    if (path === "/api/router/check") {
+      return { status: 200, json: { ok: true, wan_up: true, latency_ms: 8, ip: "98.142.64.21", message: "Internet reachable (8 ms to 1.1.1.1)." } };
+    }
+    if (path === "/api/router/vlans") {
       if (method === "POST" && body.name) {
-        S.router.forwards.push({ id: "pf-" + Date.now(), name: body.name, proto: body.proto || "tcp", ext_port: Number(body.ext_port) || 8080, int_ip: body.int_ip || "192.168.10.20", int_port: Number(body.int_port) || 8080, on: true });
+        const tag = Number(body.tag || body.id || 40);
+        S.vlans.push({ id: tag, tag, name: body.name, untagged: false, cidr: body.cidr || ("192.168." + tag + ".0/24"), gateway: "192.168." + tag + ".1", dhcp: true, isolate: !!body.isolate, internet: true, devices: 0 });
       }
-      return { status: statusObj(), forwards: S.router.forwards };
+      return { status: 200, json: { status: buildStatus(), enabled: S.router_on, vlans: S.vlans } };
     }
-    if (p === "/api/router/vpn") {
-      if (method === "POST" && body.name) {
-        const idx = S.router.vpn.peers.length + 2;
-        S.router.vpn.peers.push({ id: "wg-" + Date.now(), name: body.name, ip: `10.66.0.${idx}/32`, pubkey: "dE4mO0kEy1pEeR2vPn3wIrEgUaRd4sIm5uLaTeD6aBc=", last_handshake: 0, rx_bytes: 0, tx_bytes: 0, on: true, full_tunnel: true });
+    if (path === "/api/router/forwards") {
+      if (method === "POST") {
+        if (body.action === "delete") S.forwards = S.forwards.filter((f) => f.id !== body.id);
+        else if (body.name) {
+          S.forwards.push({
+            id: "fwd-" + (S.forwards.length + 1),
+            name: body.name, proto: body.proto || "tcp",
+            ext_from: Number(body.ext_from || 8080), ext_to: Number(body.ext_to || body.ext_from || 8080),
+            int_ip: body.int_ip || "192.168.10.20", int_port: Number(body.int_port || 8080),
+            device_id: "00:11:32:9e:44:7c", device_name: "Synology NAS", enabled: true, state: "working"
+          });
+        }
       }
-      return { status: statusObj(), vpn: S.router.vpn };
-    }
-    if (p === "/api/router/qos") {
-      if (method === "POST") Object.assign(S.router.qos, body);
-      return { status: statusObj(), qos: S.router.qos };
-    }
-
-    // --- DNS ---
-    if (p === "/api/dns") {
-      const range = u.searchParams.get("range") || "24h";
-      const n = range === "1h" ? 12 : range === "7d" ? 28 : range === "30d" ? 30 : 24;
-      const lbl = range === "1h" ? "EACH BAR 5 MIN" : range === "7d" ? "EACH BAR 6 HOURS" : range === "30d" ? "EACH BAR 1 DAY" : "EACH BAR 1 HOUR";
-      const chart = [];
-      for (let i = 0; i < n; i++) {
-        const w = Math.sin(i * 0.55) * 0.35 + 1;
-        chart.push({ allowed: Math.round(640 * w), blocked: Math.round(172 * w) });
-      }
-      const dnsState = !S.modules.dns.on ? "off" : (S.dns.paused_until > t ? "paused" : "running");
       return {
-        status: statusObj(),
-        service: {
-          state: dnsState,
-          via: S.dns.via,
-          listen: S.modules.dns.on ? "Port 53 on the LAN, IPv4 and IPv6" : null,
-          up_secs: S.uptime_base + (t - START_TS),
-          paused_minutes: S.dns.paused_until > t ? Math.ceil((S.dns.paused_until - t) / 60) : null,
-          resumes_at: S.dns.paused_until > t ? S.dns.paused_until : null,
-        },
-        totals: S.modules.dns.on ? { queries: 19840, blocked: 4128, cached_pct: 36, avg_ms: 14 } : null,
-        cache_on: S.dns.cache_on,
-        lists: {
-          fetched: true,
-          domains: S.dns.lists.filter((l) => l.on).reduce((a, b) => a + b.domains, 0),
-          on: S.dns.lists.filter((l) => l.on).length,
-        },
-        chart: chart,
-        bar_label: lbl,
-        top_domains: [
-          { name: "api.github.com", n: 1420 },
-          { name: "homeassistant.local", n: 1180 },
-          { name: "apple.com", n: 940 },
-          { name: "ibgeek.me", n: 410 },
-        ],
-        top_blocked: [
-          { name: "lgad.cjpowercast.com", n: 912 },
-          { name: "telemetry.nvidia.com", n: 640 },
-          { name: "pagead2.googlesyndication.com", n: 518 },
-          { name: "metrics.icloud.com", n: 310 },
-        ],
-        top_clients: S.devices.slice(0, 5).map((d, i) => ({ label: d.name, ip: d.ip, n: 4200 - i * 650 })),
+        status: 200,
+        json: {
+          status: buildStatus(),
+          enabled: S.router_on,
+          upnp: false,
+          loopback: true,
+          forwards: S.forwards,
+          devices: S.devices.map(formatDevice)
+        }
       };
     }
-    if (p === "/api/dns/log") {
-      return { status: statusObj(), queries: S.dns.queries, total: S.dns.queries.length };
+    if (path === "/api/router/dhcp" || path === "/api/router/lan") {
+      return {
+        status: 200,
+        json: {
+          status: buildStatus(),
+          enabled: S.router_on,
+          cidr: "192.168.10.1/24",
+          range_start: "192.168.10.50",
+          range_end: "192.168.10.220",
+          lease_secs: 86400,
+          leases: S.devices.map((d) => ({ mac: d.mac, ip: d.ip, hostname: d.hostname, label: d.name, expires: now() + 43200, static: d.policy === "trusted" }))
+        }
+      };
     }
-    if (p === "/api/dns/lists") {
+    if (path === "/api/router/vpn") {
+      return {
+        status: 200,
+        json: {
+          status: buildStatus(),
+          enabled: true,
+          listen_port: 51820,
+          public_key: "fG7kM9x2L4pQ8vR1nT5wY0zC3bN6jH8sD2aE4uI7mK0=",
+          endpoint: "98.142.64.21:51820",
+          subnet: "10.66.0.1/24",
+          peers: [
+            { id: "p1", name: "Tony's iPhone (Road Warrior)", ip: "10.66.0.2", last_handshake: now() - 42, rx_bytes: 18400000, tx_bytes: 6200000, active: true },
+            { id: "p2", name: "Travel Laptop", ip: "10.66.0.3", last_handshake: now() - 86400 * 2, rx_bytes: 94000000, tx_bytes: 21000000, active: false }
+          ]
+        }
+      };
+    }
+    if (path === "/api/router/qos") {
+      return { status: 200, json: { status: buildStatus(), enabled: true, tier: "cake", down_mbps: 900, up_mbps: 400, grade: "A+" } };
+    }
+    if (path === "/api/router/multiwan" || path === "/api/router/dualwan") {
+      return { status: 200, json: Object.assign({ status: buildStatus() }, buildHealthReport().multiwan) };
+    }
+    if (path === "/api/router/multiwan/switch" && method === "POST") {
+      return { status: 200, json: { ok: true, active: body.wan || "wan1" } };
+    }
+
+    // ---- DNS Module ----
+    if (path === "/api/dns" || path === "/api/dns/") {
+      return {
+        status: 200,
+        json: {
+          status: buildStatus(),
+          enabled: S.dns_on,
+          queries_today: S.dns_queries_today,
+          blocked_today: S.dns_blocked_today,
+          cached_today: S.dns_cached_today,
+          block_pct: Math.round((S.dns_blocked_today / Math.max(1, S.dns_queries_today)) * 1000) / 10,
+          cache_pct: Math.round((S.dns_cached_today / Math.max(1, S.dns_queries_today)) * 1000) / 10,
+          upstreams: [
+            { name: "Cloudflare DoT", addr: "1.1.1.1:853", proto: "dot", ok: true, ms: 9 },
+            { name: "Quad9 DoT",      addr: "9.9.9.9:853", proto: "dot", ok: true, ms: 14 }
+          ],
+          local_domain: "home.lan",
+          rebind_protect: true,
+          dnssec: true,
+          queries: S.dnsQueries.slice(0, 40)
+        }
+      };
+    }
+    if (path === "/api/dns/lists") {
       if (method === "POST" && body.id) {
-        const it = S.dns.lists.find((x) => x.id === body.id);
-        if (it && body.on !== undefined) it.on = !!body.on;
+        const l = S.dnsLists.find((x) => x.id === body.id);
+        if (l && body.enabled !== undefined) l.enabled = !!body.enabled;
       }
-      return { status: statusObj(), lists: S.dns.lists, total_domains: S.dns.lists.filter((x) => x.on).reduce((a, b) => a + b.domains, 0) };
-    }
-    if (p === "/api/dns/records") {
-      if (method === "POST" && body.name && body.value) {
-        S.dns.records.push({ id: "rec-" + Date.now(), name: body.name, type: body.type || "A", value: body.value, ttl: Number(body.ttl) || 300 });
-      }
-      return { status: statusObj(), records: S.dns.records };
-    }
-    if (p === "/api/dns/settings") {
-      if (method === "POST") Object.assign(S.dns, body);
       return {
-        status: statusObj(),
-        upstreams: S.dns.upstreams,
-        providers: [
-          { id: "quad9", name: "Quad9 (DoT)" },
-          { id: "cloudflare", name: "Cloudflare (DoH)" },
-          { id: "mullvad", name: "Mullvad Adblock (DoT)" },
-          { id: "nextdns", name: "NextDNS (DoH)" },
-        ],
-        dnssec: S.dns.dnssec,
-        encrypted_only: S.dns.encrypted_only,
-        order: S.dns.order,
-        router_on: S.modules.router.on,
-        via: S.dns.via,
-        cache_on: S.dns.cache_on,
-        cache_size: S.dns.cache_size,
-        cache_count: S.dns.cache_count,
-        cache_hit_pct: 36.3,
-        rate_on: S.dns.rate_on,
-        rate_limit: S.dns.rate_limit,
-        keep_days: S.dns.keep_days,
-        block_dot: S.block_dot,
-        rebind_protect: S.dns.rebind_protect,
-        rebind_ok: S.dns.rebind_ok,
-        rebind_max: 50,
-        service: { running: S.modules.dns.on, state: S.modules.dns.on ? "running" : "off", via: S.dns.via, paused_until: S.dns.paused_until },
+        status: 200,
+        json: {
+          status: buildStatus(),
+          enabled: S.dns_on,
+          update_time: "03:30",
+          unique_domains: 184920,
+          lists: S.dnsLists
+        }
       };
     }
-    if (p === "/api/dns/pause") {
-      const mins = Number(body.minutes || 0);
-      S.dns.paused_until = mins > 0 ? t + mins * 60 : 0;
-      return { ok: true, paused_until: S.dns.paused_until, status: statusObj() };
+    if (path === "/api/dns/queries" || path === "/api/dns/log") {
+      return { status: 200, json: { status: buildStatus(), rows: S.dnsQueries, queries: S.dnsQueries, total: S.dnsQueries.length } };
+    }
+    if (path === "/api/dns/records" || path === "/api/dns/local") {
+      return {
+        status: 200,
+        json: {
+          status: buildStatus(),
+          domain: "home.lan",
+          records: [
+            { name: "foil.home.lan", type: "A", value: "192.168.10.1" },
+            { name: "nas.home.lan",  type: "A", value: "192.168.10.20" },
+            { name: "ha.home.lan",   type: "A", value: "192.168.10.25" }
+          ]
+        }
+      };
     }
 
-    // --- Settings, Modules, Storage, Users, Updates ---
-    if (p === "/api/modules") {
+    // ---- Settings, Users, Certs, Notify, Reference, Storage, Updates, Speed Test ----
+    if (path === "/api/settings") {
       if (method === "POST") {
-        if (body.router !== undefined) { S.modules.router.on = !!body.router; S.router.on = !!body.router; }
-        if (body.dns !== undefined) { S.modules.dns.on = !!body.dns; S.dns.on = !!body.dns; S.dns_proxy = !!body.dns; }
-        updateDemoBar();
+        if (body.theme) S.theme = body.theme;
+        if (body.layout) S.layout = body.layout;
+        if (body.timezone) S.timezone = body.timezone;
+        if (body.admin_from) S.admin_from = body.admin_from;
+        if (body.ssh_from) S.ssh_from = body.ssh_from;
+        if (body.router_on !== undefined) S.router_on = !!body.router_on;
+        if (body.dns_on !== undefined) S.dns_on = !!body.dns_on;
+        return { status: 200, json: Object.assign({ ok: true }, buildSettings()) };
       }
-      return { status: statusObj(), router: S.modules.router, dns: S.modules.dns };
+      return { status: 200, json: buildSettings() };
     }
-    if (p === "/api/settings") {
-      if (method === "POST") {
-        if (body.hostname) S.hostname = body.hostname;
-        if (body.admin_port) S.admin_port = Number(body.admin_port) || 8443;
+    if (path === "/api/users") {
+      return { status: 200, json: buildUsers() };
+    }
+    if (path === "/api/certs") {
+      return { status: 200, json: buildCerts() };
+    }
+    if (path === "/api/certs/foilgateway-ca.crt" || path === "/api/certs/foilgateway-ca.cer") {
+      showDemoNotice(
+        "Local CA Certificate Download (Demo Mode)",
+        "This browser demo does not generate a private root key for your LAN.",
+        "On your real FoilGateway box, this downloads your unique local Root CA certificate so browsers trust https://foil.home.lan with zero warnings."
+      );
+      return { status: 200, text: "-----BEGIN CERTIFICATE-----\nDEMO-ONLY-PLACEHOLDER\n-----END CERTIFICATE-----\n" };
+    }
+    if (path === "/api/notify") {
+      if (method === "POST" && body.action === "save" && body.name) {
+        S.notifyDests.push({ id: "n" + (S.notifyDests.length + 1), name: body.name, url: body.url || "https://ntfy.sh/demo", events: body.events || ["alert"], secret_made: true, last_sent: now(), last_result: "200 OK (demo)" });
+      }
+      if (method === "POST" && body.action === "delete") {
+        S.notifyDests = S.notifyDests.filter((d) => d.id !== body.id);
       }
       return {
-        status: statusObj(),
-        hostname: S.hostname,
-        admin_port: S.admin_port,
-        timezone: "America/Los_Angeles",
-        wan_iface: S.wan_iface,
-        lan_iface: S.lan_iface,
-        mgmt_allow: ["192.168.10.0/24"],
-        tls_valid_until: t + 86400 * 320,
-        modules: S.modules,
+        status: 200,
+        json: {
+          status: buildStatus(),
+          dests: S.notifyDests,
+          recent: [{ ts: now() - 580, dest: "Home Pushover / ntfy", event: "new_device", ok: true, result: "200 OK" }],
+          events: NOTIFY_EVENTS
+        }
       };
     }
-    if (p === "/api/storage") {
+    if (path === "/api/reference") {
       return {
-        status: statusObj(),
-        disk: { used_mb: 1840, total_mb: 10240, pct: 18 },
-        snapshots: S.snapshots,
+        status: 200,
+        json: {
+          auth: "Send the key in the Authorization header: Bearer fgk_...",
+          perms: API_PERMS,
+          routes: API_ROUTES
+        }
       };
     }
-    if (p === "/api/snapshots") {
-      if (method === "POST") {
-        S.snapshots.unshift({ id: "snap-" + Date.now(), ts: t, label: body.label || "Manual snapshot", size: 43100, auto: false });
+    if (path === "/api/storage") {
+      return {
+        status: 200,
+        json: {
+          status: buildStatus(),
+          used_mb: 2104, total_mb: 16384, free_mb: 14280,
+          log_mb: 48, db_mb: 18,
+          snapshots: [
+            { id: "snap-1", ts: now() - 86400, label: "Before v3.0.1 upgrade", size_kb: 312 },
+            { id: "snap-2", ts: now() - 86400 * 7, label: "Weekly auto-snapshot", size_kb: 298 }
+          ]
+        }
+      };
+    }
+    if (path === "/api/updates" || path === "/api/updates/check") {
+      return {
+        status: 200,
+        json: {
+          status: buildStatus(),
+          installed: DEMO_VERSION,
+          current: DEMO_VERSION,
+          latest: DEMO_VERSION,
+          available: false,
+          checked_at: now(),
+          notes: "You are running the latest FoilGateway v3.0.1 release."
+        }
+      };
+    }
+    if (path === "/api/updates/progress") {
+      return { status: 200, json: { running: false, pct: 100, step: "Idle" } };
+    }
+    if (path === "/api/updates/ack" || path === "/api/update-pending" || path === "/api/confirm" || path === "/api/ping") {
+      return { status: 200, json: { ok: true, pending: false, pong: true } };
+    }
+    if (path === "/api/speed-test") {
+      if (method === "POST" && body.action === "run") {
+        S.speedRunning = true;
+        setTimeout(() => {
+          S.speedRunning = false;
+          S.speedHistory.unshift({
+            ts: now(),
+            down_mbps: Math.round((925 + Math.random() * 25) * 10) / 10,
+            up_mbps: Math.round((398 + Math.random() * 22) * 10) / 10,
+            ping_ms: Math.round((7.4 + Math.random() * 1.8) * 10) / 10,
+            jitter_ms: Math.round((0.8 + Math.random() * 0.6) * 10) / 10,
+            server: "Seattle, WA (Simulated)"
+          });
+        }, 1800);
+        return { status: 200, json: { ok: true, running: true } };
       }
-      return { status: statusObj(), snapshots: S.snapshots };
-    }
-    if (p === "/api/users") {
-      return { status: statusObj(), users: S.users, tokens: [{ id: "tok-1", name: "Home Assistant Sensor", created: t - 86400 * 14, last_used: t - 30, scope: "read" }] };
-    }
-    if (p === "/api/updates") {
-      return {
-        status: statusObj(),
-        current: "3.0.1",
-        latest: "3.0.1",
-        up_to_date: true,
-        channel: "stable",
-        checked_at: t - 1200,
-        release_notes: "FoilGateway Network v3.0.1 — 642/642 tests passing, full Router + DNS + WireGuard + SQM + VLANs.",
-      };
-    }
-    if (p === "/api/speed-test") {
-      return { ok: true, down_mbps: 248.4, up_mbps: 36.2, ping_ms: 26.8, jitter_ms: 3.1 };
-    }
-    if (p === "/api/health-report") {
-      return { status: statusObj(), ok: true, score: 100, grade: "ok", summary: "All systems healthy", checks: [{ name: "Firewall", ok: true }, { name: "DNSSEC", ok: true }, { name: "Management Safety", ok: true }] };
+      return { status: 200, json: { status: buildStatus(), running: S.speedRunning, latest: S.speedHistory[0], history: S.speedHistory } };
     }
 
-    // Fallback for any other POST/GET endpoint so nothing ever errors in demo mode
-    return { ok: true, status: statusObj(), demo: true };
+    // ---- Hardware-Only Actions (Clear Demo Explanation) ----
+    if (path === "/api/restart") {
+      showDemoNotice(
+        "Gateway Restart (Demo Mode)",
+        "This interactive demo runs inside your web browser rather than on a physical Linux box.",
+        "Clicking Restart gracefully reloads FoilGateway services (or reboots the appliance) while keeping your firewall rules intact during boot."
+      );
+      return { status: 200, json: { ok: true, demo_notice: true } };
+    }
+    if (path === "/api/backup" || path === "/api/storage/backup") {
+      showDemoNotice(
+        "Encrypted Config Backup (Demo Mode)",
+        "Browser demo state lives only in temporary memory and resets when you reload.",
+        "On a real FoilGateway box, this downloads a single portable backup archive containing your devices, firewall policy, VLANs, DNS lists, and WireGuard keys."
+      );
+      return { status: 200, json: { ok: true, demo_notice: true } };
+    }
+    if (path === "/api/restore" || path === "/api/snapshots/restore") {
+      showDemoNotice(
+        "Restore Configuration (Demo Mode)",
+        "No disk or hardware config is modified in the browser demo.",
+        "On a real FoilGateway box, restoring a backup or snapshot validates the config, applies it with a 60-second safety rollback timer, and reverts automatically if you lose connection."
+      );
+      return { status: 200, json: { ok: true, demo_notice: true } };
+    }
+    if (path === "/api/updates/install" || path === "/api/rollback-version") {
+      showDemoNotice(
+        "Signed Firmware Update / Rollback (Demo Mode)",
+        "The browser demo is pinned to the live v3.0.1 UI bundle.",
+        "On a real FoilGateway box, updates verify the Ed25519 signature before swapping the binary and keep the previous version one click away for instant rollback."
+      );
+      return { status: 200, json: { ok: true, demo_notice: true } };
+    }
+    if (path === "/api/hold") {
+      return { status: 200, json: { ok: true, held: false, why: "" } };
+    }
+
+    // ---- Fallback ----
+    return { status: 200, json: { ok: true, status: buildStatus() } };
   }
 
-  // Intercept window.fetch for /api/*
-  const origFetch = window.fetch.bind(window);
-  window.fetch = function (input, init) {
+  // ---------- Intercept window.fetch ----------
+  const realFetch = window.fetch.bind(window);
+  window.fetch = async function (input, init) {
     const urlStr = typeof input === "string" ? input : (input && input.url) || "";
-    const method = ((init && init.method) || "GET").toUpperCase();
-    if (urlStr.startsWith("/api/") || urlStr.includes("/api/")) {
-      const data = handleApi(method, urlStr, init && init.body);
-      return Promise.resolve(new Response(JSON.stringify(data), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      }));
+    const u = new URL(urlStr, window.location.origin);
+    if (u.pathname.startsWith("/api/")) {
+      const method = ((init && init.method) || (input && input.method) || "GET").toUpperCase();
+      const bodyText = init && typeof init.body === "string" ? init.body : "";
+      const res = await handleApi(method, u.pathname + u.search, bodyText);
+      if (res.text !== undefined) {
+        return new Response(res.text, { status: res.status, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+      }
+      return new Response(JSON.stringify(res.json), { status: res.status, headers: { "Content-Type": "application/json" } });
     }
-    return origFetch(input, init);
+    return realFetch(input, init);
   };
 
-  // Mock EventSource("/api/events") so live dashboard ticker works without network errors
-  class DemoEventSource {
-    constructor(url) {
-      this.url = url;
-      this.readyState = 1;
-      this._listeners = {};
-      this._timer = setInterval(() => {
-        const ev = new MessageEvent("message", {
-          data: JSON.stringify({ type: "tick", ts: NOW(), status: statusObj() }),
-        });
-        if (typeof this.onmessage === "function") this.onmessage(ev);
-        (this._listeners.message || []).forEach((fn) => fn(ev));
-      }, 4000);
-    }
-    addEventListener(type, fn) {
-      (this._listeners[type] = this._listeners[type] || []).push(fn);
-    }
-    removeEventListener(type, fn) {
-      this._listeners[type] = (this._listeners[type] || []).filter((x) => x !== fn);
-    }
-    close() {
-      this.readyState = 2;
-      clearInterval(this._timer);
-    }
-  }
-  window.EventSource = DemoEventSource;
-
-  // Slim top Demo Switcher Bar (lets visitors try First Setup + all 4 modes in 1 click)
-  function switchDemoMode(mode) {
-    S = makeInitialState(mode);
-    const dest = mode === "setup" ? "/setup" : "/";
-    if (typeof window.__fgNavigate === "function") {
-      window.__fgNavigate(dest, true);
-    } else {
-      location.hash = "#" + dest;
-      location.reload();
-    }
-    updateDemoBar();
-  }
-
-  function updateDemoBar() {
-    const bar = document.getElementById("fg-demo-bar");
-    if (!bar) return;
-    const p = window.__demoPath();
-    const active = p === "/setup"
-      ? "setup"
-      : (S.modules.router.on && S.modules.dns.on) ? "allinone"
-      : (S.modules.router.on && !S.modules.dns.on) ? "router"
-      : (!S.modules.router.on && S.modules.dns.on) ? "bridge-dns"
-      : "bridge";
-    bar.querySelectorAll("button[data-mode]").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.mode === active);
+  // ---------- Intercept EventSource (/api/events) ----------
+  const sseListeners = [];
+  window.EventSource = function DemoEventSource(url) {
+    this.url = url;
+    this.readyState = 1;
+    this._ls = {};
+    this.addEventListener = (type, fn) => {
+      (this._ls[type] = this._ls[type] || []).push(fn);
+    };
+    this.removeEventListener = (type, fn) => {
+      if (!this._ls[type]) return;
+      this._ls[type] = this._ls[type].filter((f) => f !== fn);
+    };
+    this.close = () => { this.readyState = 2; };
+    sseListeners.push(this);
+    setTimeout(() => { if (typeof this.onopen === "function") this.onopen({ type: "open" }); }, 50);
+  };
+  function emitSse(type, payload) {
+    const data = JSON.stringify(payload);
+    sseListeners.forEach((es) => {
+      if (es.readyState !== 1) return;
+      const evt = { type, data };
+      (es._ls[type] || []).forEach((fn) => { try { fn(evt); } catch (_) {} });
+      if (type === "message" && typeof es.onmessage === "function") { try { es.onmessage(evt); } catch (_) {} }
     });
   }
 
+  // ---------- Live Traffic Simulator (runs every 2.5s) ----------
+  setInterval(() => {
+    S.simTick += 1;
+    const t = now();
+    // Vary live WAN throughput smoothly
+    const wave = Math.sin(S.simTick * 0.65);
+    S.wan_down_bps = Math.round(36000000 + wave * 18000000 + Math.random() * 9000000);
+    S.wan_up_bps   = Math.round(8500000  + Math.cos(S.simTick * 0.5) * 4200000 + Math.random() * 2500000);
+
+    // Vary active device rates & cumulative bytes
+    S.devices.forEach((d, idx) => {
+      const f = 0.7 + 0.6 * Math.abs(Math.sin((S.simTick + idx * 2) * 0.5));
+      d.down_rate = Math.round(d.down_rate * 0.65 + (d.down_rate * f) * 0.35);
+      d.up_rate   = Math.round(d.up_rate * 0.65 + (d.up_rate * f) * 0.35);
+      d.down += Math.round(d.down_rate * 0.3);
+      d.up   += Math.round(d.up_rate * 0.3);
+      if (idx < 8) d.last_seen = t - (idx % 4);
+    });
+
+    // Append realistic DNS query
+    const dq = DNS_SIM_POOL[S.simTick % DNS_SIM_POOL.length];
+    const ddev = S.devices[dq.devIdx] || S.devices[0];
+    S.dns_queries_today += 3;
+    if (dq.action === "blocked") S.dns_blocked_today += 1;
+    if (dq.action === "cached")  S.dns_cached_today  += 1;
+    S.dnsQueries.unshift({
+      ts: t, client: ddev.ip, device: ddev.name,
+      q: dq.q, qtype: dq.qtype, action: dq.action,
+      answer: dq.answer, ms: dq.ms, list: dq.list || ""
+    });
+    if (S.dnsQueries.length > 80) S.dnsQueries.length = 80;
+
+    // Every other tick, append a realistic firewall/telemetry block event
+    if (S.simTick % 2 === 0) {
+      const bf = FLOW_POOL_BLOCKED[S.simTick % FLOW_POOL_BLOCKED.length];
+      const bdev = S.devices[bf.devIdx] || S.devices[0];
+      S.blocked_today += 1;
+      if (bf.reason === "telemetry") {
+        S.telemetry_today += 1;
+        bdev.telemetry_blocked_count = (bdev.telemetry_blocked_count || 0) + 1;
+      }
+      S.nextLogId += 1;
+      S.logRows.unshift({
+        id: S.nextLogId, ts: t, kind: "block",
+        device: bdev.mac, label: bdev.name,
+        remote: bf.host, proto: bf.proto, port: bf.port,
+        reason: bf.reason,
+        text: "Blocked " + bf.list + " — " + bdev.name + " -> " + bf.host + ":" + bf.port
+      });
+      if (S.logRows.length > 100) S.logRows.length = 100;
+    }
+
+    emitSse("status", buildStatus());
+  }, 2500);
+
+  // ---------- SPA Navigation Intercept for /login & /setup ----------
+  document.addEventListener("click", (e) => {
+    const a = e.target && e.target.closest ? e.target.closest("a[href]") : null;
+    if (!a) return;
+    const href = a.getAttribute("href") || "";
+    if (href === "/login" || href === "/setup") {
+      e.preventDefault();
+      if (href === "/setup") {
+        S.setupMode = true;
+        document.body.dataset.page = "setup";
+      } else {
+        S.loggedIn = true;
+        S.setupMode = false;
+        document.body.dataset.page = "dashboard";
+      }
+      window.history.pushState({}, "", href === "/setup" ? "/setup" : "/");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    }
+  }, true);
+
+  // ---------- Initial Body Page ----------
+  if (S.setupMode) {
+    document.body.dataset.page = "setup";
+  } else {
+    document.body.dataset.page = "dashboard";
+  }
+
+  // ---------- Demo Banner + Zero-Cutoff Viewport CSS ----------
   function mountDemoBar() {
-    if (document.getElementById("fg-demo-bar")) return;
     const style = document.createElement("style");
+    style.id = "fg-demo-style";
     style.textContent = `
-      body { padding-top: 40px !important; }
+      :root { --demo-bar-h: 40px; }
+      html, body { height: 100% !important; margin: 0 !important; }
+      body { padding-top: var(--demo-bar-h) !important; box-sizing: border-box !important; }
+      .shell, aside, main, .solo, body.layout-v3 .shell {
+        height: calc(100vh - var(--demo-bar-h)) !important;
+        height: calc(100dvh - var(--demo-bar-h)) !important;
+        max-height: calc(100dvh - var(--demo-bar-h)) !important;
+        box-sizing: border-box !important;
+      }
+      .map-panel.full, .overlay, .v3-qf-overlay, .v3-drawer-bg {
+        top: var(--demo-bar-h) !important;
+        height: calc(100vh - var(--demo-bar-h)) !important;
+        height: calc(100dvh - var(--demo-bar-h)) !important;
+        box-sizing: border-box !important;
+      }
       #fg-demo-bar {
-        position: fixed; top: 0; left: 0; right: 0; height: 40px; z-index: 99999;
-        background: #0b1120; border-bottom: 1px solid #1e293b; color: #e2e8f0;
-        display: flex; align-items: center; justify-content: space-between;
-        padding: 0 14px; font: 500 12.5px/1 system-ui, -apple-system, sans-serif;
-        gap: 10px; box-sizing: border-box;
+        position: fixed; top: 0; left: 0; right: 0; height: var(--demo-bar-h);
+        z-index: 99999; display: flex; align-items: center; gap: 10px;
+        padding: 0 14px; background: #0f172a; color: #e2e8f0;
+        border-bottom: 1px solid #334155; font: 12.5px/1.2 system-ui, -apple-system, sans-serif;
+        box-sizing: border-box;
       }
-      #fg-demo-bar .left, #fg-demo-bar .modes, #fg-demo-bar .right {
-        display: flex; align-items: center; gap: 6px; overflow-x: auto; white-space: nowrap;
+      #fg-demo-bar .fg-badge {
+        background: #22c55e22; color: #4ade80; border: 1px solid #22c55e55;
+        padding: 2px 8px; border-radius: 999px; font-weight: 600; white-space: nowrap;
       }
-      #fg-demo-bar .pill {
-        background: #0f766e; color: #f0fdfa; font-weight: 700; font-size: 11px;
-        padding: 3px 7px; border-radius: 999px; letter-spacing: .03em;
+      #fg-demo-bar select, #fg-demo-bar button {
+        background: #1e293b; color: #f8fafc; border: 1px solid #475569;
+        border-radius: 6px; padding: 4px 8px; font-size: 12px; cursor: pointer;
       }
-      #fg-demo-bar button {
-        background: #1e293b; color: #cbd5e1; border: 1px solid #334155;
-        border-radius: 6px; padding: 5px 9px; font: inherit; cursor: pointer;
-        transition: background .12s, color .12s, border-color .12s;
-      }
-      #fg-demo-bar button:hover { background: #334155; color: #fff; }
-      #fg-demo-bar button.active { background: #2563eb; border-color: #3b82f6; color: #fff; }
-      #fg-demo-bar a { color: #93c5fd; text-decoration: none; font-weight: 600; }
+      #fg-demo-bar a { color: #38bdf8; text-decoration: none; margin-left: auto; white-space: nowrap; }
       #fg-demo-bar a:hover { text-decoration: underline; }
-      @media (max-width: 780px) { #fg-demo-bar .hide-sm { display: none; } }
+      #fg-demo-modal {
+        position: fixed; inset: 0; top: var(--demo-bar-h); z-index: 100000;
+        background: rgba(2, 6, 23, 0.72); display: flex; align-items: center; justify-content: center;
+        padding: 16px;
+      }
+      .fg-dm-card {
+        background: #0f172a; color: #e2e8f0; border: 1px solid #334155; border-radius: 12px;
+        max-width: 460px; width: 100%; padding: 18px 20px; box-shadow: 0 20px 50px rgba(0,0,0,0.5);
+        font: 13.5px/1.5 system-ui, -apple-system, sans-serif;
+      }
+      .fg-dm-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; font-size: 15px; }
+      .fg-dm-x { background: transparent; border: 0; color: #94a3b8; cursor: pointer; font-size: 16px; }
+      .fg-dm-why, .fg-dm-real { margin: 8px 0; color: #cbd5e1; }
+      .fg-dm-foot { margin-top: 14px; text-align: right; }
+      .fg-dm-ok { background: #2563eb; color: #fff; border: 0; border-radius: 7px; padding: 6px 14px; cursor: pointer; font-weight: 600; }
     `;
     document.head.appendChild(style);
 
     const bar = document.createElement("div");
     bar.id = "fg-demo-bar";
-    bar.innerHTML = `
-      <div class="left">
-        <span class="pill">LIVE DEMO</span>
-        <span class="hide-sm">FoilGateway v3.0.1</span>
-      </div>
-      <div class="modes">
-        <button data-mode="setup">First Setup</button>
-        <button data-mode="bridge">1. Gateway Only</button>
-        <button data-mode="bridge-dns">2. Gateway + DNS</button>
-        <button data-mode="router">3. Router + DHCP</button>
-        <button data-mode="allinone">4. All-in-One</button>
-      </div>
-      <div class="right">
-        <a href="../">← ibgeek.me</a>
-      </div>
-    `;
-    bar.querySelectorAll("button[data-mode]").forEach((b) => {
-      b.addEventListener("click", () => switchDemoMode(b.dataset.mode));
-    });
+    bar.innerHTML =
+      '<span class="fg-badge">LIVE SIMULATED DEMO</span>' +
+      '<label style="display:flex;align-items:center;gap:6px;">Mode: ' +
+        '<select id="fg-demo-mode">' +
+          Object.keys(MODES).map((k) => '<option value="' + k + '"' + (k === S.modeKey ? ' selected' : '') + '>' + MODES[k].label + '</option>').join("") +
+        '</select>' +
+      '</label>' +
+      '<button type="button" id="fg-demo-reset">Reset demo</button>' +
+      '<span style="color:#94a3b8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Simulated traffic active — click any device, map, port, or setting</span>' +
+      '<a href="../">← Back to ibgeek.me</a>';
     document.body.prepend(bar);
-    updateDemoBar();
-  }
 
-  // Keep /login and /setup links inside the demo SPA instead of triggering 404 on GitHub Pages
-  document.addEventListener("click", (e) => {
-    const a = e.target && e.target.closest ? e.target.closest("a[href]") : null;
-    if (!a || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-    const href = a.getAttribute("href");
-    if (href === "/login" || href === "/setup") {
-      e.preventDefault();
-      const dest = href === "/login" ? "/" : "/setup";
-      if (typeof window.__fgNavigate === "function") window.__fgNavigate(dest, true);
-    }
-  }, true);
+    document.getElementById("fg-demo-mode").addEventListener("change", (e) => {
+      const next = e.target.value;
+      const base = document.querySelector("base") ? document.querySelector("base").getAttribute("href") : "./";
+      window.location.href = base + "?mode=" + encodeURIComponent(next);
+    });
+    document.getElementById("fg-demo-reset").addEventListener("click", () => {
+      const base = document.querySelector("base") ? document.querySelector("base").getAttribute("href") : "./";
+      window.location.href = base + "?mode=" + encodeURIComponent(S.modeKey);
+    });
+  }
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", mountDemoBar);
