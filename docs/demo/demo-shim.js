@@ -1,11 +1,11 @@
 /* FoilGateway Interactive Browser Demo Shim
- * Real FoilGateway v3.0.1 UI backed by a full in-browser mock API & live traffic simulator.
+ * Real FoilGateway v3.0.2 UI backed by a full in-browser mock API & live traffic simulator.
  * Zero network traffic leaves the browser. All changes stay in memory and reset on reload.
  */
 (function () {
   "use strict";
 
-  const DEMO_VERSION = "3.0.1";
+  const DEMO_VERSION = "3.0.2";
   const START_TS = Math.floor(Date.now() / 1000);
   const now = () => Math.floor(Date.now() / 1000);
 
@@ -733,7 +733,7 @@
       }
     };
     S.snapshots = [
-      { id: "snap-1", ts: t - 86400,     at: t - 86400,     timestamp: t - 86400,     label: "Before v3.0.1 upgrade", reason: "Before v3.0.1 upgrade", size_kb: 312, size_bytes: 319488 },
+      { id: "snap-1", ts: t - 86400,     at: t - 86400,     timestamp: t - 86400,     label: "Before v3.0.2 upgrade", reason: "Before v3.0.2 upgrade", size_kb: 312, size_bytes: 319488 },
       { id: "snap-2", ts: t - 86400 * 7, at: t - 86400 * 7, timestamp: t - 86400 * 7, label: "Weekly auto-snapshot",  reason: "Weekly auto-snapshot",  size_kb: 298, size_bytes: 305152 }
     ];
 
@@ -1330,7 +1330,7 @@
       log_days: S.log_days,
       log_count: 14820 + S.logRows.length,
       log_oldest: now() - 86400 * Math.min(S.log_days, 14),
-      release: { current: DEMO_VERSION, previous: "3.0.0" },
+      release: { current: DEMO_VERSION, previous: "3.0.1" },
       modules: {
         router: { on: S.router_on, available: true, state: S.router_on ? "running" : "off" },
         dns:    { on: S.dns_on,    available: true, state: S.dns_on ? "running" : "off" }
@@ -2817,8 +2817,8 @@
           status: buildStatus(),
           installed: DEMO_VERSION, current: DEMO_VERSION, latest: DEMO_VERSION,
           available: false, checked_at: now() - 420, last_checked: now() - 420,
-          published_at: "2026-12-20T18:30:00Z",
-          notes: "You are running the latest FoilGateway v3.0.1 release."
+          published_at: "2026-12-26T20:13:16Z",
+          notes: "You are running the latest FoilGateway v3.0.2 release."
         }
       };
     }
