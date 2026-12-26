@@ -159,7 +159,8 @@ Example data shown for illustration.
 
 ## Support
 
-[Contact Support](https://github.com/iBgeek/FoilGateway-Network/discussions/1)
+- Questions, setup help, and bug reports: [GitHub Discussions](https://github.com/iBgeek/FoilGateway-Network/discussions/1)
+- FoilGateway is free for personal use. Optional tips: [Ko-fi](https://ko-fi.com/ibgeek)
 
 \* Block Encrypted DNS stops DNS over TLS on port 853. It is Off by default and in the Normal protection level, and On in FortNox. While it is On, devices set to require DNS over TLS cannot look up names. Change it under **Firewall → Hardening** or **DNS → DNS Settings**.
 
