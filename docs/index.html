@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>FoilGateway Network — Open-Source Firewall, Router &amp; DNS in One Binary</title>
-<meta name="description" content="Turn any Linux machine with two Ethernet ports into a complete network firewall, router, WireGuard VPN, and encrypted DNS blocker. Free, open source, and approachable even if you barely know Linux.">
+<title>FoilGateway Network | Source-Available Firewall, Router &amp; DNS in One Binary</title>
+<meta name="description" content="Turn any Linux machine with two Ethernet ports (NICs) into a complete network firewall, router, WireGuard VPN, and encrypted DNS blocker. Source-available, free for personal use, and approachable even if you barely know Linux.">
 <meta property="og:title" content="FoilGateway Network v3.0.1">
 <meta property="og:description" content="Firewall, Router, WireGuard VPN, VLANs, SQM, and DNS Ad-Blocking in one clean web interface. Try the live interactive demo right in your browser.">
 <meta property="og:type" content="website">
@@ -200,10 +200,10 @@ footer {
 <main>
   <div class="hero">
     <div class="wrap">
-      <div class="eyebrow">Release v3.0.1 &middot; Free &amp; Open Source (MIT)</div>
+      <div class="eyebrow">Release v3.0.1 &middot; Source-Available &middot; Free for Personal Use</div>
       <h1>Your firewall, router, VPN, and DNS blocker in one box you actually understand.</h1>
       <p class="lead">
-        Grab any spare PC or mini PC with two Ethernet ports, run one install command, and turn it into a complete network appliance. Simple enough if you barely know Linux. Deep enough if you have been running networks for twenty years.
+        Grab any spare PC or mini PC with two Ethernet ports (NICs), run one install command, and turn it into a complete network appliance. Simple enough if you barely know Linux. Deep enough if you have been running networks for twenty years.
       </p>
       <div class="cta-row">
         <a class="btn primary" href="./demo/">Open Interactive Demo</a>
@@ -212,7 +212,7 @@ footer {
       </div>
       <div class="facts">
         <span><i class="dot"></i>Single Rust binary &middot; zero subscriptions</span>
-        <span><i class="dot"></i>Built on Linux nftables</span>
+        <span><i class="dot"></i>Built on Linux nftables (built-in firewall engine)</span>
         <span><i class="dot"></i>x86_64 &amp; riscv64</span>
         <span><i class="dot"></i>Auto-rollback safety if you lock yourself out</span>
       </div>
@@ -235,7 +235,7 @@ footer {
           <div class="badge">Why try it first?</div>
           <h3>Know exactly what it does before you commit</h3>
           <p>
-            Switch between Normal and FortNox protection, blink physical ports during setup, toggle VLANs, WireGuard peers, CAKE SQM, and encrypted DNS blocklists—all right here.
+            Switch between Normal and FortNox protection, blink physical ports during setup, and toggle VLANs (isolated virtual networks), WireGuard peers, CAKE SQM (lag-preventing traffic shaping), and encrypted DNS blocklists right here.
           </p>
         </div>
       </div>
@@ -252,22 +252,22 @@ footer {
         <div class="card">
           <div class="badge">Mode 1</div>
           <h3>Gateway Only</h3>
-          <p>Keep your current router and IP addresses. FoilGateway sits invisibly on the cable to block threats, stop Smart TV and OS telemetry, and show live traffic.</p>
+          <p>Keep your current router and IP addresses. FoilGateway sits invisibly on the cable between your router and switch to block threats, stop Smart TV and OS telemetry, and show live traffic.</p>
         </div>
         <div class="card">
           <div class="badge">Mode 2</div>
           <h3>Gateway + DNS</h3>
-          <p>Still keep your router, and let FoilGateway catch port 53 DNS transparently to block ads and trackers across every device on the network.</p>
+          <p>Still keep your router, and let FoilGateway catch port 53 DNS (domain name lookups) transparently to block ads and trackers across every device on the network.</p>
         </div>
         <div class="card">
           <div class="badge">Mode 3</div>
           <h3>Router + DHCP</h3>
-          <p>Replace your consumer router with DHCP, static leases, VLANs, Multi-WAN failover, WireGuard VPN, and CAKE SQM while keeping your preferred DNS.</p>
+          <p>Plug into your internet box (modem or fiber ONT) and replace your consumer router with DHCP (automatic IP assignment), static leases, VLANs, Multi-WAN failover, WireGuard VPN, and CAKE SQM while keeping your preferred DNS.</p>
         </div>
         <div class="card">
           <div class="badge">Mode 4</div>
           <h3>All-in-One</h3>
-          <p>One box handles routing, firewalling, VLAN isolation, WireGuard, SQM, and encrypted DoT/DoH DNS ad-blocking with DNSSEC.</p>
+          <p>One box handles routing, firewalling, VLAN isolation, WireGuard, SQM, and encrypted DNS over TLS / DNS over HTTPS (DoT/DoH) ad-blocking with DNSSEC (verified DNS answers).</p>
         </div>
       </div>
     </div>
@@ -286,11 +286,11 @@ footer {
         </div>
         <div class="card">
           <h3>Per-Device Control &amp; Telemetry Blocking</h3>
-          <p>Put cameras and NAS boxes in LAN-Only so they can never call the cloud. Stop smart TVs, phones, and operating systems from phoning home with one toggle.</p>
+          <p>Put cameras and NAS boxes in LAN-Only (local network only) so they can never call the cloud. Stop smart TVs, phones, and operating systems from phoning home with one toggle.</p>
         </div>
         <div class="card">
           <h3>Full Router, VLANs &amp; Multi-WAN</h3>
-          <p>DHCP, Static, PPPoE, IPv6 Prefix Delegation, Multi-WAN failover, and up to 16 VLANs with an easy inter-VLAN isolation matrix for IoT and Guest Wi-Fi.</p>
+          <p>DHCP, Static IP, PPPoE, IPv6 Prefix Delegation, Multi-WAN failover (automatic backup internet), and up to 16 VLANs (separate virtual networks) with an easy inter-VLAN isolation matrix for IoT and Guest Wi-Fi.</p>
         </div>
         <div class="card">
           <h3>Built-in WireGuard VPN &amp; QR Codes</h3>
@@ -298,11 +298,11 @@ footer {
         </div>
         <div class="card">
           <h3>Encrypted DNS &amp; Ad-Blocking</h3>
-          <p>Auto-updating blocklists, DNS-over-TLS and DNS-over-HTTPS upstreams, DNSSEC validation, local DNS records, rebinding protection, and a searchable query log.</p>
+          <p>Auto-updating blocklists, DNS over TLS (DoT) and DNS over HTTPS (DoH) encrypted upstreams, DNSSEC validation (checks that DNS answers were not tampered with), local DNS records, rebinding protection, and a searchable query log.</p>
         </div>
         <div class="card">
           <h3>CAKE SQM &amp; Signed Updates</h3>
-          <p>Smart Queue Management kills bufferbloat during heavy downloads. Updates are Ed25519-signed and roll back automatically if nobody signs in after an upgrade.</p>
+          <p>Smart Queue Management (CAKE SQM) prevents lag and bufferbloat during heavy downloads. Updates are Ed25519-signed and roll back automatically if nobody signs in after an upgrade.</p>
         </div>
       </div>
     </div>
@@ -312,7 +312,7 @@ footer {
     <div class="wrap">
       <h2 class="sec-title">Up and running in three steps</h2>
       <p class="sec-sub">
-        Works on any Debian, Ubuntu, or systemd Linux machine (<code>x86_64</code> or <code>riscv64</code>) with at least two network ports.
+        Works on any Debian, Ubuntu, or systemd Linux machine (<code>x86_64</code> or <code>riscv64</code>) with at least two network ports (NICs).
       </p>
       <div class="code-box">
         <code id="install-cmd">curl -fsSL https://github.com/iBgeek/FoilGateway-Network/releases/latest/download/install.sh | sudo sh</code>
@@ -321,15 +321,15 @@ footer {
       <div class="steps">
         <div class="step">
           <h3>Run the one-line installer</h3>
-          <p>Installs the single FoilGateway binary and systemd service. No Docker stack, no database server, no manual nftables scripts.</p>
+          <p>Installs the single FoilGateway binary and systemd service. No Docker stack, no database server, no manual nftables firewall scripts.</p>
         </div>
         <div class="step">
           <h3>Plug in any port &amp; open your browser</h3>
-          <p>During first setup, FoilGateway answers on every port at <code>https://foilgateway.local:8443</code>—so you cannot plug the cable into the wrong jack.</p>
+          <p>During first setup, FoilGateway answers on every port at <code>https://foilgateway.local:8443</code>, so you cannot plug the cable into the wrong jack.</p>
         </div>
         <div class="step">
           <h3>Follow the Setup Wizard</h3>
-          <p>Blink the physical port LEDs to confirm WAN vs. LAN, add a safety computer IP, and apply. If your browser loses reachability, it undoes itself automatically.</p>
+          <p>Blink the physical port LEDs to confirm WAN (the cable to your internet box or router) vs. LAN (the cable to your switch, Wi-Fi, or devices), add a safety computer IP, and apply. If your browser loses reachability, it undoes itself automatically.</p>
         </div>
       </div>
       <div class="why-foil" style="margin-top:26px;">
@@ -338,13 +338,13 @@ footer {
           You can run FoilGateway on <strong>any modern Linux distribution</strong> you prefer, as long as it uses <code>systemd</code> and a standard Linux kernel with traffic-shaping support (so FoilGateway's built-in lag and bufferbloat protection works out of the box).
         </p>
         <p style="margin:0 0 12px;color:var(--muted);">
-          If you have never installed Linux before, we recommend <strong>Debian 12 (Bookworm)</strong> or <strong>Ubuntu 24.04 LTS</strong>—both are free, rock-solid, lightweight, include full traffic-shaping support, and walk you through setup with a point-and-click installer:
+          If you have never installed Linux before, we recommend <strong>Debian 12 (Bookworm)</strong> or <strong>Ubuntu 24.04 LTS</strong>. Both are free, rock-solid, lightweight, include full traffic-shaping support, and walk you through setup with a point-and-click installer:
         </p>
         <ol style="margin:0 0 12px 18px;padding:0;color:var(--muted);display:grid;gap:8px;">
           <li><strong>Download a free Linux installer:</strong> grab <a href="https://www.debian.org/download" target="_blank" rel="noopener">Debian 12</a> (lightest, very reliable) or <a href="https://ubuntu.com/download/desktop" target="_blank" rel="noopener">Ubuntu 24.04 LTS</a> (easiest desktop look) on another computer.</li>
           <li><strong>Put it on a USB stick:</strong> use <a href="https://rufus.ie/" target="_blank" rel="noopener">Rufus</a> (Windows) or <a href="https://etcher.balena.io/" target="_blank" rel="noopener">balenaEtcher</a> (Mac/Windows) to write the file to any 8 GB+ USB flash drive.</li>
           <li><strong>Boot your 2-port mini PC from USB &amp; follow the graphical prompts:</strong> during setup, check <strong>Install OpenSSH Server</strong> (so you can manage it remotely later) and pick a lightweight desktop (like XFCE on Debian) if you want a screen and mouse to start with.</li>
-          <li><strong>Open Terminal and paste the one-line command above:</strong> once it finishes, unplug the monitor if you like—everything from that point on happens in your web browser.</li>
+          <li><strong>Open Terminal and paste the one-line command above:</strong> once it finishes, unplug the monitor if you like. Everything from that point on happens in your web browser.</li>
         </ol>
         <p style="margin:0;color:var(--muted);">
           Stuck on a step or wondering if your mini PC will work? Ask in <a href="https://github.com/iBgeek/FoilGateway-Network/discussions" target="_blank" rel="noopener">GitHub Discussions (Support &amp; Q&amp;A)</a>.
@@ -358,13 +358,13 @@ footer {
       <h2 class="sec-title">Why is it called "Foil"?</h2>
       <div class="why-foil">
         <p>
-          It's a lighthearted nod to the old tinfoil-hat joke—a way of saying this software is willing to go as far as you want it to go.
+          It's a lighthearted nod to the old tinfoil-hat joke, a way of saying this software is willing to go as far as you want it to go.
         </p>
         <p>
           Most people just want their home network fast, clean, and free of ads and nosy smart TVs without paying a monthly fee or earning a networking degree. Others want strict outbound port rules, LAN-only IoT isolation, geo-blocking, encrypted DNS, and WireGuard on hardware they own. FoilGateway handles both without making either side feel like an afterthought.
         </p>
         <p style="color:var(--muted);font-size:14.5px;">
-          FoilGateway is free for personal and home use with no subscriptions. If it earns a spot on your network and you want to buy the developer a coffee, you can <a href="https://ko-fi.com/ibgeek" target="_blank" rel="noopener">leave a tip on Ko-fi</a>.
+          FoilGateway is source-available and free for personal, educational, and non-commercial use with no subscriptions. Interested in commercial use? Reach out anytime at <a href="mailto:tony@ibgeek.me">tony@ibgeek.me</a>. If it earns a spot on your home network and you want to buy the developer a coffee, you can <a href="https://ko-fi.com/ibgeek" target="_blank" rel="noopener">leave a tip on Ko-fi</a>.
         </p>
       </div>
     </div>
@@ -374,7 +374,7 @@ footer {
 <footer>
   <div class="wrap">
     <div class="foot-row">
-      <div>FoilGateway Network v3.0.1 &middot; <a href="https://github.com/iBgeek/FoilGateway-Network/blob/main/LICENSE" target="_blank" rel="noopener">Free for personal use</a> &middot; <a href="https://ibgeek.me/">ibgeek.me</a></div>
+      <div>FoilGateway Network v3.0.1 &middot; <a href="https://github.com/iBgeek/FoilGateway-Network/blob/main/LICENSE" target="_blank" rel="noopener">Source-available, free for personal use</a> &middot; <a href="https://ibgeek.me/">ibgeek.me</a></div>
       <div>
         <a href="./demo/">Interactive Demo</a> &middot;
         <a href="https://github.com/iBgeek/FoilGateway-Network" target="_blank" rel="noopener">Source on GitHub</a> &middot;

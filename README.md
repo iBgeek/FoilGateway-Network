@@ -2,24 +2,24 @@
 
 > **Try it in your browser first:** [Open the Live Interactive Demo](https://ibgeek.me/demo/) · [Walk through First Setup](https://ibgeek.me/demo/?mode=setup) · [Website (ibgeek.me)](https://ibgeek.me/)
 
-Modular firewall, router, DHCP server, and DNS server for home and office networks.
+Modular firewall (built on Linux nftables, Linux's built-in firewall engine), router, DHCP server, and DNS server for home and office networks.
 
 ![Dashboard with live connection map](docs/images/00-dashboard-map.gif)
 
-Run FoilGateway as a transparent inline firewall bridge behind your existing router, or turn on the optional **Router** (with built-in **DHCP**) and **DNS** modules under **Settings → Modules** to run your entire network edge from one box.
+Run FoilGateway as a transparent inline firewall bridge behind your existing router, or turn on the optional **Router** (with built-in **DHCP** for automatic IP assignment) and **DNS** (domain name lookup and ad-blocking) modules under **Settings → Modules** to run your entire network edge from one box.
 
-Everything downstream of the LAN port(s) is protected. Anything upstream of the WAN port is not.
+Everything downstream of the LAN port(s) (the cable going to your switch, Wi-Fi, or devices) is protected. Anything upstream of the WAN port (the cable going out to your internet box or router) is not.
 
 [If FoilGateway is useful to you, consider starring the repository on GitHub.](https://github.com/iBgeek/FoilGateway-Network)
 
 ## Deployment Modes
 
-Pick the combination that fits your network — you can turn modules on or off at any time without losing your firewall rules:
+Pick the combination that fits your network. You can turn modules on or off at any time without losing your firewall rules:
 
 1. **Gateway Only (Firewall Bridge)** — Sits transparently between your existing router and switch/Wi-Fi. Your existing router keeps handling routing, DHCP, and DNS with no settings changed.
-2. **Gateway + DNS Server** — Inline firewall bridge plus built-in DNS filtering. FoilGateway transparently intercepts port 53 lookups (**Caught** mode) with no changes needed on your existing router.
-3. **Gateway + Router + DHCP (ISP or Custom DNS)** — Replaces your router and runs DHCP (with static reservations, VLANs, Port Forwards, WireGuard VPN, and SQM/QoS) while handing out your ISP's DNS or a custom resolver (such as Pi-hole, AdGuard Home, Active Directory DNS, or Quad9) via DHCP Option 6.
-4. **All-in-One (Firewall + Router + DHCP + DNS)** — Full network edge with per-device and per-VLAN DNS blocklists, encrypted upstream resolvers, local DNS records, and conditional forwarding.
+2. **Gateway + DNS Server** — Inline firewall bridge plus built-in DNS filtering. FoilGateway transparently intercepts port 53 name lookups (**Caught** mode) with no changes needed on your existing router.
+3. **Gateway + Router + DHCP (ISP or Custom DNS)** — Plugs into your internet box (modem or fiber ONT) to replace your router and run DHCP (automatic IP assignment and static reservations), VLANs (isolated virtual networks), Port Forwards, WireGuard VPN, and CAKE SQM (lag-preventing traffic shaping) while handing out your ISP's DNS or a custom resolver (such as Pi-hole, AdGuard Home, Active Directory DNS, or Quad9) via DHCP Option 6.
+4. **All-in-One (Firewall + Router + DHCP + DNS)** — Full network edge with per-device and per-VLAN DNS blocklists, encrypted upstream resolvers (DoT/DoH), DNSSEC validation, local DNS records, and conditional forwarding.
 
 ## Features
 
@@ -32,17 +32,17 @@ Pick the combination that fits your network — you can turn modules on or off a
 - **Management Safety** — Always-allowed admin IPv4/IPv6 hosts for the web UI and SSH (both still require sign-in), plus automatic rollback timers on risky network changes
 
 ### Router & DHCP Module (Optional)
-- **WAN & Multi-WAN** — DHCP, Static IP, PPPoE, IPv6 (DHCPv6-PD or Static), MTU/MAC cloning, and WAN 2 Failover or Load Balance
+- **WAN & Multi-WAN** — DHCP, Static IP, PPPoE, IPv6 (DHCPv6-PD or Static), MTU/MAC cloning, and WAN 2 Failover or Load Balance (automatic backup internet)
 - **DHCP Server** — Configurable LAN subnet (`/22`–`/26`), lease pool, lease times, DHCP Option 6 DNS control, live lease table, and per-device DHCP reservations
-- **VLANs (802.1Q)** — Isolated subnets (such as Main LAN, IoT, Guest) with an Inter-VLAN Allow/Block matrix and per-VLAN DNS blocklists
+- **VLANs (802.1Q)** — Separate virtual networks (such as Main LAN, IoT, Guest) with an Inter-VLAN Allow/Block matrix and per-VLAN DNS blocklists
 - **Port Forwards & UPnP** — TCP/UDP port forwards mapped to named devices, optional UPnP, and NAT Loopback
 - **WireGuard VPN** — Built-in WireGuard server with peer management, handshake status, and instant QR codes for mobile/desktop setup
-- **QoS / SQM** — Smart Queue Management to eliminate bufferbloat, nightly Auto-Tune speed measurement, and per-device priority tiers
+- **QoS / SQM (CAKE)** — Smart Queue Management (CAKE) to eliminate bufferbloat and lag during heavy downloads, nightly Auto-Tune speed measurement, and per-device priority tiers
 
 ### DNS Server Module (Optional)
 - **Flexible DNS Modes** — **Handed Out** (via DHCP Option 6), **Caught** (transparent port 53 interception), or **Both**
 - **Blocklists & Per-Device Control** — Auto-updating hosts, domain, and Adblock-format lists with per-device and per-VLAN overrides plus quick pause timers
-- **Encrypted Upstreams & Security** — Plain, DNS over TLS (DoT), and DNS over HTTPS (DoH) upstreams, DNSSEC validation, Encrypted Only mode, rate limiting, and DNS Rebinding Protection
+- **Encrypted Upstreams & Security** — Plain, DNS over TLS (DoT), and DNS over HTTPS (DoH) encrypted upstreams, DNSSEC validation (verifies DNS answers were not tampered with), Encrypted Only mode, rate limiting, and DNS Rebinding Protection
 - **Local Records & Conditional Forwarding** — Local `A`, `AAAA`, and `CNAME` records plus domain/subnet conditional forwarding for private or work networks
 - **Query Log & Stats** — Live searchable query log with one-click Allow/Block, cache hit stats, and 24-hour/7-day/30-day charts
 
@@ -52,7 +52,7 @@ Pick the combination that fits your network — you can turn modules on or off a
 
 ## Requirements
 
-- A Linux machine with at least two network ports (WAN and LAN; extra ports supported for additional LANs or Multi-WAN)
+- A Linux machine with at least two network ports (NICs: WAN and LAN; extra ports supported for additional LANs or Multi-WAN)
 - Architecture: `x86_64` or `riscv64`
 - `systemd`
 
@@ -170,6 +170,6 @@ Copyright (C) 2026 iBGeek
 
 Permission is granted to anyone to use, copy, modify, and share this software and its source, free of charge, for personal, educational, or other non-commercial purposes, subject to the conditions in [LICENSE](LICENSE).
 
-You may not sell this software, offer it as a paid product or paid hosted service, or use it as part of a commercial product or service, without a separate commercial license from iBGeek.
+You may not sell this software, offer it as a paid product or paid hosted service, or use it as part of a commercial product or service, without a separate commercial license from iBGeek. Interested in commercial use? Reach out anytime at [tony@ibgeek.me](mailto:tony@ibgeek.me).
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND. See [LICENSE](LICENSE) for the full text.
