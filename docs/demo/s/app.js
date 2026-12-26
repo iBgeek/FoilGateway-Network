@@ -145,13 +145,13 @@
       const r = await fetch(path, Object.assign({ credentials: "same-origin", cache: "no-store" }, opt));
       let data = {};
       try { data = await r.json(); } catch (e) { data = {}; }
-      if (r.status === 401 && data.redirect && location.pathname !== "/login") {
+      if (r.status === 401 && data.redirect && (window.__demoPath ? window.__demoPath() : location.pathname) !== "/login") {
         let dest = data.redirect;
         if (dest === "/login" || dest.startsWith("/login?")) {
-          const here = sameSitePath(location.pathname + location.search);
+          const here = sameSitePath(window.__demoFull ? window.__demoFull() : (location.pathname + location.search));
           if (here && here !== "/login") dest = "/login?next=" + encodeURIComponent(here);
         }
-        if (location.pathname + location.search !== dest) window.__fgNavigate(dest && dest.startsWith("/") ? dest : "/", true);
+        if ((window.__demoFull ? window.__demoFull() : (location.pathname + location.search)) !== dest) window.__fgNavigate(dest && dest.startsWith("/") ? dest : "/", true);
         throw new Error("redirect");
       }
       if (!r.ok) { const e = new Error(data.error || ("The gateway answered " + r.status + ".")); if (data.field) e.field = data.field; throw e; }
@@ -280,7 +280,7 @@
     if (el.style.gridTemplateColumns !== v) el.style.gridTemplateColumns = v;
     [...el.children].forEach((c, i) => c.classList.toggle("span", cols > 1 && n % cols === 1 && i === n - 1));
   }
-  const qp0 = new URLSearchParams(location.search);
+  const qp0 = { get: (k) => new URLSearchParams(window.__demoSearch ? window.__demoSearch() : location.search).get(k), has: (k) => new URLSearchParams(window.__demoSearch ? window.__demoSearch() : location.search).has(k) };
   function bits(n) {
     n = Number(n) || 0;
     const u = ["b/s", "kb/s", "Mb/s", "Gb/s"];
@@ -536,7 +536,7 @@
         clearTimeout(k);
       } catch (e) { up = false; }
       if (!up && !down) { down = true; line.textContent = "Stopped. Waiting for it to come back…"; }
-      if (up && (down || Date.now() - t0 > 15000)) { line.textContent = "Back. Reloading…"; location.reload(); return; }
+      if (up && (down || Date.now() - t0 > 15000)) { line.textContent = "Back. Reloading…"; runCurrentPage(); return; }
       if (Date.now() - t0 > 120000) { line.textContent = "It hasn't come back after two minutes. Check the gateway, then reload this page."; return; }
     }
   }
@@ -583,7 +583,7 @@
         h("div.acts", h("a.btn", { href: base + "/settings?confirm=1" }, "Open " + base)));
       return false;
     }
-    showBox(h("h3", "The change was undone"), h("p", "This browser couldn't reach the gateway with the new rules, so the old ones are back."), h("div.acts", h("button", { onclick: () => location.reload() }, "OK")));
+    showBox(h("h3", "The change was undone"), h("p", "This browser couldn't reach the gateway with the new rules, so the old ones are back."), h("div.acts", h("button", { onclick: () => { hideBox(); runCurrentPage(); } }, "OK")));
     return false;
   }
 
@@ -595,7 +595,7 @@
     const importance = changeImportance(body);
     try {
       const res = await api(path, body);
-      if (res.redirect) { location.href = res.redirect; return res; }
+      if (res.redirect) { window.__fgNavigate(res.redirect, true); return res; }
       await confirmChange(res, res.port, importance);
       if (after) after(res); else refresh();
       api("/api/status").then(statusBox).catch(() => {});
@@ -1030,7 +1030,7 @@
       if (!it) return;
       if (it.helpTopic) { openHelpDrawer(it.helpTopic); return; }
       if (typeof window.__fgNavigate === "function") window.__fgNavigate(it.href, true);
-      else location.href = it.href;
+      else window.__fgNavigate(it.href, true);
     };
     const draw = () => {
       const all = buildQuickFindItems();
@@ -1105,7 +1105,7 @@
           h("button.small", { perm: "admin", onclick: async () => {
             try {
               const d = await api("/api/confirm", {});
-              if (d && !d.kept && d.port) { location.href = location.protocol + "//" + location.hostname + ":" + d.port + "/settings?confirm=1"; return; }
+              if (d && !d.kept && d.port) { window.__fgNavigate("/settings?confirm=1", true); return; }
               announce("Settings kept.");
             } catch (e) { showBox(h("h3", "Couldn't keep it"), h("p", e.message), h("div.acts", h("button", { onclick: hideBox }, "OK"))); }
             refresh();
@@ -1262,7 +1262,7 @@
     if (!st.pending) return a;
     return [...a, h("p.notice", "A change is waiting to be kept (" + st.pending.what + "). It goes back in " + st.pending.left + " s unless this browser confirms it.", " ",
       h("button.small", { perm: "admin", onclick: async () => {
-        try { const d = await api("/api/confirm", {}); if (d && !d.kept && d.port) { location.href = location.protocol + "//" + location.hostname + ":" + d.port + "/settings?confirm=1"; return; } }
+        try { const d = await api("/api/confirm", {}); if (d && !d.kept && d.port) { window.__fgNavigate("/settings?confirm=1", true); return; } }
         catch (e) { showBox(h("h3", "Couldn't keep it"), h("p", e.message + " If it isn't kept, the change goes back when the countdown ends."), h("div.acts", h("button", { onclick: hideBox }, "OK"))); }
         refresh();
       } }, "Keep it"))];
@@ -1413,7 +1413,7 @@
   const connKey = (c) => c.key || [c.device, c.dir, c.remote, c.proto, c.port].join(" ");
   const connHref = (c) => c.mac ? "/devices?" + new URLSearchParams({ conn: c.key || "", remote: c.remote }) + "#" + c.mac : "/log?" + new URLSearchParams({ q: c.remote });
   function connRows(list, pick) {
-    return list.map((c) => h("tr" + (pick ? (pick(c) ? ".sel" : "") : ".click"), { "data-key": c._key || connKey(c), onclick: pick ? null : () => { location.href = connHref(c); } }, h("td", { title: c.desc || "" }, c.device), h("td", { title: c.desc || "" }, h("span." + c.dir, c.dir === "out" ? "→" : "←"), " ", c.domain || c.remote, h("div.mute", c.domain ? c.remote + (c.owner ? " · " + c.owner : "") : c.owner || "")), h("td", c.proto + (c.port ? "/" + c.port : ""), c.port ? h("div.mute", c.what) : null), h("td", c.place ? c.place.country : h("span.mute", "-")), h("td.num", bytes(c.bytes))));
+    return list.map((c) => h("tr" + (pick ? (pick(c) ? ".sel" : "") : ".click"), { "data-key": c._key || connKey(c), onclick: pick ? null : () => { window.__fgNavigate(connHref(c), true); } }, h("td", { title: c.desc || "" }, c.device), h("td", { title: c.desc || "" }, h("span." + c.dir, c.dir === "out" ? "→" : "←"), " ", c.domain || c.remote, h("div.mute", c.domain ? c.remote + (c.owner ? " · " + c.owner : "") : c.owner || "")), h("td", c.proto + (c.port ? "/" + c.port : ""), c.port ? h("div.mute", c.what) : null), h("td", c.place ? c.place.country : h("span.mute", "-")), h("td.num", bytes(c.bytes))));
   }
   function geoProgress(g) {
     const pct = g.total ? Math.round(g.done * 100 / g.total) : 0;
@@ -1752,7 +1752,7 @@
   }
 
   let focusDevName = false;
-  let selected = (() => { try { return decodeURIComponent(location.hash.slice(1)); } catch (e) { return ""; } })();
+  let selected = (() => { try { return decodeURIComponent((window.__demoHash ? window.__demoHash() : location.hash).slice(1)); } catch (e) { return ""; } })();
   function siteRules(v, set, bare) {
     const LIST_PERM = { deny: "block_list", allow: "allow_list" };
     const hows = [["deny", "Block it"], ["allow", "Allow it"]].filter(([k]) => can(LIST_PERM[k]));
@@ -1821,7 +1821,7 @@
         p.applied ? null : h("div.row", { style: "margin-top:6px" }, h("button.small", { perm: "admin", onclick: () => change("/api/profile", { mac: v.mac, id: p.id }) }, "Allow what it needs")))));
   }
   function connSect(det, v, set) {
-    if (!connPick.remote || location.hash.slice(1) !== v.mac) return null;
+    if (!connPick.remote || (window.__demoHash ? window.__demoHash() : location.hash).slice(1) !== v.mac) return null;
     const live = det.conns.find((c) => (connPick.key && c.key === connPick.key) || c.remote === connPick.remote);
     const r = connPick.remote;
     return h("div.sect.picked", h("h4", "Connection to " + r),
@@ -1889,6 +1889,8 @@
   }
 
   function devices() {
+    try { const h = decodeURIComponent((window.__demoHash ? window.__demoHash() : location.hash).slice(1)); if (h) selected = h; } catch (e) {}
+    connPick.key = qp0.get("conn") || ""; connPick.remote = qp0.get("remote") || ""; shownSel = false;
     if (PATH === "/devices/troubleshoot") return troubleshooter();
     shell("Devices");
     let q = "", filter = "", sort = "name", limit = 100, total = 0;
@@ -1909,7 +1911,7 @@
               sel(sort, [["name", "By name"], ["ip", "By address"], ["seen", "Last seen"], ["traffic", "Most traffic"]], (v) => { sort = v; }, "Sort devices")),
             scroller("devs", more, table(["Device", "Address", "Policy", "Last Seen", "Total#"], d.devices.map((x) => {
               const unnamed = !x.name && (/^Device /i.test(x.label) || x.label === x.mac);
-              return h("tr.click" + (x.mac === selected ? ".sel" : ""), { "data-key": x.mac, onclick: () => { selected = x.mac; history.replaceState(null, "", "/devices#" + x.mac); connPick.remote = ""; refresh(); } },
+              return h("tr.click" + (x.mac === selected ? ".sel" : ""), { "data-key": x.mac, onclick: () => { selected = x.mac; if (window.__demoReplace) window.__demoReplace("/devices#" + x.mac); connPick.remote = ""; refresh(); } },
                 h("td", h("span." + (x.online ? "ok" : "mute"), "● "), x.label, x.new ? [" ", h("span.pill.new", "new")] : null,
                   h("div.mute", x.sub || (x.vendor || "")),
                   unnamed ? h("div.hint", "Name it: check the sticker or its settings. ", h("button.small.quiet", { onclick: (e) => { e.stopPropagation(); selected = x.mac; focusDevName = true; refresh(); } }, "Give It a Name")) : null),
@@ -1947,7 +1949,7 @@
     shell("Troubleshooter");
     let mac = (qp0.get("mac") || "").toLowerCase();
     let outcome = ["stopped", "audit"].includes(qp0.get("outcome")) ? qp0.get("outcome") : "all";
-    const remember = () => history.replaceState(null, "", "/devices/troubleshoot?" + new URLSearchParams(Object.assign(mac ? { mac } : {}, outcome === "all" ? {} : { outcome })));
+    const remember = () => window.__demoReplace && window.__demoReplace("/devices/troubleshoot?" + new URLSearchParams(Object.assign(mac ? { mac } : {}, outcome === "all" ? {} : { outcome })));
     let focusedOnce = false;
     every(5000, async () => {
       const requestedOutcome = outcome;
@@ -2120,7 +2122,7 @@
     const view = { "/firewall/audit": "audit", "/firewall/geo": "geo", "/firewall/white": "white", "/firewall/black": "black", "/firewall/rules": "rules", "/firewall/presets": "presets", "/firewall/coach": "coach", "/firewall/mode": "mode", "/firewall/hardening": "hardening", "/firewall/other": "other", "/firewall/telemetry": "telemetry" }[PATH] || "main";
     const TITLE = { audit: "Audit", main: "Firewall", mode: "Protection Mode", hardening: "Hardening", telemetry: "Telemetry Blocking", other: "Other Traffic", geo: "Geo-Blocking", white: "Whitelist", black: "Blacklist", rules: "Rules as loaded", presets: "Protection Levels", coach: "Best Practices" };
     shell(TITLE[view]);
-    const urlP = new URLSearchParams(location.search);
+    const urlP = new URLSearchParams(window.__demoSearch ? window.__demoSearch() : location.search);
     let telRange = "24h", telSeen = null, telQ = "", telDev = urlP.get("device") || "", telPage = 0; const telExpanded = new Set();
     let geoQ = "", geoOnly = false;
     every(view === "audit" ? 5000 : view === "telemetry" ? 5000 : view === "hardening" ? 5000 : view === "other" ? 10000 : 0, async () => {
@@ -2534,7 +2536,7 @@
     const perDevice = PATH === "/ports/devices";
     let hot0 = qp0.has("port");
     shell(perDevice ? "Ports per device" : "Ports");
-    let q = new URLSearchParams(location.search).get("q") || "", limit = 100, total = 0, adding = false, show = "", sort = "own", openMac = "";
+    let q = new URLSearchParams(window.__demoSearch ? window.__demoSearch() : location.search).get("q") || "", limit = 100, total = 0, adding = false, show = "", sort = "own", openMac = "";
     if (perDevice && /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(q)) { openMac = q.toLowerCase(); q = ""; }
     const more = () => { if (limit < total) { limit += 100; refresh(); } };
     every(5000, async () => {
@@ -2774,7 +2776,7 @@
   }
   function log() {
     shell("Capture Log");
-    const qp = new URLSearchParams(location.search);
+    const qp = new URLSearchParams(window.__demoSearch ? window.__demoSearch() : location.search);
     let kind = qp.get("kind") || "", today = qp.has("today"), q = qp.get("q") || "", sort = qp.get("sort") || "new", from = qp.get("from") || "", to = qp.get("to") || "", limit = 200, total = 0;
     let focus = Number(qp.get("focus")) || 0, focused = false;
     const keepUrl = () => {
@@ -3717,7 +3719,7 @@
     if (PATH === "/settings/storage" && ME.admin) return storagePage();
     if (PATH === "/settings/api") return apiRefPage();
     if (!ME.admin) return speedOnlyPage();
-    if (new URLSearchParams(location.search).has("confirm")) api("/api/confirm", {}).catch(() => {});
+    if (new URLSearchParams(window.__demoSearch ? window.__demoSearch() : location.search).has("confirm")) api("/api/confirm", {}).catch(() => {});
     let picked = null, unlocked = false, addr = null, sshErr = "";
     every(0, async () => {
       const d = await api("/api/settings");
@@ -3868,13 +3870,13 @@
               h("p.hint", d.log_count + " lines kept" + (d.log_oldest ? ", the oldest from " + when(d.log_oldest) : "") + "."),
               h("label", "Keep lines for (days)"), h("div.row", keep, h("button", { onclick: () => saveDays(false) }, "Save")),
               h("label", "Download"), h("div.row", h("a.btn.quiet", { href: "/api/log.txt" }, "Everything"), "or from", lf, "to", lt,
-                h("button.quiet", { onclick: () => { location.href = "/api/log.txt?" + new URLSearchParams({ from: lfv, to: ltv }); } }, "Download range"))),
+                h("button.quiet", { onclick: () => { window.__demoDownload("/api/log.txt?" + new URLSearchParams({ from: lfv, to: ltv })); } }, "Download range"))),
         backup: () => {
           const bPass = h("input", { type: "password", id: "backup-pass", placeholder: "Optional passphrase (8+ chars)", autocomplete: "new-password", style: "width:360px;max-width:100%;flex:none" });
           const dlEnc = async () => {
             errBox.textContent = "";
             const pw = bPass.value;
-            if (!pw) { location.href = "/api/backup"; return; }
+            if (!pw) { window.__demoDownload("/api/backup"); return; }
             if (pw.length < 8) { errBox.textContent = "Use a backup passphrase of at least 8 characters, or leave it blank for an unencrypted backup."; return; }
             try {
               const r = await fetch("/api/backup", { method: "POST", credentials: "same-origin", cache: "no-store", headers: { "X-FG": "1", "Content-Type": "application/json" }, body: JSON.stringify({ passphrase: pw }) });
@@ -4005,7 +4007,7 @@
         h("div.body.two",
           h("div.col", { "data-k": "set-l" }, left.map((k) => P[k]())),
           h("div.col", { "data-k": "set-r" }, rightKids)));
-      if (location.hash === "#geo" && $("#geo")) $("#geo").scrollIntoView();
+      if ((window.__demoHash ? window.__demoHash() : location.hash) === "#geo" && $("#geo")) $("#geo").scrollIntoView();
       clearTimeout(geoSoon);
       if (d.geo.on && (d.geo.phase === 1 || d.geo.phase === 2)) geoSoon = setTimeout(refresh, 1500);
     });
@@ -4015,7 +4017,7 @@
     document.title = "Sign in - FoilGateway";
     const u = h("input", { id: "login-name", autocomplete: "username", placeholder: "Name" }), p = h("input", { id: "login-pass", type: "password", autocomplete: "current-password", placeholder: "Password" });
     const err = h("div.err", { "data-ref": "" });
-    const next = sameSitePath(new URLSearchParams(location.search).get("next") || "") || "/";
+    const next = sameSitePath(new URLSearchParams(window.__demoSearch ? window.__demoSearch() : location.search).get("next") || "") || "/";
     const go = async (e) => { e.preventDefault(); err.textContent = ""; try { await api("/api/login", { user: u.value, password: p.value }); window.__fgNavigate(next || "/", true); } catch (x) { err.textContent = x.message; } };
     const upd = h("div");
     $("#app").replaceChildren(h("div.solo", h("form.login", { onsubmit: go },
@@ -4102,14 +4104,14 @@
               "Modem / ONT → FoilGateway → switch (and Wi-Fi access points).",
               "Plugged straight into your modem or fiber box (ONT), with your switch or Wi-Fi behind FoilGateway. Turn on the Router module after setup so FoilGateway handles internet sharing (NAT) and automatic device IP addresses (DHCP).",
               ["WAN faces the modem / ONT", "LAN faces your switch and Wi-Fi", "Devices behind the LAN port are protected"],
-              ["Needs the Router module turned on after setup if replacing your router (caution: double-check WAN vs. LAN cables so traffic has a path through)"],
+              ["Place the cables correctly; a WAN/LAN swap means no path through", "Anything still upstream of the WAN port is not filtered"],
               "Traffic between devices behind FoilGateway and the rest of the network. Not traffic between two devices on the same switch or Wi-Fi.",
               "Anything upstream of the WAN port."),
             card("router_switch", "Between Router and Switch",
               "Modem / ONT → existing router → FoilGateway → switch / Wi-Fi.",
               "Plugged between your existing router and your switch or devices (an invisible inline bridge). Your current router keeps handing out IP addresses (DHCP), and FoilGateway filters traffic without changing any device settings.",
-              ["Simple setup if you don't need FoilGateway to be your router", "WAN faces your existing router; LAN faces your switch and Wi-Fi", "Devices behind the LAN port are protected"],
-              ["Anything upstream of the WAN port isn't filtered", "If your router is your Wi-Fi provider, then Wi-Fi devices are not filtered"],
+              ["WAN faces your existing router", "LAN faces your switch and Wi-Fi", "Devices behind the LAN port are protected"],
+              ["Anything upstream of the WAN port (including the router and its upstream) is not filtered", "Devices that stay only on the router's own Wi-Fi never reach the LAN port"],
               "Traffic between devices behind FoilGateway and the rest of the network. Not traffic between two devices on the same switch or Wi-Fi.",
               "Anything upstream of the WAN port (including the router and its own upstream).")),
           h("p.mute", "You can change cables later; re-run Setup if ports move.")];
@@ -4361,7 +4363,7 @@
 
     function page(d, notice, ...body) {
       statusBox(d.status);
-      if (!routerOn(d.status)) { location.replace("/settings/modules"); return; }
+      if (!routerOn(d.status)) { window.__fgNavigate("/settings/modules", false); return; }
       render(header("Router · " + sub[1], d.status), pendingNote(d.status), pathNote(d.status), adminNudge(d.status), notice, ...body);
     }
     function loading(...body) { render(h("div.head", h("h1", "Router · " + sub[1])), ...body); }
@@ -4990,7 +4992,7 @@
 
     function page(d, tools, notice, body) {
       statusBox(d.status);
-      if (!dnsOn(d.status)) { location.replace("/settings/modules"); return; }
+      if (!dnsOn(d.status)) { window.__fgNavigate("/settings/modules", false); return; }
       render(header("DNS · " + sub[1], d.status, tools), pendingNote(d.status), pathNote(d.status), adminNudge(d.status), notice, body);
     }
 
@@ -5007,7 +5009,7 @@
         if (s.state === "paused") notice = h("div.notice", h("b", s.paused_minutes == null ? "Blocking is paused until you resume it. " : "Blocking is paused for " + s.paused_minutes + " more minute" + (s.paused_minutes === 1 ? "" : "s") + ". "), "Every name is being answered, including ads and trackers. ",
           h("div.row", { style: "margin-top:8px" }, h("button.small", { perm: "admin", onclick: () => dnsAct({ action: "resume" }) }, "Resume Now")));
         else if (s.state === "conflict") notice = h("div.notice.bad", h("b", "DNS can't start. "), "Another DNS server is already answering on the gateway (" + s.why + "), and FoilGateway won't run a second one. Stop that program, or turn this module off and keep using it. Devices are using your router's DNS until then. ",
-          h("div.row", { style: "margin-top:8px" }, h("button.small", { perm: "admin", onclick: () => dnsAct({ action: "retry" }) }, "Try Again"), h("button.small.quiet", { perm: "admin", onclick: () => change("/api/modules", { module: "dns", on: false }, () => location.replace("/settings/modules")) }, "Turn Off DNS Module")));
+          h("div.row", { style: "margin-top:8px" }, h("button.small", { perm: "admin", onclick: () => dnsAct({ action: "retry" }) }, "Try Again"), h("button.small.quiet", { perm: "admin", onclick: () => change("/api/modules", { module: "dns", on: false }, () => window.__fgNavigate("/settings/modules", false)) }, "Turn Off DNS Module")));
         else if (s.state === "error") notice = h("div.notice.bad", h("b", s.title || "DNS has a problem. "), s.why + " ",
           s.fix_href ? h("div.row", { style: "margin-top:8px" }, h("a.btn.small", { href: s.fix_href }, s.fix_label)) : null);
         const svc = SVC[s.state] || [s.state || "Unknown", ""];
@@ -5361,13 +5363,13 @@
       if (u.origin !== location.origin) { location.href = url; return; }
       const nextP = u.pathname.replace(/\/+$/, "") || "/";
       const nextPage = pageForPath(nextP);
-      if (!nextPage) return; if (nextPage === "login" || nextPage === "setup") { if (window.__demoPush) window.__demoPush(u.pathname + u.search, push !== false); PATH = nextP; PAGE = nextPage; runCurrentPage(); return; }
+      if (!nextPage) return; if (nextPage === "login" || nextPage === "setup") { if (window.__demoPush) window.__demoPush(u.pathname + u.search + u.hash, push !== false); PATH = nextP; PAGE = nextPage; runCurrentPage(); return; }
       if (window.__demoPush) window.__demoPush(u.pathname + u.search + u.hash, push !== false); else if (push !== false) history.pushState({}, "", u.pathname + u.search + u.hash);
       PATH = nextP;
       PAGE = nextPage;
       runCurrentPage();
     } catch (e) {
-      location.href = url;
+      return;
     }
   }
   window.__fgNavigate = navigate;
@@ -5379,7 +5381,7 @@
   window.addEventListener("popstate", () => {
     const nextP = (window.__demoPath ? window.__demoPath() : location.pathname.replace(/\/+$/, "")) || "/";
     const nextPage = pageForPath(nextP);
-    if (!nextPage || nextPage === "login" || nextPage === "setup") { location.reload(); return; }
+    if (!nextPage) return; PATH = nextP; PAGE = nextPage; runCurrentPage(); return;
     PATH = nextP;
     PAGE = nextPage;
     runCurrentPage();
@@ -5389,7 +5391,7 @@
     const a = e.target && e.target.closest ? e.target.closest("a[href]") : null;
     if (!a || a.target === "_blank" || a.hasAttribute("download")) return;
     const href = a.getAttribute("href") || "";
-    if (!href.startsWith("/") || href.startsWith("//") || href.startsWith("./s/") || href.startsWith("/api/") || href === "/login" || href === "/setup") return;
+    if (!href.startsWith("/") || href.startsWith("//") || href.startsWith("./s/") || href.startsWith("/api/")) return;
     const p = href.split("?")[0].split("#")[0].replace(/\/+$/, "") || "/";
     if (!pageForPath(p)) return;
     e.preventDefault();

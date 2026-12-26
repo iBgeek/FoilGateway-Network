@@ -21,6 +21,96 @@
     modem_router:    { label: "Between Modem & Router",   placement: "modem_router",    router_on: false, dns_on: true,  setup: false },
   };
 
+  // ---------- Subpath-Safe Virtual Router (never escapes /demo/) ----------
+  const DEMO_BASE_PATH = window.location.pathname.replace(/[^/]*$/, "");
+  let vPath = (MODES[INITIAL_MODE] && MODES[INITIAL_MODE].setup) ? "/setup" : "/";
+  let vSearch = "";
+  let vHash = "";
+
+  function parseVirtual(raw) {
+    let s = String(raw || "/").trim();
+    if (s.startsWith("#")) s = s.slice(1);
+    if (!s.startsWith("/")) s = "/" + s;
+    const hIdx = s.indexOf("#");
+    const hash = hIdx >= 0 ? s.slice(hIdx) : "";
+    const beforeHash = hIdx >= 0 ? s.slice(0, hIdx) : s;
+    const qIdx = beforeHash.indexOf("?");
+    const search = qIdx >= 0 ? beforeHash.slice(qIdx) : "";
+    const pathname = (qIdx >= 0 ? beforeHash.slice(0, qIdx) : beforeHash).replace(/\/+$/, "") || "/";
+    return { pathname, search, hash };
+  }
+
+  function syncFromLocationHash() {
+    const raw = window.location.hash || "";
+    if (raw.startsWith("#/")) {
+      const p = parseVirtual(raw.slice(1));
+      vPath = p.pathname;
+      vSearch = p.search;
+      vHash = p.hash;
+    }
+  }
+  syncFromLocationHash();
+
+  window.__demoPath = () => vPath;
+  window.__demoSearch = () => vSearch;
+  window.__demoHash = () => vHash;
+  window.__demoFull = () => vPath + vSearch + vHash;
+
+  function demoUrlForBrowser(full) {
+    const modeQ = "?mode=" + encodeURIComponent(S ? S.modeKey : INITIAL_MODE);
+    return DEMO_BASE_PATH + modeQ + (full && full !== "/" ? "#" + full : "");
+  }
+
+  window.__demoPush = (url, push) => {
+    const p = parseVirtual(url);
+    vPath = p.pathname;
+    vSearch = p.search;
+    vHash = p.hash;
+    const full = vPath + vSearch + vHash;
+    const target = demoUrlForBrowser(full);
+    try {
+      if (push === false) window.history.replaceState({ demoUrl: full }, "", target);
+      else window.history.pushState({ demoUrl: full }, "", target);
+    } catch (_) {}
+  };
+  window.__demoReplace = (url) => window.__demoPush(url, false);
+
+  window.addEventListener("popstate", (ev) => {
+    if (ev && ev.state && ev.state.demoUrl) {
+      const p = parseVirtual(ev.state.demoUrl);
+      vPath = p.pathname; vSearch = p.search; vHash = p.hash;
+    } else {
+      syncFromLocationHash();
+    }
+  });
+  window.addEventListener("hashchange", syncFromLocationHash);
+
+  window.__demoDownload = async (url) => {
+    try {
+      const resp = await window.fetch(url, { method: "GET" });
+      const blob = await resp.blob();
+      const cd = resp.headers.get("Content-Disposition") || "";
+      const m = cd.match(/filename="?([^";]+)"?/i);
+      let fname = m ? m[1] : "";
+      if (!fname) {
+        if (url.includes("log.txt")) fname = "foilgateway-demo-capture-log.txt";
+        else if (url.includes("backup")) fname = "foilgateway-demo-backup.json";
+        else if (url.includes(".crt")) fname = "foilgateway-ca.crt";
+        else if (url.includes(".cer")) fname = "foilgateway-ca.cer";
+        else fname = "foilgateway-demo-export.txt";
+      }
+      const a = document.createElement("a");
+      const objUrl = URL.createObjectURL(blob);
+      a.href = objUrl;
+      a.download = fname;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => { URL.revokeObjectURL(objUrl); a.remove(); }, 1000);
+    } catch (_) {
+      showDemoNotice("Demo download", "This file is generated in-browser for the live demo.", "On a real FoilGateway box, this downloads the live file directly from the gateway.");
+    }
+  };
+
   const TIMEZONES = [
     "America/Los_Angeles", "America/Denver", "America/Chicago", "America/New_York",
     "America/Anchorage", "Pacific/Honolulu", "America/Toronto", "America/Vancouver",
@@ -93,18 +183,22 @@
   ];
 
   const FLOW_POOL_ALLOWED = [
-    { cc: "US", city: "Seattle",     lat: 47.61, lon: -122.33, remote: "140.82.114.4",   host: "github.com",             proto: "tcp", port: 443, devIdx: 0 },
-    { cc: "US", city: "San Jose",    lat: 37.33, lon: -121.89, remote: "17.253.144.10",  host: "icloud.com",             proto: "tcp", port: 443, devIdx: 1 },
-    { cc: "US", city: "Ashburn",     lat: 39.04, lon: -77.49,  remote: "52.94.236.248",  host: "api.netflix.com",        proto: "tcp", port: 443, devIdx: 5 },
-    { cc: "US", city: "Los Angeles", lat: 34.05, lon: -118.24, remote: "142.250.191.46", host: "youtube.com",            proto: "udp", port: 443, devIdx: 0 },
-    { cc: "GB", city: "London",      lat: 51.51, lon: -0.13,   remote: "151.101.0.81",   host: "bbc.co.uk",              proto: "tcp", port: 443, devIdx: 1 },
-    { cc: "DE", city: "Frankfurt",   lat: 50.11, lon: 8.68,    remote: "185.199.108.153",host: "releases.ubuntu.com",    proto: "tcp", port: 443, devIdx: 2 },
-    { cc: "NL", city: "Amsterdam",   lat: 52.37, lon: 4.90,    remote: "95.211.219.66",  host: "cdn.home-assistant.io",  proto: "tcp", port: 443, devIdx: 3 },
-    { cc: "IE", city: "Dublin",      lat: 53.35, lon: -6.26,   remote: "54.76.112.19",   host: "updates.synology.com",   proto: "tcp", port: 443, devIdx: 2 },
-    { cc: "JP", city: "Tokyo",       lat: 35.68, lon: 139.69,  remote: "103.245.222.133",host: "store.steampowered.com", proto: "tcp", port: 443, devIdx: 0 },
-    { cc: "SG", city: "Singapore",   lat: 1.35,  lon: 103.82,  remote: "13.228.54.11",   host: "registry.npmjs.org",     proto: "tcp", port: 443, devIdx: 0 },
-    { cc: "CA", city: "Toronto",     lat: 43.65, lon: -79.38,  remote: "23.227.38.65",   host: "cdn.shopify.com",        proto: "tcp", port: 443, devIdx: 1 },
-    { cc: "AU", city: "Sydney",      lat: -33.87,lon: 151.21,  remote: "104.18.26.120",  host: "cloudflare-dns.com",     proto: "tcp", port: 853, devIdx: 3 }
+    { cc: "US", city: "Seattle",     lat: 47.61, lon: -122.33, remote: "140.82.114.4",   host: "github.com",             owner: "GitHub, Inc.",       what: "HTTPS",       proto: "tcp", port: 443,  devIdx: 0 },
+    { cc: "US", city: "San Jose",    lat: 37.33, lon: -121.89, remote: "17.253.144.10",  host: "icloud.com",             owner: "Apple Inc.",         what: "HTTPS",       proto: "tcp", port: 443,  devIdx: 1 },
+    { cc: "US", city: "Ashburn",     lat: 39.04, lon: -77.49,  remote: "52.94.236.248",  host: "api.netflix.com",        owner: "Amazon / Netflix",   what: "HTTPS",       proto: "tcp", port: 443,  devIdx: 5 },
+    { cc: "US", city: "Los Angeles", lat: 34.05, lon: -118.24, remote: "142.250.191.46", host: "youtube.com",            owner: "Google LLC",         what: "QUIC / HTTP3",proto: "udp", port: 443,  devIdx: 0 },
+    { cc: "GB", city: "London",      lat: 51.51, lon: -0.13,   remote: "151.101.0.81",   host: "bbc.co.uk",              owner: "Fastly",             what: "HTTPS",       proto: "tcp", port: 443,  devIdx: 1 },
+    { cc: "DE", city: "Frankfurt",   lat: 50.11, lon: 8.68,    remote: "185.199.108.153",host: "releases.ubuntu.com",    owner: "Canonical / Fastly", what: "HTTPS",       proto: "tcp", port: 443,  devIdx: 2 },
+    { cc: "NL", city: "Amsterdam",   lat: 52.37, lon: 4.90,    remote: "95.211.219.66",  host: "cdn.home-assistant.io",  owner: "Cloudflare",         what: "HTTPS",       proto: "tcp", port: 443,  devIdx: 3 },
+    { cc: "IE", city: "Dublin",      lat: 53.35, lon: -6.26,   remote: "54.76.112.19",   host: "updates.synology.com",   owner: "Amazon AWS",         what: "HTTPS",       proto: "tcp", port: 443,  devIdx: 2 },
+    { cc: "JP", city: "Tokyo",       lat: 35.68, lon: 139.69,  remote: "103.245.222.133",host: "store.steampowered.com", owner: "Valve / Akamai",     what: "HTTPS",       proto: "tcp", port: 443,  devIdx: 9 },
+    { cc: "US", city: "Dallas",      lat: 32.78, lon: -96.80,  remote: "162.159.135.232",host: "gateway.discord.gg",     owner: "Cloudflare",         what: "Voice / QUIC",proto: "udp", port: 443,  devIdx: 9 },
+    { cc: "SG", city: "Singapore",   lat: 1.35,  lon: 103.82,  remote: "13.228.54.11",   host: "registry.npmjs.org",     owner: "Cloudflare",         what: "HTTPS",       proto: "tcp", port: 443,  devIdx: 0 },
+    { cc: "CA", city: "Toronto",     lat: 43.65, lon: -79.38,  remote: "23.227.38.65",   host: "cdn.shopify.com",        owner: "Shopify Inc.",       what: "HTTPS",       proto: "tcp", port: 443,  devIdx: 8 },
+    { cc: "AU", city: "Sydney",      lat: -33.87,lon: 151.21,  remote: "104.18.26.120",  host: "cloudflare-dns.com",     owner: "Cloudflare",         what: "DNS over TLS",proto: "tcp", port: 853,  devIdx: 3 },
+    { cc: "US", city: "Portland",    lat: 45.52, lon: -122.68, remote: "34.117.59.81",   host: "stream.plex.tv",         owner: "Google Cloud",       what: "HTTPS",       proto: "tcp", port: 443,  devIdx: 4 },
+    { cc: "FR", city: "Paris",       lat: 48.85, lon: 2.35,    remote: "212.129.46.50",  host: "s3.fr-par.scw.cloud",    owner: "Scaleway",           what: "Offsite Sync",proto: "tcp", port: 443,  devIdx: 2 },
+    { cc: "US", city: "Chicago",     lat: 41.88, lon: -87.63,  remote: "35.190.80.1",    host: "api.ecobee.com",         owner: "Google Cloud",       what: "HTTPS",       proto: "tcp", port: 443,  devIdx: 7 }
   ];
 
   const FLOW_POOL_BLOCKED = [
@@ -115,7 +209,9 @@
     { cc: "NL", city: "Amsterdam",   lat: 52.37, lon: 4.90,    remote: "185.220.101.42", host: "185.220.101.42",                 proto: "tcp", port: 4444, devIdx: 7, reason: "threat",    list: "Spamhaus DROP" },
     { cc: "KR", city: "Seoul",       lat: 37.56, lon: 126.97,  remote: "211.45.27.19",   host: "osb-kr.samsungqbe.com",          proto: "tcp", port: 443,  devIdx: 4, reason: "telemetry", list: "Smart TV Telemetry" },
     { cc: "DE", city: "Nuremberg",   lat: 49.45, lon: 11.08,   remote: "194.26.135.72",  host: "194.26.135.72",                  proto: "tcp", port: 3389, devIdx: 2, reason: "threat",    list: "Emerging Threats" },
-    { cc: "US", city: "California",  lat: 37.38, lon: -122.08, remote: "172.217.14.110", host: "doubleclick.net",                proto: "tcp", port: 443,  devIdx: 1, reason: "dns",       list: "HaGeZi Multi Pro" }
+    { cc: "US", city: "California",  lat: 37.38, lon: -122.08, remote: "172.217.14.110", host: "doubleclick.net",                proto: "tcp", port: 443,  devIdx: 1, reason: "dns",       list: "HaGeZi Multi Pro" },
+    { cc: "US", city: "Seattle",     lat: 47.61, lon: -122.33, remote: "52.168.117.170", host: "vortex.data.microsoft.com",      proto: "tcp", port: 443,  devIdx: 9, reason: "telemetry", list: "Windows Telemetry" },
+    { cc: "US", city: "Santa Clara", lat: 37.35, lon: -121.95, remote: "216.228.121.209",host: "events.gfe.nvidia.com",          proto: "tcp", port: 443,  devIdx: 9, reason: "telemetry", list: "GPU Telemetry" }
   ];
 
   const DNS_SIM_POOL = [
@@ -130,7 +226,11 @@
     { q: "updates.synology.com",           qtype: "A",    action: "allowed", answer: "54.76.112.19",  ms: 16, devIdx: 2 },
     { q: "pixel.advertising.com",          qtype: "A",    action: "blocked", answer: "0.0.0.0",       ms: 1,  devIdx: 4, list: "OISD Big" },
     { q: "api.home-assistant.io",          qtype: "A",    action: "cached",  answer: "104.26.5.238",  ms: 0,  devIdx: 3 },
-    { q: "p2p-cn.reolink.com",             qtype: "A",    action: "blocked", answer: "0.0.0.0",       ms: 1,  devIdx: 6, list: "IoT Telemetry" }
+    { q: "p2p-cn.reolink.com",             qtype: "A",    action: "blocked", answer: "0.0.0.0",       ms: 1,  devIdx: 6, list: "IoT Telemetry" },
+    { q: "store.steampowered.com",         qtype: "A",    action: "cached",  answer: "103.245.222.133",ms: 0, devIdx: 9 },
+    { q: "vortex.data.microsoft.com",      qtype: "A",    action: "blocked", answer: "0.0.0.0",       ms: 1,  devIdx: 9, list: "Windows Telemetry" },
+    { q: "events.gfe.nvidia.com",          qtype: "A",    action: "blocked", answer: "0.0.0.0",       ms: 1,  devIdx: 9, list: "GPU Telemetry" },
+    { q: "gateway.discord.gg",             qtype: "A",    action: "allowed", answer: "162.159.135.232",ms: 9, devIdx: 9 }
   ];
 
   // ---------- Demo Explanation Toast / Modal ----------
@@ -160,16 +260,23 @@
     const m = MODES[modeKey] || MODES.router_switch;
     const t = now();
     const devices = [
-      { mac: "a4:83:e7:21:0c:11", name: "Tony's Workstation", hostname: "workstation", ip: "192.168.10.10", vendor: "Apple",         policy: "trusted", telemetry: true,  telemetry_off: false, telemetry_mode: "on",  first_seen: t - 86400 * 42, last_seen: t - 2,    new: false, up_rate: 1420000, down_rate: 9850000,  up: 1820000000, down: 14600000000, online: true,  audit_until: 0, auditing: false, telemetry_blocked_count: 14, vlan: 1,  allow: [], deny: [] },
-      { mac: "f0:18:98:4b:92:02", name: "iPhone 16 Pro",      hostname: "iphone",      ip: "192.168.10.14", vendor: "Apple",         policy: "normal",  telemetry: true,  telemetry_off: false, telemetry_mode: "on",  first_seen: t - 86400 * 31, last_seen: t - 4,    new: false, up_rate: 310000,  down_rate: 2450000,  up: 410000000,  down: 3800000000,  online: true,  audit_until: 0, auditing: false, telemetry_blocked_count: 38, vlan: 1,  allow: [], deny: [] },
-      { mac: "00:11:32:9e:44:7c", name: "Synology NAS",       hostname: "nas",         ip: "192.168.10.20", vendor: "Synology",      policy: "trusted", telemetry: true,  telemetry_off: false, telemetry_mode: "on",  first_seen: t - 86400 * 90, last_seen: t - 1,    new: false, up_rate: 5200000, down_rate: 1920000,  up: 9400000000, down: 6100000000,  online: true,  audit_until: 0, auditing: false, telemetry_blocked_count: 6,  vlan: 1,  allow: ["updates.synology.com"], deny: [] },
-      { mac: "dc:a6:32:77:10:a9", name: "Home Assistant",     hostname: "ha",          ip: "192.168.10.25", vendor: "Raspberry Pi",  policy: "trusted", telemetry: true,  telemetry_off: false, telemetry_mode: "on",  first_seen: t - 86400 * 64, last_seen: t - 1,    new: false, up_rate: 185000,  down_rate: 420000,   up: 290000000,  down: 810000000,   online: true,  audit_until: 0, auditing: false, telemetry_blocked_count: 2,  vlan: 20, allow: [], deny: [] },
-      { mac: "64:16:66:c1:88:3f", name: "Living Room TV",     hostname: "samsung-tv",  ip: "192.168.20.41", vendor: "Samsung",       policy: "normal",  telemetry: true,  telemetry_off: false, telemetry_mode: "on",  first_seen: t - 86400 * 50, last_seen: t - 6,    new: false, up_rate: 240000,  down_rate: 16400000, up: 120000000,  down: 22400000000, online: true,  audit_until: t + 1800, auditing: true, telemetry_blocked_count: 412, vlan: 20, allow: [], deny: ["acr.samsungcloudsolution.com"] },
-      { mac: "b8:27:eb:19:55:2d", name: "Apple TV 4K",        hostname: "apple-tv",    ip: "192.168.10.42", vendor: "Apple",         policy: "normal",  telemetry: true,  telemetry_off: false, telemetry_mode: "on",  first_seen: t - 86400 * 28, last_seen: t - 3,    new: false, up_rate: 390000,  down_rate: 11200000, up: 240000000,  down: 19100000000, online: true,  audit_until: 0, auditing: false, telemetry_blocked_count: 27, vlan: 1,  allow: [], deny: [] },
-      { mac: "ec:71:db:04:7a:51", name: "Front Porch Camera", hostname: "cam-porch",   ip: "192.168.20.61", vendor: "Reolink",       policy: "lan",     telemetry: true,  telemetry_off: false, telemetry_mode: "on",  first_seen: t - 86400 * 19, last_seen: t - 2,    new: false, up_rate: 2650000, down_rate: 95000,    up: 8100000000, down: 95000000,    online: true,  audit_until: 0, auditing: false, telemetry_blocked_count: 289, vlan: 20, allow: [], deny: [] },
-      { mac: "38:f7:3d:92:11:e0", name: "Smart Thermostat",   hostname: "thermostat",  ip: "192.168.20.62", vendor: "Ecobee",        policy: "normal",  telemetry: true,  telemetry_off: false, telemetry_mode: "on",  first_seen: t - 86400 * 25, last_seen: t - 18,   new: false, up_rate: 18000,   down_rate: 24000,    up: 14000000,   down: 19000000,    online: true,  audit_until: 0, auditing: false, telemetry_blocked_count: 19, vlan: 20, allow: [], deny: [] },
-      { mac: "7c:2e:bd:63:40:98", name: "Guest Tablet",       hostname: "ipad-guest",  ip: "192.168.30.18", vendor: "Apple",         policy: "normal",  telemetry: true,  telemetry_off: false, telemetry_mode: "on",  first_seen: t - 600,        last_seen: t - 9,    new: true,  up_rate: 145000,  down_rate: 3100000,  up: 11000000,   down: 142000000,   online: true,  audit_until: 0, auditing: false, telemetry_blocked_count: 9,  vlan: 30, allow: [], deny: [] },
-      { mac: "24:0a:c4:8f:12:bb", name: "Garage Door Sensor", hostname: "esp32-garage",ip: "192.168.20.77", vendor: "Espressif",     policy: "lan",     telemetry: true,  telemetry_off: false, telemetry_mode: "on",  first_seen: t - 86400 * 14, last_seen: t - 42,   new: false, up_rate: 4200,    down_rate: 3100,     up: 4200000,    down: 3100000,     online: true,  audit_until: 0, auditing: false, telemetry_blocked_count: 4,  vlan: 20, allow: [], deny: [] }
+      // Active / online devices (indices 0..9)
+      { mac: "a4:83:e7:21:0c:11", name: "Tony's Workstation", hostname: "workstation", ip: "192.168.10.10", vendor: "Apple",         policy: "trusted", telemetry: true,  telemetry_off: false, telemetry_mode: "on",  first_seen: t - 86400 * 42, last_seen: t - 2,    new: false, up_rate: 1680000, down_rate: 11400000, up: 1820000000, down: 14600000000, online: true,  audit_until: 0, auditing: false, telemetry_blocked_count: 14,  vlan: 1,  allow: [], deny: [] },
+      { mac: "f0:18:98:4b:92:02", name: "iPhone 16 Pro",      hostname: "iphone",      ip: "192.168.10.14", vendor: "Apple",         policy: "normal",  telemetry: true,  telemetry_off: false, telemetry_mode: "on",  first_seen: t - 86400 * 31, last_seen: t - 4,    new: false, up_rate: 340000,  down_rate: 2850000,  up: 410000000,  down: 3800000000,  online: true,  audit_until: 0, auditing: false, telemetry_blocked_count: 38,  vlan: 1,  allow: [], deny: [] },
+      { mac: "00:11:32:9e:44:7c", name: "Synology NAS",       hostname: "nas",         ip: "192.168.10.20", vendor: "Synology",      policy: "trusted", telemetry: true,  telemetry_off: false, telemetry_mode: "on",  first_seen: t - 86400 * 90, last_seen: t - 1,    new: false, up_rate: 5800000, down_rate: 2150000,  up: 9400000000, down: 6100000000,  online: true,  audit_until: 0, auditing: false, telemetry_blocked_count: 6,   vlan: 1,  allow: ["updates.synology.com"], deny: [] },
+      { mac: "dc:a6:32:77:10:a9", name: "Home Assistant",     hostname: "ha",          ip: "192.168.10.25", vendor: "Raspberry Pi",  policy: "trusted", telemetry: true,  telemetry_off: false, telemetry_mode: "on",  first_seen: t - 86400 * 64, last_seen: t - 1,    new: false, up_rate: 210000,  down_rate: 480000,   up: 290000000,  down: 810000000,   online: true,  audit_until: 0, auditing: false, telemetry_blocked_count: 2,   vlan: 20, allow: [], deny: [] },
+      { mac: "64:16:66:c1:88:3f", name: "Living Room TV",     hostname: "samsung-tv",  ip: "192.168.20.41", vendor: "Samsung",       policy: "normal",  telemetry: true,  telemetry_off: false, telemetry_mode: "on",  first_seen: t - 86400 * 50, last_seen: t - 3,    new: false, up_rate: 260000,  down_rate: 18200000, up: 120000000,  down: 22400000000, online: true,  audit_until: t + 1800, auditing: true, telemetry_blocked_count: 412, vlan: 20, allow: [], deny: ["acr.samsungcloudsolution.com"] },
+      { mac: "b8:27:eb:19:55:2d", name: "Apple TV 4K",        hostname: "apple-tv",    ip: "192.168.10.42", vendor: "Apple",         policy: "normal",  telemetry: true,  telemetry_off: false, telemetry_mode: "on",  first_seen: t - 86400 * 28, last_seen: t - 3,    new: false, up_rate: 420000,  down_rate: 12400000, up: 240000000,  down: 19100000000, online: true,  audit_until: 0, auditing: false, telemetry_blocked_count: 27,  vlan: 1,  allow: [], deny: [] },
+      { mac: "ec:71:db:04:7a:51", name: "Front Porch Camera", hostname: "cam-porch",   ip: "192.168.20.61", vendor: "Reolink",       policy: "lan_only",     telemetry: true,  telemetry_off: false, telemetry_mode: "on",  first_seen: t - 86400 * 19, last_seen: t - 2,    new: false, up_rate: 2850000, down_rate: 110000,   up: 8100000000, down: 95000000,    online: true,  audit_until: 0, auditing: false, telemetry_blocked_count: 289, vlan: 20, allow: [], deny: [] },
+      { mac: "38:f7:3d:92:11:e0", name: "Smart Thermostat",   hostname: "thermostat",  ip: "192.168.20.62", vendor: "Ecobee",        policy: "normal",  telemetry: true,  telemetry_off: false, telemetry_mode: "on",  first_seen: t - 86400 * 25, last_seen: t - 14,   new: false, up_rate: 22000,   down_rate: 31000,    up: 14000000,   down: 19000000,    online: true,  audit_until: 0, auditing: false, telemetry_blocked_count: 19,  vlan: 20, allow: [], deny: [] },
+      { mac: "7c:2e:bd:63:40:98", name: "Guest Tablet",       hostname: "ipad-guest",  ip: "192.168.30.18", vendor: "Apple",         policy: "normal",  telemetry: true,  telemetry_off: false, telemetry_mode: "on",  first_seen: t - 600,        last_seen: t - 7,    new: true,  up_rate: 175000,  down_rate: 3600000,  up: 11000000,   down: 142000000,   online: true,  audit_until: 0, auditing: false, telemetry_blocked_count: 9,   vlan: 30, allow: [], deny: [] },
+      { mac: "04:d4:c4:72:8b:19", name: "Gaming PC",          hostname: "rig-win11",   ip: "192.168.10.33", vendor: "ASUS",          policy: "normal",  telemetry: true,  telemetry_off: false, telemetry_mode: "on",  first_seen: t - 86400 * 37, last_seen: t - 1,    new: false, up_rate: 1120000, down_rate: 24800000, up: 3100000000, down: 41200000000, online: true,  audit_until: 0, auditing: false, telemetry_blocked_count: 194, vlan: 1,  allow: [], deny: [] },
+      // Non-active / offline devices (indices 10..14)
+      { mac: "8c:85:90:14:2f:a1", name: "Guest MacBook",      hostname: "mbp-guest",   ip: "192.168.30.24", vendor: "Apple",         policy: "normal",  telemetry: true,  telemetry_off: false, telemetry_mode: "on",  first_seen: t - 86400 * 12, last_seen: t - 3600 * 3 - 420,  new: false, up_rate: 0, down_rate: 0, up: 94000000,  down: 1280000000, online: false, audit_until: 0, auditing: false, telemetry_blocked_count: 11, vlan: 30, allow: [], deny: [] },
+      { mac: "f0:27:2d:91:c0:44", name: "Kindle Paperwhite",  hostname: "kindle",      ip: "192.168.10.58", vendor: "Amazon",        policy: "normal",  telemetry: true,  telemetry_off: false, telemetry_mode: "on",  first_seen: t - 86400 * 75, last_seen: t - 86400 * 2 - 900, new: false, up_rate: 0, down_rate: 0, up: 8200000,   down: 64000000,   online: false, audit_until: 0, auditing: false, telemetry_blocked_count: 53, vlan: 1,  allow: [], deny: [] },
+      { mac: "a8:66:7f:33:9a:0c", name: "Work iPad",          hostname: "ipad-work",   ip: "192.168.10.47", vendor: "Apple",         policy: "trusted", telemetry: true,  telemetry_off: false, telemetry_mode: "on",  first_seen: t - 86400 * 60, last_seen: t - 3600 * 7 - 120,  new: false, up_rate: 0, down_rate: 0, up: 215000000, down: 2450000000, online: false, audit_until: 0, auditing: false, telemetry_blocked_count: 7,  vlan: 1,  allow: [], deny: [] },
+      { mac: "ec:71:db:04:7a:99", name: "Backyard Camera",    hostname: "cam-backyard",ip: "192.168.20.64", vendor: "Reolink",       policy: "lan_only",     telemetry: true,  telemetry_off: false, telemetry_mode: "on",  first_seen: t - 86400 * 22, last_seen: t - 86400 * 1 - 1800,new: false, up_rate: 0, down_rate: 0, up: 4200000000,down: 52000000,   online: false, audit_until: 0, auditing: false, telemetry_blocked_count: 148,vlan: 20, allow: [], deny: [] },
+      { mac: "24:0a:c4:8f:12:bb", name: "Garage Door Sensor", hostname: "esp32-garage",ip: "192.168.20.77", vendor: "Espressif",     policy: "lan_only",     telemetry: true,  telemetry_off: false, telemetry_mode: "on",  first_seen: t - 86400 * 14, last_seen: t - 3600 * 5 - 300,  new: false, up_rate: 0, down_rate: 0, up: 4200000,   down: 3100000,    online: false, audit_until: 0, auditing: false, telemetry_blocked_count: 4,  vlan: 20, allow: [], deny: [] }
     ];
 
     const state = {
@@ -246,11 +353,11 @@
       ports: [
         { proto: "tcp", port: 443,   label: "TCP 443",   name: "HTTPS",       risk: "low",    choice: "default",   set: false, custom: false, group: false, new: false, direction: "out", hits: 14820, last_seen: t - 2,   from: "192.168.10.10", overrides: 0, own_devices: [] },
         { proto: "udp", port: 443,   label: "UDP 443",   name: "QUIC / HTTP3",risk: "low",    choice: "default",   set: false, custom: false, group: false, new: false, direction: "out", hits: 9310,  last_seen: t - 3,   from: "192.168.10.10", overrides: 0, own_devices: [] },
-        { proto: "tcp", port: 22,    label: "TCP 22",    name: "SSH",         risk: "medium", choice: "block_wan", set: true,  custom: false, group: false, new: false, direction: "both",hits: 14,    last_seen: t - 420, from: "192.168.10.10", overrides: 1, own_devices: [{ mac: "00:11:32:9e:44:7c", label: "Synology NAS", choice: "lan_only" }] },
+        { proto: "tcp", port: 22,    label: "TCP 22",    name: "SSH",         risk: "medium", choice: "block_wan", set: true,  custom: false, group: false, new: false, direction: "both",hits: 14,    last_seen: t - 420, from: "192.168.10.10", overrides: 1, own_devices: [{ mac: "00:11:32:9e:44:7c", label: "Synology NAS", choice: "block_wan" }] },
         { proto: "udp", port: 51820, label: "UDP 51820", name: "WireGuard",   risk: "low",    choice: "allow",     set: true,  custom: true,  group: false, new: false, direction: "in",  hits: 214,   last_seen: t - 15,  from: "172.58.19.44",  overrides: 1, own_devices: [{ mac: "00:11:32:9e:44:7c", label: "Synology NAS", choice: "allow" }] },
-        { proto: "tcp", port: 3389,  label: "TCP 3389",  name: "RDP",         risk: "high",   choice: "block_all", set: true,  custom: false, group: false, new: true,  direction: "in",  hits: 6,     last_seen: t - 890, from: "194.26.135.72", overrides: 0, own_devices: [] },
-        { proto: "tcp", port: 8123,  label: "TCP 8123",  name: "Home Assistant",risk:"low",   choice: "lan_only",  set: true,  custom: true,  group: false, new: false, direction: "in",  hits: 892,   last_seen: t - 5,   from: "192.168.10.14", overrides: 1, own_devices: [{ mac: "dc:a6:32:77:10:a9", label: "Home Assistant", choice: "lan_only" }] },
-        { proto: "tcp", port: 23,    label: "TCP 23",    name: "Telnet",      risk: "high",   choice: "block_all", set: true,  custom: false, group: false, new: false, direction: "in",  hits: 41,    last_seen: t - 180, from: "91.214.124.88", overrides: 0, own_devices: [] },
+        { proto: "tcp", port: 3389,  label: "TCP 3389",  name: "RDP",         risk: "high",   choice: "block_both", set: true,  custom: false, group: false, new: true,  direction: "in",  hits: 6,     last_seen: t - 890, from: "194.26.135.72", overrides: 0, own_devices: [] },
+        { proto: "tcp", port: 8123,  label: "TCP 8123",  name: "Home Assistant",risk:"low",   choice: "block_wan",  set: true,  custom: true,  group: false, new: false, direction: "in",  hits: 892,   last_seen: t - 5,   from: "192.168.10.14", overrides: 1, own_devices: [{ mac: "dc:a6:32:77:10:a9", label: "Home Assistant", choice: "block_wan" }] },
+        { proto: "tcp", port: 23,    label: "TCP 23",    name: "Telnet",      risk: "high",   choice: "block_both", set: true,  custom: false, group: false, new: false, direction: "in",  hits: 41,    last_seen: t - 180, from: "91.214.124.88", overrides: 0, own_devices: [] },
         { proto: "tcp", port: 853,   label: "TCP 853",   name: "DNS over TLS",risk: "medium", choice: "block_wan", set: true,  custom: false, group: false, new: false, direction: "out", hits: 33,    last_seen: t - 95,  from: "64:16:66:c1:88:3f", overrides: 0, own_devices: [] }
       ],
 
@@ -280,11 +387,11 @@
       ],
 
       dnsLists: [
-        { id: "hagezi_pro", name: "HaGeZi Multi Pro",    url: "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/domains/pro.txt", enabled: true,  count: 142310, updated: t - 3600, builtin: true,  category: "Ads & Trackers" },
-        { id: "oisd_big",   name: "OISD Big",            url: "https://big.oisd.nl/domainswild",                                           enabled: true,  count: 184920, updated: t - 3600, builtin: true,  category: "Ads & Trackers" },
-        { id: "smart_tv",   name: "Smart TV Telemetry",  url: "builtin://smart-tv-telemetry",                                              enabled: true,  count: 4120,   updated: t - 3600, builtin: true,  category: "Telemetry" },
-        { id: "iot_tel",    name: "IoT Telemetry",       url: "builtin://iot-telemetry",                                                   enabled: true,  count: 6840,   updated: t - 3600, builtin: true,  category: "Telemetry" },
-        { id: "malware",    name: "Threat Intelligence", url: "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/domains/tif.txt",  enabled: true,  count: 98400,  updated: t - 3600, builtin: true,  category: "Malware" }
+        { id: "hagezi_pro", name: "HaGeZi Multi Pro",    url: "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/domains/pro.txt", enabled: true,  count: 142310, updated: t - 3600, fetched_at: t - 3600, builtin: true,  category: "Ads & Trackers" },
+        { id: "oisd_big",   name: "OISD Big",            url: "https://big.oisd.nl/domainswild",                                           enabled: true,  count: 184920, updated: t - 3600, fetched_at: t - 3600, builtin: true,  category: "Ads & Trackers" },
+        { id: "smart_tv",   name: "Smart TV Telemetry",  url: "builtin://smart-tv-telemetry",                                              enabled: true,  count: 4120,   updated: t - 3600, fetched_at: t - 3600, builtin: true,  category: "Telemetry" },
+        { id: "iot_tel",    name: "IoT Telemetry",       url: "builtin://iot-telemetry",                                                   enabled: true,  count: 6840,   updated: t - 3600, fetched_at: t - 3600, builtin: true,  category: "Telemetry" },
+        { id: "malware",    name: "Threat Intelligence", url: "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/domains/tif.txt",  enabled: true,  count: 98400,  updated: t - 3600, fetched_at: t - 3600, builtin: true,  category: "Malware" }
       ],
 
       vlans: [
@@ -364,19 +471,27 @@
       if (onlyIp && dev.ip !== onlyIp) return;
       const pulse = 1 + 0.35 * Math.sin((S.simTick + i) * 0.9);
       const bps = Math.round((180000 + (i * 97000)) * pulse);
+      const dir = i % 3 === 0 ? "out" : "in";
+      const countryName = ALL_COUNTRIES[f.cc] || f.cc;
+      const key = [dev.mac, dir, f.remote, f.proto, f.port].join("|");
       list.push({
+        key,
         device: dev.name,
         mac: dev.mac,
         src: dev.ip,
         dst: f.remote,
         remote: f.remote,
         host: f.host,
+        domain: f.host,
+        owner: f.owner || "",
+        what: f.what || (f.port === 443 ? "HTTPS" : ""),
         proto: f.proto,
         port: f.port,
         cc: f.cc,
-        country: ALL_COUNTRIES[f.cc] || f.cc,
+        country: countryName,
         city: f.city,
-        dir: i % 3 === 0 ? "out" : "in",
+        place: { country: countryName, city: f.city, cc: f.cc, lat: f.lat, lon: f.lon },
+        dir,
         bytes: bps * 14,
         rate: bps,
         last: t - (i % 5)
@@ -450,6 +565,9 @@
       wan_bps: [S.wan_down_bps, S.wan_up_bps],
       lan_bps: [S.wan_up_bps, S.wan_down_bps],
       telemetry_all: S.telemetry_all,
+      telemetry_hosts: 12480,
+      strict_ports: 12,
+      preset_chip: S.preset,
       wan: { name: "eth0", link: true, speed: "1000Mb/s", mac: "e4:5f:01:10:00:01", ips: [S.router_on ? "98.142.64.21/24" : "192.168.10.1/24"] },
       lan: { name: "eth1", link: true, speed: "1000Mb/s", mac: "e4:5f:01:10:00:02", ips: ["192.168.10.1/24"] },
       wan_name: "eth0",
@@ -554,10 +672,10 @@
       { id: "fortnox",  name: "FortNox",  desc: "Ultra-paranoid lockdown: allowlist-first, full geo-block, deep detect.", active: S.preset === "fortnox" }
     ];
     const feeds = [
-      { id: "spamhaus_drop", name: "Spamhaus DROP",        entries: 1420,  updated: t - 5400, ok: true, used: S.threats,       kind: "threat" },
-      { id: "et_compromised",name: "Emerging Threats",     entries: 2810,  updated: t - 5400, ok: true, used: S.threats,       kind: "threat" },
-      { id: "smart_tv_tel",  name: "Smart TV Telemetry",   entries: 4120,  updated: t - 3600, ok: true, used: S.telemetry_all, kind: "telemetry" },
-      { id: "iot_tel",       name: "IoT & Camera Phone-Home", entries: 6840, updated: t - 3600, ok: true, used: S.telemetry_all, kind: "telemetry" }
+      { id: "spamhaus_drop", name: "Spamhaus DROP",        entries: 1420,  updated: t - 5400, fetched_at: t - 5400, ok: true, used: S.threats,       kind: "threat" },
+      { id: "et_compromised",name: "Emerging Threats",     entries: 2810,  updated: t - 5400, fetched_at: t - 5400, ok: true, used: S.threats,       kind: "threat" },
+      { id: "smart_tv_tel",  name: "Smart TV Telemetry",   entries: 4120,  updated: t - 3600, fetched_at: t - 3600, ok: true, used: S.telemetry_all, kind: "telemetry" },
+      { id: "iot_tel",       name: "IoT & Camera Phone-Home", entries: 6840, updated: t - 3600, fetched_at: t - 3600, ok: true, used: S.telemetry_all, kind: "telemetry" }
     ];
     const l2 = [
       { id: "lldp", name: "LLDP", desc: "Link Layer Discovery Protocol", packets: 14, bytes: 1820, last: t - 45,  blocked: S.l2_block.includes("lldp"), devices: [{ label: "Synology NAS", packets: 14, bytes: 1820, last: t - 45 }] },
@@ -572,6 +690,9 @@
       mode: S.fw_mode,
       threats: S.threats,
       telemetry_all: S.telemetry_all,
+      telemetry_hosts: 12480,
+      strict_ports: 12,
+      preset_chip: S.preset,
       block_ipv6: S.block_ipv6,
       block_vpn: S.block_vpn,
       block_dot: S.block_dot,
@@ -695,9 +816,9 @@
       rate: { down_bps: S.wan_down_bps, up_bps: S.wan_up_bps },
       sqm: { enabled: true, tier: "cake", down_mbps: 900, up_mbps: 400 },
       ports: [
-        { name: "eth0", role: "wan", link: true,  speed: "1000Mb/s", rx_bps: S.wan_down_bps, tx_bps: S.wan_up_bps },
-        { name: "eth1", role: "lan", link: true,  speed: "1000Mb/s", rx_bps: S.wan_up_bps,   tx_bps: S.wan_down_bps },
-        { name: "eth2", role: "unused", link: false, speed: "—", rx_bps: 0, tx_bps: 0 }
+        { name: "eth0", role: "wan", link: true,  speed: "1000Mb/s", speed_mbps: 1000, rx_bps: S.wan_down_bps, tx_bps: S.wan_up_bps },
+        { name: "eth1", role: "lan", link: true,  speed: "1000Mb/s", speed_mbps: 1000, rx_bps: S.wan_up_bps,   tx_bps: S.wan_down_bps },
+        { name: "eth2", role: "unused", link: false, speed: "—", speed_mbps: 0, rx_bps: 0, tx_bps: 0 }
       ],
       multiwan: { enabled: false, active: "wan1", mode: "failover", wans: [{ id: "wan1", port: "eth0", state: "up", ip: "98.142.64.21", latency_ms: 8 }] }
     };
@@ -710,20 +831,39 @@
       placement: S.placement,
       timezone: S.timezone,
       timezones: TIMEZONES,
+      hour12: true,
+      date_fmt: "ymd",
       theme: S.theme,
       layout: S.layout,
       admin_from: S.admin_from,
       ssh_from: S.ssh_from,
+      admin_port: 8443,
+      wan: "eth0",
+      lan: ["eth1"],
+      wan2: "",
+      safety: true,
+      safety_hosts: ["192.168.10.10"],
       bridge_ips: ["192.168.10.1"],
+      address: { mode: "dhcp", ip: "192.168.10.1", mask: "255.255.255.0", gateway: "192.168.10.1", dns: "1.1.1.1, 9.9.9.9" },
+      ip_mode: "dhcp",
+      ip: "192.168.10.1",
+      mask: "255.255.255.0",
+      gateway: "192.168.10.1",
+      dns: "1.1.1.1, 9.9.9.9",
+      speed: { down_mbps: 940, up_mbps: 420 },
       log_days: 30,
+      log_count: 14820,
+      log_oldest: now() - 86400 * 14,
+      release: { current: DEMO_VERSION, previous: "3.0.0" },
       modules: {
-        router: { on: S.router_on, available: true },
-        dns:    { on: S.dns_on,    available: true }
+        router: { on: S.router_on, available: true, state: S.router_on ? "running" : "off" },
+        dns:    { on: S.dns_on,    available: true, state: S.dns_on ? "running" : "off" }
       },
       geo: { on: true, loaded: true, ready: true, phase: 3, month: "2026-12", size_note: "about 30 MB", error: "", count: Object.keys(ALL_COUNTRIES).length },
       ports: [
-        { name: "eth0", role: "wan", link: true, speed: "1000Mb/s" },
-        { name: "eth1", role: "lan", link: true, speed: "1000Mb/s" }
+        { name: "eth0", role: "wan", mac: "e4:5f:01:10:00:01", link: true,  speed: "1000Mb/s", speed_mbps: 1000, ips: [S.router_on ? "98.142.64.21/24" : "192.168.10.1/24"], here: false, default_route: true },
+        { name: "eth1", role: "lan", mac: "e4:5f:01:10:00:02", link: true,  speed: "1000Mb/s", speed_mbps: 1000, ips: ["192.168.10.1/24"], here: true, default_route: false },
+        { name: "eth2", role: "unused", mac: "e4:5f:01:10:00:03", link: false, speed: "—", speed_mbps: 0, ips: [], here: false, default_route: false }
       ],
       cfg: {
         placement: S.placement,
@@ -1052,7 +1192,7 @@
         const d = S.devices[f.devIdx] || S.devices[0];
         return { ts: now() - (i + 1) * 45, last: now() - (i + 1) * 45, device: d.name, mac: d.mac, label: d.name, ip: d.ip, remote: f.host, host: f.host, addr: f.remote, ports: f.proto + " " + f.port, list: f.list, service: f.list, count: 14 + i * 19, attempts: 14 + i * 19, why: "Telemetry list" };
       });
-      return { status: 200, json: { status: buildStatus(), range: qs.get("range") || "24h", rows, total: rows.length, attempts: S.telemetry_today, exceptions: [], categories: [], by_service: [], by_device: [] } };
+      return { status: 200, json: { status: buildStatus(), range: qs.get("range") || "24h", rows, total: rows.length, attempts: S.telemetry_today, devices: new Set(rows.map((r) => r.mac)).size, names: rows.length, shared_blocked: 3, exceptions: [], categories: [], by_service: [], by_device: [] } };
     }
     if (path === "/api/list" && method === "POST") {
       const arr = body.list === "white" ? S.white : S.black;
@@ -1127,7 +1267,7 @@
             mac: d.mac,
             label: d.name || d.hostname || d.mac,
             ip: d.ip,
-            shut: (d.policy === "block" || d.policy === "lan") ? d.policy : null,
+            shut: (d.policy === "block" || d.policy === "lan_only") ? d.policy : null,
             own: ownCount
           };
           if (d.mac === openMac) {
@@ -1137,7 +1277,7 @@
                 proto: p.proto, port: p.port, label: p.label, name: p.name, risk: p.risk,
                 direction: p.direction, new: p.new,
                 choice: mine ? mine.choice : "global",
-                global: p.choice === "default" ? "block_wan" : p.choice,
+                global: (p.choice === "default" ? "allow" : (["allow","block_wan","block_lan","block_both"].includes(p.choice) ? p.choice : "block_wan")),
                 note: mine ? "Device override active" : null,
                 note_warn: false
               };
@@ -1269,11 +1409,47 @@
 
     // ---- DNS Module ----
     if (path === "/api/dns" || path === "/api/dns/") {
+      const range = qs.get("range") || "24h";
+      const mult = range === "1h" ? 0.08 : range === "7d" ? 6.4 : range === "30d" ? 26.5 : 1;
+      const qTotal = Math.max(120, Math.round(S.dns_queries_today * mult));
+      const bTotal = Math.max(24, Math.round(S.dns_blocked_today * mult));
+      const cPct = Math.round((S.dns_cached_today / Math.max(1, S.dns_queries_today)) * 100);
+      const chart = Array.from({ length: 24 }, (_, idx) => {
+        const w = 0.65 + 0.45 * Math.sin((idx + S.simTick) * 0.45);
+        return {
+          allowed: Math.round((qTotal - bTotal) / 24 * w),
+          blocked: Math.round(bTotal / 24 * (0.7 + 0.4 * Math.cos(idx * 0.6)))
+        };
+      });
+      const onLists = S.dnsLists.filter((l) => l.enabled).length;
       return {
         status: 200,
         json: {
           status: buildStatus(),
           enabled: S.dns_on,
+          cache_on: true,
+          service: { state: S.dns_on ? "running" : "off", via: "dot" },
+          totals: { queries: qTotal, blocked: bTotal, cached_pct: cPct, avg_ms: 9 },
+          lists: { fetched: true, domains: 184920, on: onLists },
+          chart,
+          bar_label: range === "1h" ? "Per 2.5 min" : range === "7d" ? "Per 7 hours" : range === "30d" ? "Per day" : "Per hour",
+          top_domains: [
+            { name: "api.github.com", n: Math.round(1420 * mult) },
+            { name: "icloud.com", n: Math.round(1180 * mult) },
+            { name: "youtubei.googleapis.com", n: Math.round(980 * mult) },
+            { name: "store.steampowered.com", n: Math.round(740 * mult) },
+            { name: "nas.home.lan", n: Math.round(620 * mult) }
+          ],
+          top_blocked: [
+            { name: "acr.samsungcloudsolution.com", n: Math.round(1840 * mult) },
+            { name: "vortex.data.microsoft.com", n: Math.round(920 * mult) },
+            { name: "metrics.icloud.com", n: Math.round(640 * mult) },
+            { name: "doubleclick.net", n: Math.round(510 * mult) },
+            { name: "p2p-cn.reolink.com", n: Math.round(430 * mult) }
+          ],
+          top_clients: S.devices.slice(0, 6).map((d, idx) => ({
+            label: d.name, ip: d.ip, n: Math.round((4800 - idx * 620) * mult)
+          })),
           queries_today: S.dns_queries_today,
           blocked_today: S.dns_blocked_today,
           cached_today: S.dns_cached_today,
@@ -1307,7 +1483,34 @@
       };
     }
     if (path === "/api/dns/queries" || path === "/api/dns/log") {
-      return { status: 200, json: { status: buildStatus(), rows: S.dnsQueries, queries: S.dnsQueries, total: S.dnsQueries.length } };
+      const qf = (qs.get("q") || "").toLowerCase();
+      const df = qs.get("device") || "";
+      const rf = qs.get("result") || "";
+      let rows = S.dnsQueries.map((r) => ({
+        t: r.t || r.ts || now(),
+        device: r.device || r.client || "Unknown",
+        ip: r.ip || "",
+        domain: r.domain || "",
+        type: r.type || r.qtype || "A",
+        result: r.result || r.action || "allowed",
+        why: r.why || r.reason || (r.result === "blocked" ? "blocklist" : "upstream"),
+        ms: r.ms != null ? r.ms : 8
+      }));
+      if (qf) rows = rows.filter((r) => r.domain.toLowerCase().includes(qf) || r.device.toLowerCase().includes(qf));
+      if (df) rows = rows.filter((r) => r.device === df || r.ip === df);
+      if (rf) rows = rows.filter((r) => r.result === rf);
+      return {
+        status: 200,
+        json: {
+          status: buildStatus(),
+          rows,
+          queries: rows,
+          total: rows.length,
+          total_today: S.dns_queries_today,
+          keep_days: 7,
+          devices: S.devices.map((d) => ({ id: d.name, label: d.name }))
+        }
+      };
     }
     if (path === "/api/dns/records" || path === "/api/dns/local") {
       return {
@@ -1526,14 +1729,19 @@
     S.wan_down_bps = Math.round(36000000 + wave * 18000000 + Math.random() * 9000000);
     S.wan_up_bps   = Math.round(8500000  + Math.cos(S.simTick * 0.5) * 4200000 + Math.random() * 2500000);
 
-    // Vary active device rates & cumulative bytes
+    // Vary active device rates & cumulative bytes; keep offline devices genuinely inactive
     S.devices.forEach((d, idx) => {
-      const f = 0.7 + 0.6 * Math.abs(Math.sin((S.simTick + idx * 2) * 0.5));
-      d.down_rate = Math.round(d.down_rate * 0.65 + (d.down_rate * f) * 0.35);
-      d.up_rate   = Math.round(d.up_rate * 0.65 + (d.up_rate * f) * 0.35);
+      if (!d.online) {
+        d.down_rate = 0;
+        d.up_rate = 0;
+        return;
+      }
+      const f = 0.75 + 0.55 * Math.abs(Math.sin((S.simTick + idx * 2) * 0.5));
+      d.down_rate = Math.max(12000, Math.round(d.down_rate * 0.65 + (d.down_rate * f) * 0.35));
+      d.up_rate   = Math.max(6000,  Math.round(d.up_rate * 0.65 + (d.up_rate * f) * 0.35));
       d.down += Math.round(d.down_rate * 0.3);
       d.up   += Math.round(d.up_rate * 0.3);
-      if (idx < 8) d.last_seen = t - (idx % 4);
+      d.last_seen = t - (idx % 5);
     });
 
     // Append realistic DNS query
@@ -1572,13 +1780,20 @@
     emitSse("status", buildStatus());
   }, 2500);
 
-  // ---------- SPA Navigation Intercept for /login & /setup ----------
+  // ---------- SPA Navigation & /api/* Download Intercept (never escape /demo/) ----------
   document.addEventListener("click", (e) => {
     const a = e.target && e.target.closest ? e.target.closest("a[href]") : null;
     if (!a) return;
     const href = a.getAttribute("href") || "";
+    if (href.startsWith("/api/")) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      window.__demoDownload(href);
+      return;
+    }
     if (href === "/login" || href === "/setup") {
       e.preventDefault();
+      e.stopImmediatePropagation();
       if (href === "/setup") {
         S.setupMode = true;
         document.body.dataset.page = "setup";
@@ -1587,8 +1802,12 @@
         S.setupMode = false;
         document.body.dataset.page = "dashboard";
       }
-      window.history.pushState({}, "", href === "/setup" ? "/setup" : "/");
-      window.dispatchEvent(new PopStateEvent("popstate"));
+      if (typeof window.__fgNavigate === "function") {
+        window.__fgNavigate(href === "/setup" ? "/setup" : "/", true);
+      } else {
+        window.__demoPush(href === "/setup" ? "/setup" : "/", true);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      }
     }
   }, true);
 
